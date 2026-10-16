@@ -66,3 +66,115 @@ class Test_file_handling:
                 ).exists()
 
         shutil.rmtree(tmp_path)
+
+
+PHOTON_CT_SHAPE_ZYX = (16, 16, 16)
+
+
+@pytest.fixture
+def photon_water_case():
+    import SimpleITK as sitk
+    from pyRadPlan.ct import CT
+    from pyRadPlan.cst import VOI, StructureSet
+
+    image = sitk.GetImageFromArray(np.zeros(PHOTON_CT_SHAPE_ZYX, dtype=np.float64))
+    image.SetOrigin((-60.0, -60.0, -60.0))
+    image.SetSpacing((8.0, 8.0, 8.0))
+    ct = CT(cube_hu=image)
+
+    mask = np.zeros(PHOTON_CT_SHAPE_ZYX, dtype=np.uint8)
+    mask[6:10, 6:10, 6:10] = 1
+    mask = sitk.GetImageFromArray(mask)
+    mask.CopyInformation(ct.cube_hu)
+    target = VOI(name="target", voi_type="TARGET", mask=mask, ct_image=ct)
+    return ct, StructureSet(vois=[target], ct_image=ct)
+
+
+def _photon_topas_plan(simu_dir, **dose_calc):
+    from pyRadPlan.plan import create_pln
+
+    return create_pln(
+        {
+            "radiation_mode": "photons",
+            "machine": "Generic",
+            "prop_stf": {"bixel_width": 16.0},
+            "prop_dose_calc": {
+                "engine": "TOPAS",
+                "external_calculation": True,
+                "num_runs": 1,
+                "simu_dir": simu_dir,
+                "dose_grid": {"resolution": {"x": 8.0, "y": 8.0, "z": 8.0}},
+                **dose_calc,
+            },
+        }
+    )
+
+
+def _photon_stf(pln, ct, cst):
+    from pyRadPlan.stf import validate_stf
+    from pyRadPlan.stf.generators import StfGeneratorPhotonIMRT
+
+    generator = StfGeneratorPhotonIMRT(pln)
+    generator.bixel_width = 16.0
+    generator.gantry_angles = [0.0, 90.0]
+    generator.couch_angles = [0.0, 0.0]
+    return validate_stf(generator.generate(ct, cst))
+
+
+def test_topas_registered_for_photons():
+    from pyRadPlan.dose.engines import get_available_engines
+
+    assert "TOPAS" in get_available_engines("photons")
+
+
+def test_photon_beam_setup_files(photon_water_case, tmp_path):
+    pytest.importorskip("pyradmc")
+    ct, cst = photon_water_case
+    pln = _photon_topas_plan(tmp_path, spectrum_beam="siemens-6mv")
+    stf = _photon_stf(pln, ct, cst)
+
+    calc_dose_forward(ct, cst, stf, pln)
+
+    assert (tmp_path / "pyRadPlan_cube.dat").exists()
+    for b, beam in enumerate(stf.beams):
+        text = (tmp_path / f"beamSetup_pyRadPlan_plan_field{b}.txt").read_text()
+        assert (tmp_path / f"pyRadPlan_plan_field{b}_run0.txt").exists()
+
+        assert 's:Sim/ParticleName = "gamma"' in text
+        assert f"d:Ge/Nozzle/TransZ = -{beam.sad / 10}" in text
+        assert 's:So/PencilBeam/BeamEnergySpectrumType = "Discrete"' in text
+        assert "dv:So/PencilBeam/BeamEnergySpectrumValues = 100 " in text
+        assert "So/PencilBeam/BeamEnergy " not in text
+        assert "So/PencilBeam/BeamEnergySpread" not in text
+        assert 's:So/PencilBeam/BeamPositionDistribution = "None"' in text
+        assert 's:So/PencilBeam/BeamAngularDistribution = "Flat"' in text
+        half_angle = np.arctan(0.5 * beam.bixel_width / beam.sad)
+        assert f"d:So/PencilBeam/BeamAngularCutoffX = {half_angle:.8g} rad" in text
+        assert f"d:So/PencilBeam/BeamAngularCutoffY = {half_angle:.8g} rad" in text
+        assert f"Tf/Beam/Current/Values = {beam.total_number_of_bixels} " in text
+        assert '"g4em-standard_opt4"' in text and "QGSP_BIC" not in text
+
+
+def test_photon_spectrum_histogram_and_monoenergetic():
+    from pyRadPlan.machines.photons._linac import (
+        PhotonSpectrumHistogram,
+        PhotonSpectrumMonoenergetic,
+    )
+    from types import SimpleNamespace
+
+    engine = ParticleTOPASMCEngine()
+
+    def machine_with(model):
+        return SimpleNamespace(mc_beam_model=SimpleNamespace(get_spectrum=lambda energy: model))
+
+    hist = PhotonSpectrumHistogram(
+        edges=[1.0, 2.0, 3.0], weights=[1.5, 2.5], convention="energy_fluence"
+    )
+    energies, weights = engine._photon_spectrum(machine_with(hist), 6.0)
+    np.testing.assert_allclose(energies, [1.5, 2.5])
+    np.testing.assert_allclose(weights, [0.5, 0.5])
+
+    mono = PhotonSpectrumMonoenergetic(energy=2.0)
+    energies, weights = engine._photon_spectrum(machine_with(mono), 6.0)
+    np.testing.assert_allclose(energies, [2.0])
+    np.testing.assert_allclose(weights, [1.0])

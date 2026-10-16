@@ -28,7 +28,16 @@ available_source_models : list[str]
 radiation_mode : str
     selected radiation type for the simulation.
 source_model : str
-    Beam source model used for particle generation.
+    Beam source model used for particle generation. Photons always use
+    'photonBeamlet': per bixel, a divergent beam from the focal point aimed at
+    the bixel center, with a flat angular distribution whose cutoff spans the
+    bixel half-width at the isocenter plane (cf. pyRadMC's
+    SpectralBeamletSource), and the primary spectrum written as a discrete
+    histogram.
+spectrum_beam : str, optional
+    Photons only. Ali & Rogers (2012) analytic MV spectrum key (e.g.
+    'siemens-6mv', see ``pyradmc.geometry.spectrum.ALI_ROGERS_BEAMS``) that
+    overrides the machine's ``mc_beam_model`` spectrum. Requires pyRadMC.
 room_material : str
     Geant4 material used for surrounding environment (e.g., G4_AIR).
 rsp_material : str
@@ -69,7 +78,7 @@ import logging
 import os
 from datetime import datetime
 import sys
-from typing import Any, Union
+from typing import Any, Optional, Union
 import numpy as np
 import SimpleITK as sitk
 from jinja2 import Template
@@ -102,9 +111,10 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         "helium",
         "carbon",
         "oxygen",
+        "photons",
     ]  # add more if needed
 
-    available_source_models = ["biGaussian"]
+    available_source_models = ["biGaussian", "photonBeamlet"]
 
     radiation_mode: str
 
@@ -117,6 +127,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
     scaling_factor: float
     num_threads: int
     num_runs: int
+    ignore_outside_patient: bool
 
     physics_modules: list[str]
     base_topas_folder = resources.files("pyRadPlan.data.TOPAS")
@@ -125,6 +136,10 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         / "input"
         / "beam_setup"
         / "TOPAS_beam_setup_biGaussian.txt.in",
+        "beam_photonBeamlet": base_topas_folder
+        / "input"
+        / "beam_setup"
+        / "TOPAS_beam_setup_photonBeamlet.txt.in",
         "matConv_Schneider_loadFromFile": base_topas_folder
         / "input"
         / "material_converter"
@@ -166,6 +181,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         # properties with setters and getters
         self.radiation_mode = "protons"
         self.source_model = "biGaussian"
+        self.spectrum_beam: Optional[str] = None
 
         self.num_threads = 0
         self.num_runs = 5
@@ -174,6 +190,8 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         self.rsp_material = "G4_WATER"
 
         self.scaling_factor = 1e6
+
+        self.ignore_outside_patient = True
 
         self.external_calculation = True
 
@@ -186,7 +204,8 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                 "g4stopping",
                 "g4ion-QMD",
                 "g4radioactivedecay",
-            ]
+            ],
+            "photons": ["g4em-standard_opt4"],
         }
 
         self.simu_dir: str = self.base_topas_folder.joinpath(datetime.now().strftime("%Y-%m-%d"))
@@ -205,6 +224,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
             "carbon": (12, "GenericIon(6,12)"),
             "oxygen": (16, "GenericIon(8,16)"),
             "electron": (1, "e-"),
+            "photons": (1, "gamma"),
         }
 
         particle_a, particle_str = particle_map[self.radiation_mode]
@@ -301,9 +321,83 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                     beams_topas, beam_ix, "CorrelationY", "corr_y", "", "uv"
                 )
             )
+        elif self.source_model == "photonBeamlet":
+            lines.extend(self._write_photon_source(beams_topas[beam_ix]))
         else:
             logger.error(f"# Unknown source model: {self.source_model}\n")
         return lines
+
+    @staticmethod
+    def _write_photon_source(beam_topas: dict) -> list[str]:
+        """Write the per-field photon beamlet source parameters.
+
+        The nozzle sits at the focal point and is rotated towards each bixel
+        center; a flat angular distribution with cutoff atan(bixel_width / 2 / SAD)
+        spans the bixel at the isocenter plane. TOPAS (TsGeneratorBeam) rejects
+        flat angular samples outside the inscribed ellipse, so the beamlet is a
+        disc inscribed in the bixel square, not the full square of pyRadMC's
+        SpectralBeamletSource. With an energy spectrum, TOPAS ignores
+        BeamEnergy/BeamEnergySpread, so they are not written.
+        """
+        layers = beam_topas["layers"]
+        if len(layers) != 1:
+            raise NotImplementedError(
+                "TOPAS photon beams support exactly one nominal energy per beam."
+            )
+        layer = layers[0]
+        energies = layer["spectrum_energies"]
+        weights = layer["spectrum_weights"]
+        n = len(energies)
+        half_angle = layer["half_angle"]
+
+        return [
+            's:So/PencilBeam/BeamEnergySpectrumType = "Discrete"\n',
+            f"dv:So/PencilBeam/BeamEnergySpectrumValues = {n} "
+            + " ".join(f"{e:.6g}" for e in energies)
+            + " MeV\n",
+            f"uv:So/PencilBeam/BeamEnergySpectrumWeights = {n} "
+            + " ".join(f"{w:.6g}" for w in weights)
+            + "\n",
+            f"d:So/PencilBeam/BeamAngularCutoffX = {half_angle:.8g} rad\n",
+            f"d:So/PencilBeam/BeamAngularCutoffY = {half_angle:.8g} rad\n",
+        ]
+
+    def _photon_spectrum(self, machine, energy: float) -> tuple[np.ndarray, np.ndarray]:
+        """Resolve the primary photon spectrum as (energies in MeV, photon-number weights).
+
+        ``spectrum_beam`` (an Ali & Rogers key) overrides the machine's MC beam
+        model. Histogram bins are represented by their midpoints.
+        """
+        if self.spectrum_beam is not None:
+            from pyradmc import ali_rogers_mv
+
+            spectrum = ali_rogers_mv(self.spectrum_beam)
+            edges, weights = spectrum.edges, spectrum.bin_probabilities
+        else:
+            model = machine.mc_beam_model.get_spectrum(energy)
+            if model.kind == "monoenergetic":
+                return np.array([model.energy]), np.array([1.0])
+            if model.kind == "histogram":
+                edges = model.edges
+                weights = model.weights
+                if model.convention == "energy_fluence":
+                    weights = weights / (0.5 * (edges[:-1] + edges[1:]))
+            else:
+                try:
+                    from ._pyradmc import spectrum_from_model
+
+                    spectrum = spectrum_from_model(model)
+                except ImportError as exc:
+                    raise ImportError(
+                        "The machine's analytic MV photon spectrum is evaluated by pyRadMC; "
+                        "install it (pip install pyRadPlan[pyradmc]) or provide a histogram "
+                        "spectrum."
+                    ) from exc
+                edges, weights = spectrum.edges, spectrum.bin_probabilities
+
+        energies = 0.5 * (np.asarray(edges[:-1]) + np.asarray(edges[1:]))
+        weights = np.asarray(weights, dtype=np.float64)
+        return energies, weights / weights.sum()
 
     def _write_beam_scanning(self, beams_topas: list[dict], beam_ix: int) -> list[str]:
         lines = []
@@ -503,6 +597,11 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
             os.makedirs(self.simu_dir, exist_ok=True)
             tmp_machine = load_from_name(stf.beams[0].radiation_mode, stf.beams[0].machine)
             sad = tmp_machine.sad / 10
+            # photon beamlets are emitted from the focal point, i.e. the source plane is at SAD
+            if self.radiation_mode == "photons":
+                bams_to_iso = sad
+            else:
+                bams_to_iso = tmp_machine.bams_to_iso_dist / 10
             beams_topas = []
 
             # overwrite weights with histories used in simulation
@@ -531,7 +630,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                     "origin": beam.source_point_bev / 10,
                     "GA": beam.gantry_angle,
                     "CA": beam.couch_angle,
-                    "BAMS_to_iso": tmp_machine.bams_to_iso_dist / 10,
+                    "BAMS_to_iso": bams_to_iso,
                     "layers": None,
                     "total_number_of_bixels": beam.total_number_of_bixels,
                     "iso_center": topas_iso,
@@ -555,12 +654,8 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                         ray_angle[0] = np.arctan2(ray_position[1], sad)
                         ray_angle[1] = np.arctan2(-ray_position[0], sad / np.cos(ray_angle[0]))
                         # Translate posX and posY to patient coordinates
-                        ray_position[0] = (
-                            ray_position[0] / sad * (sad - tmp_machine.bams_to_iso_dist / 10)
-                        )
-                        ray_position[1] = (
-                            ray_position[1] / sad * (sad - tmp_machine.bams_to_iso_dist / 10)
-                        )
+                        ray_position[0] = ray_position[0] / sad * (sad - bams_to_iso)
+                        ray_position[1] = ray_position[1] / sad * (sad - bams_to_iso)
 
                         pb_dict = {
                             "ID": i,
@@ -575,6 +670,23 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                         }
 
                         pb_topas.append(pb_dict)
+
+                    if self.radiation_mode == "photons":
+                        energies, weights = self._photon_spectrum(
+                            tmp_machine, value["full_energy"]
+                        )
+                        layers_topas.append(
+                            {
+                                "T": value["full_energy"],
+                                "spectrum_energies": energies,
+                                "spectrum_weights": weights,
+                                "half_angle": float(
+                                    np.arctan(0.5 * beam.bixel_width / tmp_machine.sad)
+                                ),
+                                "pb": pb_topas,
+                            }
+                        )
+                        continue
 
                     emittance = tmp_machine.foci[value["full_energy"]][0].emittance
 
@@ -606,9 +718,9 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
             self._write_patient_file(ct)
         else:
             dij = self._read_external(dij)
-            # set dose outside of the patient to 0
-            for q_name in self._computed_quantities:
-                dij[q_name].flat[0][~self._vdose_grid_mask, :] = 0.0
+            if self.ignore_outside_patient:
+                for q_name in self._computed_quantities:
+                    dij[q_name].flat[0][~self._vdose_grid_mask, :] = 0.0
 
         return dij
 
@@ -688,6 +800,8 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
 
     def _init_dose_calc(self, ct: CT, cst: StructureSet, stf: SteeringInformation) -> None:
         self.radiation_mode = stf.beams[0].radiation_mode
+        if self.radiation_mode == "photons":
+            self.source_model = "photonBeamlet"
         dij = super()._init_dose_calc(ct, cst, stf)
         dij = self._allocate_quantity_matrices(dij, ["physical_dose"])
 
