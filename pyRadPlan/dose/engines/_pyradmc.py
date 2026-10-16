@@ -15,7 +15,7 @@ Frame conventions bridged by this adapter:
 pyRadMC scores absolute dose in Gy *per emitted history* of the respective
 beamlet. Mapping histories to monitor units requires a machine-specific output
 calibration which is not modelled yet: the engine scales the Dij columns by the
-``num_particles_per_mu`` placeholder (default 1e10 histories/MU, chosen so Dij
+``num_particles_per_mu`` placeholder (default 1e9 histories/MU, chosen so Dij
 entries and optimized weights are of order one for typical setups), so columns
 are "Gy per MU" only up to that calibration.
 
@@ -688,7 +688,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
     forward_mode: Literal["beamlets", "head_presolve"] = "beamlets"
     cross_section_model: Literal["tabulated", "analytic"] = "tabulated"
     dij_truncation: Optional[float] = None
-    num_particles_per_mu: float = 1e6
+    num_particles_per_mu: float = 1e9
     transport_electrons: bool = True
     msc_preset: Literal["gaussian", "gs"] = "gaussian"
     beamlet_group_size: Optional[int] = None

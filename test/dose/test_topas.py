@@ -127,6 +127,15 @@ def test_topas_registered_for_photons():
     assert "TOPAS" in get_available_engines("photons")
 
 
+def test_scaling_factor_defaults_per_radiation_mode():
+    engine = ParticleTOPASMCEngine()
+    assert engine._particles_per_mu == 1e6
+    engine.radiation_mode = "photons"
+    assert engine._particles_per_mu == 1e9
+    engine.scaling_factor = 1e7
+    assert engine._particles_per_mu == 1e7
+
+
 def test_photon_beam_setup_files(photon_water_case, tmp_path):
     pytest.importorskip("pyradmc")
     ct, cst = photon_water_case

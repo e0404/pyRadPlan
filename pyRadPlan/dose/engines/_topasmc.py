@@ -43,8 +43,10 @@ room_material : str
 rsp_material : str
     Reference stopping power material (e.g., G4_WATER).
 
-scaling_factor : float
-    Scaling factor applied to particle statistics or dose normalization.
+scaling_factor : float, optional
+    Number of primaries per MU used for dose normalization. None (default) uses 1e6 for
+    particles and 1e9 for photons (matching the pyRadMC engine's placeholder calibration,
+    which keeps optimized photon weights of order one).
 num_threads : int
     Number of CPU threads used for simulation execution.
 num_runs : int
@@ -124,7 +126,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
     source_model: str
     room_material: str
     rsp_material: str
-    scaling_factor: float
+    scaling_factor: Optional[float]
     num_threads: int
     num_runs: int
     ignore_outside_patient: bool
@@ -189,7 +191,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         self.room_material = "G4_AIR"
         self.rsp_material = "G4_WATER"
 
-        self.scaling_factor = 1e6
+        self.scaling_factor = None
 
         self.ignore_outside_patient = True
 
@@ -212,8 +214,15 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
 
         ### Private attributes ###
         self._computed_quantities = []
+        self._weight_sum = 1.0
 
         super().__init__(pln)
+
+    @property
+    def _particles_per_mu(self) -> float:
+        if self.scaling_factor is not None:
+            return self.scaling_factor
+        return 1e9 if self.radiation_mode == "photons" else 1e6
 
     def _write_plan_file(self, beams_topas: list[dict], beam_ix: int) -> None:
         """Write  TOPAS files for external simulation."""
@@ -585,7 +594,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
             The dose influence matrix containing the calculated dose.
         """
         w = [beamlet.weight for beam in stf.beams for ray in beam.rays for beamlet in ray.beamlets]
-        self.scaling_factor = self.scaling_factor * sum(w)
+        self._weight_sum = sum(w)
 
         ct = resample_ct(
             ct=ct,
@@ -756,7 +765,12 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
 
     def _read_external(self, dij: dict) -> dict:
         all_dose_cubes = self._read_output_files(dij["num_of_beams"])
-        all_dose_cubes = np.array(all_dose_cubes) * self.scaling_factor / self.num_histories_direct
+        all_dose_cubes = (
+            np.array(all_dose_cubes)
+            * self._particles_per_mu
+            * self._weight_sum
+            / self.num_histories_direct
+        )
         # Calculate sum and var for all dose cubes
         # Calculate sum and var for each beam individually
         for beam_ix in range(dij["num_of_beams"]):
@@ -803,6 +817,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         if self.radiation_mode == "photons":
             self.source_model = "photonBeamlet"
         dij = super()._init_dose_calc(ct, cst, stf)
+        dij["num_of_particles_per_mu"] = np.full(self._num_of_columns_dij, self._particles_per_mu)
         dij = self._allocate_quantity_matrices(dij, ["physical_dose"])
 
         if dij["num_of_scenarios"] > 1:
