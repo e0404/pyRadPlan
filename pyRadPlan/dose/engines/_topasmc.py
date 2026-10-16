@@ -29,10 +29,10 @@ radiation_mode : str
     selected radiation type for the simulation.
 source_model : str
     Beam source model used for particle generation. Photons always use
-    'photonBeamlet': per bixel, a divergent beam from the focal point aimed at
-    the bixel center, with a flat angular distribution whose cutoff spans the
-    bixel half-width at the isocenter plane (cf. pyRadMC's
-    SpectralBeamletSource), and the primary spectrum written as a discrete
+    'photonBeamlet': per bixel, a divergent fan from the focal point through
+    the bixel square at the isocenter plane (as pyRadMC's SpectralBeamletSource),
+    realized as a fully correlated BiGaussian emittance source with a
+    rectangular position cutoff, and the primary spectrum written as a discrete
     histogram.
 spectrum_beam : str, optional
     Photons only. Ali & Rogers (2012) analytic MV spectrum key (e.g.
@@ -117,6 +117,9 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
     ]  # add more if needed
 
     available_source_models = ["biGaussian", "photonBeamlet"]
+
+    _photon_source_plane_dist = 10.0  # mm below the focal point
+    _photon_cutoff_to_sigma = 0.1
 
     radiation_mode: str
 
@@ -336,17 +339,23 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
             logger.error(f"# Unknown source model: {self.source_model}\n")
         return lines
 
-    @staticmethod
-    def _write_photon_source(beam_topas: dict) -> list[str]:
+    @classmethod
+    def _write_photon_source(cls, beam_topas: dict) -> list[str]:
         """Write the per-field photon beamlet source parameters.
 
         The nozzle sits at the focal point and is rotated towards each bixel
-        center; a flat angular distribution with cutoff atan(bixel_width / 2 / SAD)
-        spans the bixel at the isocenter plane. TOPAS (TsGeneratorBeam) rejects
-        flat angular samples outside the inscribed ellipse, so the beamlet is a
-        disc inscribed in the bixel square, not the full square of pyRadMC's
-        SpectralBeamletSource. With an energy spectrum, TOPAS ignores
-        BeamEnergy/BeamEnergySpread, so they are not written.
+        center. The source is a BiGaussian emittance source on a plane
+        ``_photon_source_plane_dist`` below the focal point, with full
+        position-angle correlation (every primary points back to the focal
+        point) and a rectangular position cutoff whose divergent projection is
+        the bixel square at the isocenter plane, i.e. pyRadMC's
+        SpectralBeamletSource. The Gaussian sigma is ``1 / _photon_cutoff_to_sigma``
+        times the cutoff, so the truncated profile is flat to ~k^2/2; TsGeneratorEmittance
+        aborts after 10000 consecutive rejections, which bounds k from below.
+        The bixel footprint is matched on the central ray; off-axis it is
+        distorted at second order in the ray angle (tilted source plane).
+        With an energy spectrum, TOPAS ignores BeamEnergy/BeamEnergySpread, so
+        they are not written.
         """
         layers = beam_topas["layers"]
         if len(layers) != 1:
@@ -357,9 +366,19 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         energies = layer["spectrum_energies"]
         weights = layer["spectrum_weights"]
         n = len(energies)
-        half_angle = layer["half_angle"]
+        plane_dist = cls._photon_source_plane_dist
+        cutoff = layer["half_width_iso"] * plane_dist / layer["sad"]
+        sigma = cutoff / cls._photon_cutoff_to_sigma
+        sigma_prime = sigma / plane_dist
 
         return [
+            f"d:Ge/BeamSpot/TransZ = {plane_dist:.8g} mm\n",
+            f"d:So/PencilBeam/BeamPositionCutoffX = {cutoff:.8g} mm\n",
+            f"d:So/PencilBeam/BeamPositionCutoffY = {cutoff:.8g} mm\n",
+            f"d:So/PencilBeam/SigmaX = {sigma:.8g} mm\n",
+            f"d:So/PencilBeam/SigmaY = {sigma:.8g} mm\n",
+            f"u:So/PencilBeam/SigmaXprime = {sigma_prime:.8g}\n",
+            f"u:So/PencilBeam/SigmaYprime = {sigma_prime:.8g}\n",
             's:So/PencilBeam/BeamEnergySpectrumType = "Discrete"\n',
             f"dv:So/PencilBeam/BeamEnergySpectrumValues = {n} "
             + " ".join(f"{e:.6g}" for e in energies)
@@ -367,8 +386,6 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
             f"uv:So/PencilBeam/BeamEnergySpectrumWeights = {n} "
             + " ".join(f"{w:.6g}" for w in weights)
             + "\n",
-            f"d:So/PencilBeam/BeamAngularCutoffX = {half_angle:.8g} rad\n",
-            f"d:So/PencilBeam/BeamAngularCutoffY = {half_angle:.8g} rad\n",
         ]
 
     def _photon_spectrum(self, machine, energy: float) -> tuple[np.ndarray, np.ndarray]:
@@ -689,9 +706,8 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                                 "T": value["full_energy"],
                                 "spectrum_energies": energies,
                                 "spectrum_weights": weights,
-                                "half_angle": float(
-                                    np.arctan(0.5 * beam.bixel_width / tmp_machine.sad)
-                                ),
+                                "half_width_iso": 0.5 * beam.bixel_width,
+                                "sad": tmp_machine.sad,
                                 "pb": pb_topas,
                             }
                         )

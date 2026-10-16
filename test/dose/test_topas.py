@@ -1,5 +1,6 @@
 import numpy as np
 import os
+import re
 import pytest
 from pathlib import Path
 
@@ -155,11 +156,28 @@ def test_photon_beam_setup_files(photon_water_case, tmp_path):
         assert "dv:So/PencilBeam/BeamEnergySpectrumValues = 100 " in text
         assert "So/PencilBeam/BeamEnergy " not in text
         assert "So/PencilBeam/BeamEnergySpread" not in text
-        assert 's:So/PencilBeam/BeamPositionDistribution = "None"' in text
-        assert 's:So/PencilBeam/BeamAngularDistribution = "Flat"' in text
-        half_angle = np.arctan(0.5 * beam.bixel_width / beam.sad)
-        assert f"d:So/PencilBeam/BeamAngularCutoffX = {half_angle:.8g} rad" in text
-        assert f"d:So/PencilBeam/BeamAngularCutoffY = {half_angle:.8g} rad" in text
+        assert 's:So/PencilBeam/Type = "Emittance"' in text
+        assert 's:So/PencilBeam/Distribution = "BiGaussian"' in text
+        assert 's:So/PencilBeam/BeamPositionCutoffShape = "Rectangle"' in text
+        assert "u:So/PencilBeam/CorrelationX = 1\n" in text
+        assert "u:So/PencilBeam/CorrelationY = 1\n" in text
+        assert "BeamAngular" not in text
+
+        params = dict(
+            re.match(r"\w+:So/PencilBeam/(\w+) = ([-+.\de]+)", line).groups()
+            for line in text.splitlines()
+            if re.match(r"\w+:So/PencilBeam/(BeamPositionCutoff[XY]|Sigma\w+) = ", line)
+        )
+        plane_dist = float(re.search(r"d:Ge/BeamSpot/TransZ = ([-+.\de]+) mm", text).group(1))
+        cutoff = float(params["BeamPositionCutoffX"])
+        sigma = float(params["SigmaX"])
+        # the cutoff square projects from the focal point onto the bixel at the isocenter plane
+        assert cutoff * beam.sad / plane_dist == pytest.approx(0.5 * beam.bixel_width)
+        assert float(params["BeamPositionCutoffY"]) == pytest.approx(cutoff)
+        # fully correlated divergence points every primary back to the focal point
+        assert sigma / float(params["SigmaXprime"]) == pytest.approx(plane_dist)
+        assert float(params["SigmaYprime"]) == pytest.approx(float(params["SigmaXprime"]))
+        assert cutoff / sigma == pytest.approx(0.1)
         assert f"Tf/Beam/Current/Values = {beam.total_number_of_bixels} " in text
         assert '"g4em-standard_opt4"' in text and "QGSP_BIC" not in text
 
