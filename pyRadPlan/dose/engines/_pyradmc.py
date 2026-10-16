@@ -688,7 +688,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
     forward_mode: Literal["beamlets", "head_presolve"] = "beamlets"
     cross_section_model: Literal["tabulated", "analytic"] = "tabulated"
     dij_truncation: Optional[float] = None
-    num_particles_per_mu: float = 1e9
+    num_particles_per_mu: float = 1e6
     transport_electrons: bool = True
     msc_preset: Literal["gaussian", "gs"] = "gaussian"
     beamlet_group_size: Optional[int] = None
