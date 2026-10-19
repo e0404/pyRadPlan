@@ -634,6 +634,14 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
         machine-specific output calibration is not modelled yet.
     transport_electrons : bool
         Transport secondary electrons (disable only for testing).
+    ecut : float, optional
+        Electron cut in MeV (kinetic energy): electrons at or below it deposit
+        locally, and it is the delta-ray production threshold the restricted
+        stopping powers are compiled at. None uses ``pyradmc.ECUT_MEV``.
+        Lower values are more accurate at material interfaces but slower.
+    pcut : float, optional
+        Photon cut in MeV: photons at or below it deposit locally. None uses
+        ``pyradmc.PCUT_MEV``.
     msc_preset : str
         Electron multiple-scattering preset, selecting one of pyRadMC's
         validated ``(msc_model, step_energy_fraction)`` pairs. 'gaussian'
@@ -690,12 +698,27 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
     dij_truncation: Optional[float] = None
     num_particles_per_mu: float = 1e9
     transport_electrons: bool = True
+    ecut: Optional[Annotated[float, Field(gt=0.0)]] = None
+    pcut: Optional[Annotated[float, Field(gt=0.0)]] = None
     msc_preset: Literal["gaussian", "gs"] = "gaussian"
     beamlet_group_size: Optional[int] = None
 
     def __init__(self, pln=None):
         self._spectrum_cache = {}
         super().__init__(pln)
+
+    def _cuts(self) -> dict[str, float]:
+        """Resolved ``{'pcut', 'ecut'}`` in MeV, falling back to pyRadMC's defaults."""
+        from pyradmc import ECUT_MEV, PCUT_MEV
+
+        cuts = {
+            "pcut": PCUT_MEV if self.pcut is None else self.pcut,
+            "ecut": ECUT_MEV if self.ecut is None else self.ecut,
+        }
+        for name, value in cuts.items():
+            if not isinstance(value, (int, float)) or value <= 0.0:
+                raise ValueError(f"{name} must be a positive energy in MeV, got {value!r}")
+        return {name: float(value) for name, value in cuts.items()}
 
     def _mc_beam_model(self) -> Optional[PhotonLINACBeamModelMC]:
         return getattr(self._machine, "mc_beam_model", None)
@@ -736,11 +759,12 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
                 geometry_densities=transport_grid.max_density_by_material()
             )
 
-        from pyradmc import ECUT_MEV, PCUT_MEV, TabulatedCrossSections
+        from pyradmc import TabulatedCrossSections
         from pyradmc.data.tabulated import build
         from pyradmc.data.tabulated.precompile import compile_materials
 
-        cache_key = (round(e_max, 6), PCUT_MEV, ECUT_MEV)
+        cuts = self._cuts()
+        cache_key = (round(e_max, 6), cuts["pcut"], cuts["ecut"])
         if cache_key not in _TABULATED_DATA_CACHE:
             logger.info(
                 "Compiling tabulated cross sections from the EPICS libraries "
@@ -752,6 +776,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
                 epdl.read_text(encoding="latin-1"),
                 eedl.read_text(encoding="latin-1"),
                 e_max=e_max,
+                **cuts,
             )
 
         return TabulatedCrossSections(
@@ -956,7 +981,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
             DIJ_TRUNCATION_RELATIVE if self.dij_truncation is None else self.dij_truncation
         )
 
-        kwargs = dict(_MSC_PRESETS[self.msc_preset])
+        kwargs = {**_MSC_PRESETS[self.msc_preset], **self._cuts()}
         if self.backend == "warp":
             kwargs["beamlet_group_size"] = self.beamlet_group_size
             if devices:
@@ -1063,6 +1088,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
             )
 
         exit_z = max(device.z_bottom for device in stack.devices) + 1.0  # cm, local w
+        cuts = self._cuts()
         if self.backend == "warp":
             from pyradmc.backends.warp.presolve import presolve_head_device
 
@@ -1075,6 +1101,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
                 stack=stack,
                 device=engine.device,
                 return_device_source=True,
+                **cuts,
             )
         else:
             from pyradmc.geometry.head import presolve_head
@@ -1086,6 +1113,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
                 seed=seed,
                 exit_z=exit_z,
                 stack=stack,
+                **cuts,
             )
 
         result = engine.run(
@@ -1098,6 +1126,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
             scoring_mode=self.scoring_mode,
             progress=progress,
             **_MSC_PRESETS[self.msc_preset],
+            **cuts,
         )
 
         weights = self._forward_weights(beam)
@@ -1249,6 +1278,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
             raise ValueError(
                 f"unknown msc_preset {self.msc_preset!r}; expected one of {sorted(_MSC_PRESETS)}"
             )
+        self._cuts()
 
         dij["num_of_particles_per_mu"] = np.full(
             self._num_of_columns_dij, self.num_particles_per_mu

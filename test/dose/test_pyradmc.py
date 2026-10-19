@@ -157,6 +157,53 @@ def test_msc_preset_plumbed_to_run_dij(
     assert all(entry == expected for entry in captured)
 
 
+def test_cuts_default_and_validation(water_ct, water_cst, photon_stf, photon_pln):
+    engine = get_engine(photon_pln)
+    assert engine.ecut is None
+    assert engine.pcut is None
+
+    photon_pln.prop_dose_calc["ecut"] = 0.1
+    photon_pln.prop_dose_calc["pcut"] = 0.01
+    engine = get_engine(photon_pln)
+    assert engine.ecut == 0.1
+    assert engine.pcut == 0.01
+
+    photon_pln.prop_dose_calc["ecut"] = -0.1
+    with pytest.warns(UserWarning, match="ecut"):
+        engine = get_engine(photon_pln)
+    with pytest.raises(ValueError, match="ecut"):
+        engine.calc_dose_influence(water_ct, water_cst, photon_stf)
+
+
+@pytest.mark.parametrize(
+    ("cuts", "expected"),
+    [
+        ({}, {"pcut": pyradmc.PCUT_MEV, "ecut": pyradmc.ECUT_MEV}),
+        ({"ecut": 0.1, "pcut": 0.01}, {"pcut": 0.01, "ecut": 0.1}),
+    ],
+)
+def test_cuts_plumbed_to_run_dij(
+    water_ct, water_cst, photon_stf, photon_pln, monkeypatch, cuts, expected
+):
+    from pyradmc import ReferenceEngine
+
+    photon_pln.prop_dose_calc.update(cuts)
+    engine = get_engine(photon_pln)
+
+    captured = []
+    original = ReferenceEngine.run_dij
+
+    def spy(self, *args, **kwargs):
+        captured.append({key: kwargs[key] for key in ("pcut", "ecut")})
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(ReferenceEngine, "run_dij", spy)
+    engine.calc_dose_influence(water_ct, water_cst, photon_stf)
+
+    assert len(captured) == len(photon_stf.beams)
+    assert all(entry == expected for entry in captured)
+
+
 def test_beam_scheduling_resolution(photon_pln):
     """'beam_per_device' requires warp_devices and reduces to 'sharded' sensibly."""
     engine = get_engine(photon_pln)  # backend 'ref'
