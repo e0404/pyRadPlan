@@ -47,6 +47,7 @@ class _OverlayStyle(NamedTuple):
     cmap: str
     vmin: Optional[float]
     vmax: Optional[float]
+    has_negative: bool = False
 
 
 class _SliceConfig(NamedTuple):
@@ -184,14 +185,15 @@ def _draw_overlay(
 ) -> None:
     if ctx.transpose:
         overlay_2d = overlay_2d.T
-    vmin = style.vmin if style.vmin is not None else 0
+    default_vmin = -current_max if style.has_negative else 0
+    vmin = style.vmin if style.vmin is not None else default_vmin
     vmax = style.vmax if style.vmax is not None else current_max
     im = ctx.ax.pcolormesh(
         ctx.x_plot,
         ctx.y_plot,
         overlay_2d,
         cmap=style.cmap,
-        alpha=style.alpha * (overlay_2d > style.rel_threshold * current_max),
+        alpha=style.alpha * (np.abs(overlay_2d) > style.rel_threshold * current_max),
         vmin=vmin,
         vmax=vmax,
         shading="nearest",
@@ -281,7 +283,9 @@ def _render_slice(ctx: _PlotCtx, slice_idx: int, cfg: _SliceConfig) -> None:
     if cfg.overlay is not None:
         overlay_2d = cfg.overlay[slice_indexing]
         current_max = (
-            cfg.global_overlay_max if cfg.global_overlay_max is not None else np.max(overlay_2d)
+            cfg.global_overlay_max
+            if cfg.global_overlay_max is not None
+            else np.max(np.abs(overlay_2d))
         )
         _draw_overlay(ctx, overlay_2d, cfg.overlay_style, current_max)
 
@@ -323,7 +327,8 @@ def plot_slice(
     overlay_unit : str, pint.Unit, or pint.Quantity
         The unit of the overlay. Default is "".
     overlay_rel_threshold : float
-        The relative threshold for the overlay. Default is 0.01.
+        Relative threshold on ``|overlay|`` (w.r.t. the maximum absolute value) below which
+        the overlay is transparent. Default is 0.01.
     contour_line_width : float
         The line width for the contour lines. Default is 1.0.
     save_filename : str
@@ -331,7 +336,7 @@ def plot_slice(
     show_plot : bool
         If True, show the plot. Default is True.
     use_global_max : bool
-        If True, use the overlay's global maximum for scaling. Default is False.
+        If True, use the overlay's global maximum absolute value for scaling. Default is False.
     image_window: Optional[tuple[float, float]]
         Minimum and maximum image value for image_volume visualization
     image_cmap : str
@@ -341,7 +346,8 @@ def plot_slice(
         Default is "minmax". In "minmax" mode, image_window is interpreted as (min, max).
         In "centerwidth" mode, image_window is interpreted as (center, width).
     overlay_window : Optional[tuple[float, float]]
-        Value window (vmin, vmax) for the overlay colormap. Defaults to (0, max) when None.
+        Value window (vmin, vmax) for the overlay colormap. Defaults to (0, max) when None,
+        or to the symmetric window (-max|abs|, max|abs|) if the overlay contains negative values.
     overlay_cmap : str
         Colormap for the overlay. Default is "jet".
     ax : plt.Axes, optional
@@ -371,11 +377,13 @@ def plot_slice(
         )
 
     global_overlay_max = None
+    overlay_has_negative = False
     if overlay is not None:
         if isinstance(overlay, sitk.Image):
             overlay = sitk.GetArrayViewFromImage(overlay)
+        overlay_has_negative = bool(np.min(overlay) < 0)
         if use_global_max:
-            global_overlay_max = float(np.max(overlay))
+            global_overlay_max = float(np.max(np.abs(overlay)))
 
     overlay_window = kwargs.get("overlay_window", None)
     overlay_vmin = overlay_window[0] if overlay_window is not None else None
@@ -397,6 +405,7 @@ def plot_slice(
             cmap=kwargs.get("overlay_cmap", "jet"),
             vmin=overlay_vmin,
             vmax=overlay_vmax,
+            has_negative=overlay_has_negative,
         ),
         global_overlay_max=global_overlay_max,
         z_plot=z_plot,

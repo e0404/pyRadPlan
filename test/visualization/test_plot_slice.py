@@ -201,3 +201,26 @@ def test_image_windowing(sample_ct, sample_cst, sample_overlay, tmp_path):
         save_filename=str(tmp_path / "image_windowing_centerwidth.png"),
         show_plot=False,
     )
+
+
+@pytest.mark.parametrize("use_global_max", [False, True])
+def test_plot_slice_negative_overlay(sample_ct, sample_cst, tmp_path, use_global_max):
+    import matplotlib.pyplot as plt
+
+    overlay = np.random.rand(10, 100, 100).astype(np.float32) - 0.5
+    _, ax = plt.subplots()
+    plot_slice(
+        image_volume=sample_ct,
+        cst=sample_cst,
+        overlay=overlay,
+        view_slice=5,
+        use_global_max=use_global_max,
+        ax=ax,
+    )
+    mesh = ax.collections[-1]
+    expected_max = np.max(np.abs(overlay if use_global_max else overlay[5]))
+    assert mesh.norm.vmin == pytest.approx(-expected_max)
+    assert mesh.norm.vmax == pytest.approx(expected_max)
+    alpha = np.asarray(mesh.get_alpha()).reshape(100, 100)
+    assert np.any(alpha[overlay[5] < 0] > 0)
+    plt.close("all")
