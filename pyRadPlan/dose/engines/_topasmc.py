@@ -62,7 +62,14 @@ scorer : dict
     Configuration of scoring options (dose to medium, water, LET, output type).
 
 material_converter : dict
-    Configuration for material conversion strategy (RSP or Schneider method).
+    Configuration for material conversion strategy. ``mode`` is one of
+    'RSP' (density from the stopping power HLUT on ``rsp_material``),
+    or 'Schneider' (TOPAS Schneider converter read from a file).
+    ``schneider_file`` selects the file: 'default'
+    (``TOPAS_schneider_converter.txt.in``), 'pyRadMC'
+    (``TOPAS_schneider_converter_pyRadMC.txt.in``, reproducing the pyRadMC engine's
+    default CT calibration), or a path. The CT is clamped to the file's
+    ``SchneiderHounsfieldUnitSections`` range.
 
 input_filenames : dict
     Paths to TOPAS input template files for beam setup, scorers, and converters.
@@ -148,7 +155,11 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         "matConv_Schneider_loadFromFile": base_topas_folder
         / "input"
         / "material_converter"
-        / "TOPAS_SchneiderConverter.txt.in",
+        / "TOPAS_schneider_converter.txt.in",
+        "matConv_Schneider_pyRadMC": base_topas_folder
+        / "input"
+        / "material_converter"
+        / "TOPAS_schneider_converter_pyRadMC.txt.in",
         "scorer_doseToMedium": base_topas_folder
         / "input"
         / "scorer"
@@ -170,7 +181,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
 
     material_converter = {
         "mode": "RSP",  # "Schneider", "RSP"
-        "load_from_file": False,  # set true if you want to use your own SchneiderConverter written in "TOPAS_SchneiderConverter"
+        "schneider_file": "default",  # "default", "pyRadMC", or a path to a Schneider file
     }
 
     _template_filenames = {
@@ -467,6 +478,34 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         file_path = os.path.join(self.simu_dir, self._patient_filename)
 
         image_cube = sitk.GetArrayFromImage(sitk.Cast(ct.cube_hu, sitk.sitkInt16))
+
+        # Material conversion
+        input_material_definition = []
+        if self.material_converter["mode"] == "RSP":
+            material_converter = "MaterialTagNumber"
+            hlut = default_hlut()
+            unique_materials = np.unique(image_cube)
+            unique_rsp = np.interp(unique_materials, hlut[:, 0], hlut[:, 1])
+            for hu, value in zip(unique_materials, unique_rsp):
+                material_name = self._hu_material_name(hu)
+                input_material_definition.append(
+                    's:Ma/{}/BaseMaterial = "{}" \n'.format(material_name, self.rsp_material)
+                )
+                input_material_definition.append(
+                    "d:Ma/{}/Density = {} g/cm3\n".format(material_name, value)
+                )
+            input_material_definition.extend(self._material_tag_lines(unique_materials))
+        elif self.material_converter["mode"] == "Schneider":
+            material_converter = "Schneider"
+            schneider_lines = self._read_material_converter_file(self._schneider_file_path())
+            input_material_definition.extend(schneider_lines)
+            hu_range = self._schneider_hu_range(schneider_lines)
+            if hu_range is not None:
+                # HU outside the converter's sections take the boundary values
+                image_cube = np.clip(image_cube, *hu_range)
+        else:
+            logger.error(f"Unknown material converter mode: {self.material_converter['mode']}")
+
         # write ct cube
         try:
             image_cube.tofile(file_path + ".dat")
@@ -478,54 +517,6 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         except Exception as e:
             logger.warning(f"An unexpected error occurred: {e}")
 
-        # Material conversion
-        input_material_definition = []
-        if self.material_converter["mode"] == "RSP":
-            material_converter = "MaterialTagNumber"
-            hlut = default_hlut()
-            unique_materials = np.unique(image_cube)
-            unique_rsp = np.interp(unique_materials, hlut[:, 0], hlut[:, 1])
-            for idx, value in enumerate(unique_rsp):
-                material_name = str(unique_materials[idx]).replace("-", "m")
-                input_material_definition.append(
-                    's:Ma/Material_HU_{}/BaseMaterial = "{}" \n'.format(
-                        material_name, self.rsp_material
-                    )
-                )
-                input_material_definition.append(
-                    "d:Ma/Material_HU_{}/Density = {} g/cm3\n".format(material_name, value)
-                )
-
-            input_material_definition.append(
-                f"iv:Ge/Patient/MaterialTagNumbers = {len(unique_materials)} "
-            )
-            input_material_definition.append(" ".join(str(int(val)) for val in unique_materials))
-            input_material_definition.append("\n")
-            input_material_definition.append(
-                f"sv:Ge/Patient/MaterialNames = {len(unique_materials)} "
-            )
-            input_material_definition.append(
-                " ".join(
-                    f'"Material_HU_{str(name).replace("-", "m")}"' for name in unique_materials
-                )
-            )
-            input_material_definition.append("\n")
-        elif self.material_converter["mode"] == "Schneider":
-            material_converter = "SchneiderConverter"
-            if self.material_converter["load_from_file"]:
-                mat_conv_path = self.input_filenames["matConv_Schneider_loadFromFile"]
-                if not os.path.exists(mat_conv_path):
-                    logger.warning(f"Material converter file does not exist: {mat_conv_path}")
-                else:
-                    with open(mat_conv_path, "r") as mat_conv_file:
-                        for line in mat_conv_file:
-                            input_material_definition.append(line)
-            else:
-                logger.warning(
-                    "Schneider converter without load_from_file is not implemented yet."
-                )
-        else:
-            logger.error(f"Unknown material converter mode: {self.material_converter['mode']}")
         template_variables = {
             "world_material": self.room_material,
             "material_converter": material_converter,
@@ -549,6 +540,44 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
             logger.warning(f"An error occurred while writing to {file_path}. Error: {e}")
         except Exception as e:
             logger.warning(f"An unexpected error occurred: {e}")
+
+    def _schneider_file_path(self):
+        schneider_file = self.material_converter.get("schneider_file", "default")
+        key = f"matConv_Schneider_{schneider_file}"
+        if schneider_file == "default":
+            key = "matConv_Schneider_loadFromFile"
+        return self.input_filenames.get(key, schneider_file)
+
+    @staticmethod
+    def _schneider_hu_range(lines: list[str]) -> Optional[tuple[int, int]]:
+        for line in lines:
+            if line.split("=")[0].strip().endswith("Ge/Patient/SchneiderHounsfieldUnitSections"):
+                sections = [int(v) for v in line.split("=")[1].split()[1:]]
+                return sections[0], sections[-1] - 1
+        return None
+
+    @staticmethod
+    def _read_material_converter_file(path) -> list[str]:
+        if not os.path.exists(path):
+            logger.warning(f"Material converter file does not exist: {path}")
+            return []
+        with open(path, "r") as mat_conv_file:
+            return mat_conv_file.readlines()
+
+    @staticmethod
+    def _hu_material_name(hu) -> str:
+        return "Material_HU_{}".format(str(int(hu)).replace("-", "m"))
+
+    def _material_tag_lines(self, unique_materials: np.ndarray) -> list[str]:
+        num = len(unique_materials)
+        return [
+            f"iv:Ge/Patient/MaterialTagNumbers = {num} ",
+            " ".join(str(int(val)) for val in unique_materials),
+            "\n",
+            f"sv:Ge/Patient/MaterialNames = {num} ",
+            " ".join(f'"{self._hu_material_name(hu)}"' for hu in unique_materials),
+            "\n",
+        ]
 
     def _write_run_file(self, beam_ix: int) -> None:
         """Write  TOPAS files for external simulation."""

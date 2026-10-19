@@ -205,3 +205,74 @@ def test_photon_spectrum_histogram_and_monoenergetic():
     energies, weights = engine._photon_spectrum(machine_with(mono), 6.0)
     np.testing.assert_allclose(energies, [2.0])
     np.testing.assert_allclose(weights, [1.0])
+
+
+def _read_topas_parameters(path):
+    params = {}
+    for line in Path(path).read_text().splitlines():
+        match = re.match(r"\w+:Ge/Patient/(\w+) = \d+ (.+)", line)
+        if match:
+            params[match.group(1)] = match.group(2).replace('"', "").split()
+    return params
+
+
+def test_schneider_converter_pyradmc_file(tmp_path):
+    import SimpleITK as sitk
+    from pyRadPlan.ct import CT
+
+    hu_values = np.array([-1024, -500, 0, 800, 3500], dtype=np.int16)
+    image = sitk.GetImageFromArray(np.resize(hu_values, (2, 2, 5)).astype(np.float64))
+    image.SetSpacing((2.0, 2.0, 2.0))
+
+    engine = ParticleTOPASMCEngine()
+    engine.material_converter = {"mode": "Schneider", "schneider_file": "pyRadMC"}
+    engine.simu_dir = tmp_path
+    engine._write_patient_file(CT(cube_hu=image))
+    text = (tmp_path / "pyRadPlan_cube.txt").read_text()
+
+    assert 's:Ge/Patient/ImagingtoMaterialConverter = "Schneider"' in text
+    assert Path(engine.input_filenames["matConv_Schneider_pyRadMC"]).read_text() in text
+    assert "MaterialTagNumbers" not in text
+    cube = np.fromfile(tmp_path / "pyRadPlan_cube.dat", dtype=np.int16)
+    assert cube.min() == -1000 and cube.max() == 3000
+
+
+def test_pyradmc_schneider_file_matches_pyradmc():
+    pytest.importorskip("pyradmc")
+    from pyradmc.adapters.ct import DEFAULT_CALIBRATION as calibration
+    from pyradmc.data.materials import MATERIALS
+
+    params = _read_topas_parameters(
+        ParticleTOPASMCEngine.input_filenames["matConv_Schneider_pyRadMC"]
+    )
+    density_sections = np.array(params["SchneiderHounsfieldUnitSections"], dtype=float)
+    offset = np.array(params["SchneiderDensityOffset"], dtype=float)
+    factor = np.array(params["SchneiderDensityFactor"], dtype=float)
+    factor_offset = np.array(params["SchneiderDensityFactorOffset"], dtype=float)
+    correction = np.array(params["DensityCorrection"][:-1], dtype=float)
+    material_sections = np.array(params["SchneiderHUToMaterialSections"], dtype=float)
+    elements = params["SchneiderElements"]
+    excitation_ev = np.array(params["SchneiderMaterialMeanExcitationEnergy"][:-1], dtype=float)
+
+    hu = np.arange(density_sections[0], density_sections[-1], dtype=float)
+    np.testing.assert_array_equal(hu[[0, -1]], [-1000, 3000])
+    assert correction.size == hu.size
+    section = np.searchsorted(density_sections, hu, side="right") - 1
+    density = (offset[section] + factor[section] * (factor_offset[section] + hu)) * correction
+    np.testing.assert_allclose(density, calibration.density(hu), rtol=1e-9)
+
+    material_bin = np.searchsorted(material_sections, hu, side="right") - 1
+    np.testing.assert_array_equal(
+        np.asarray(calibration.material_indices)[material_bin], calibration.material(hu)
+    )
+
+    names = {1: "Hydrogen", 6: "Carbon", 7: "Nitrogen", 8: "Oxygen", 11: "Sodium"}
+    names.update({12: "Magnesium", 15: "Phosphorus", 16: "Sulfur", 17: "Chlorine"})
+    names.update({18: "Argon", 19: "Potassium", 20: "Calcium", 26: "Iron", 30: "Zinc"})
+    for i, mat_ix in enumerate(calibration.material_indices):
+        material = MATERIALS[mat_ix]
+        weights = dict(zip(elements, map(float, params[f"SchneiderMaterialsWeight{i + 1}"])))
+        assert sum(weights.values()) == pytest.approx(1.0, abs=1e-6)
+        for z, fraction in material.composition:
+            assert weights[names[z]] == pytest.approx(fraction, abs=2e-6)
+        assert excitation_ev[i] == pytest.approx(material.mean_excitation_mev * 1e6)
