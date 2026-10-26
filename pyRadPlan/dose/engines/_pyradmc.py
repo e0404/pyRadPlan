@@ -137,6 +137,63 @@ def scoring_grid_from_dose_grid(dose_grid: Grid, transport_grid):
     )
 
 
+def magnetic_field_for_grid(
+    transport_grid,
+    b_tesla: Sequence[float],
+    radius_mm: Optional[float] = None,
+    center_mm: Optional[Sequence[float]] = None,
+):
+    """Build a static pyRadMC ``MagneticField`` covering the transport grid.
+
+    The field vector is given in the LPS world frame, which is the engine frame
+    (see :func:`transport_grid_from_ct`). Without ``radius_mm`` the field is
+    uniform and unbounded. With it, the field is confined to an infinite
+    cylinder of that radius whose axis runs parallel to the field through
+    ``center_mm`` (LPS world point in mm), as in an MR-linac bore; outside the
+    cylinder the field is zero.
+
+    The confined field is a per-cell map ('nearest' interpolation) on the
+    transport voxels. When the field runs along a grid axis the cylinder is
+    constant along it, so that axis collapses to a single cell.
+    """
+    from pyradmc import MagneticField
+
+    b = np.asarray(b_tesla, dtype=float)
+    if b.shape != (3,):
+        raise ValueError(f"magnetic_field must be a 3-vector in tesla, got {b_tesla!r}")
+    if radius_mm is None:
+        return MagneticField.uniform(tuple(b))
+
+    norm = np.linalg.norm(b)
+    if norm == 0.0:
+        raise ValueError("magnetic_field_radius needs a non-zero field to define the axis")
+    if center_mm is None:
+        raise ValueError("a confined magnetic field needs the cylinder center")
+    axis = b / norm
+
+    shape = np.array(transport_grid.shape)
+    spacing = np.array(transport_grid.spacing, dtype=float)
+    origin = np.array(transport_grid.origin, dtype=float)
+    along = np.flatnonzero(axis)
+    if along.size == 1:
+        a = along[0]
+        spacing[a] = spacing[a] * shape[a]
+        shape[a] = 1
+
+    centers = [origin[i] + (np.arange(shape[i]) + 0.5) * spacing[i] for i in range(3)]
+    points = np.stack(np.meshgrid(*centers, indexing="ij"), axis=-1)
+    rel = points - np.asarray(center_mm, dtype=float) / _MM_PER_CM
+    radial = rel - (rel @ axis)[..., None] * axis
+    inside = np.einsum("...c,...c->...", radial, radial) < (radius_mm / _MM_PER_CM) ** 2
+
+    return MagneticField(
+        values=inside[..., None] * b,
+        spacing=tuple(float(s) for s in spacing),
+        origin=tuple(float(o) for o in origin),
+        interpolation="nearest",
+    )
+
+
 def permute_rows_engine_to_grid(matrix: sparse.csc_array, dimensions) -> sparse.csc_array:
     """Remap Dij rows from pyRadMC voxel order to pyRadPlan linear indices.
 
@@ -666,6 +723,17 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
         ``concurrent_batches`` lanes are added (dense cost per beamlet is
         ``(8 * concurrent_batches + 16) * n_scoring_voxels`` bytes per device).
         Set an explicit integer to override the auto-sizing.
+    magnetic_field : tuple of float, optional
+        Static magnetic flux density ``(Bx, By, Bz)`` in tesla, in the LPS
+        world frame (``z`` = superior-inferior, positive superior). Charged
+        particles are bent by it (MR-linac). None (default) is field-free.
+    magnetic_field_radius : float, optional
+        Confine the field to a cylinder of this radius in mm, its axis parallel
+        to ``magnetic_field`` through ``magnetic_field_center`` (zero field
+        outside). None (default) leaves the field uniform everywhere.
+    magnetic_field_center : tuple of float, optional
+        LPS world point in mm on the cylinder axis. None uses the isocenter of
+        the first beam.
 
     Notes
     -----
@@ -702,6 +770,9 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
     pcut: Optional[Annotated[float, Field(gt=0.0)]] = None
     msc_preset: Literal["gaussian", "gs"] = "gaussian"
     beamlet_group_size: Optional[int] = None
+    magnetic_field: Optional[tuple[float, float, float]] = None
+    magnetic_field_radius: Optional[Annotated[float, Field(gt=0.0)]] = None
+    magnetic_field_center: Optional[tuple[float, float, float]] = None
 
     def __init__(self, pln=None):
         self._spectrum_cache = {}
@@ -784,7 +855,20 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
             geometry_densities=transport_grid.max_density_by_material(),
         )
 
-    def _make_engine(self, transport_grid, cross_sections):
+    def _make_magnetic_field(self, transport_grid, stf: SteeringInformation):
+        """Build the configured magnetic field, or None when field-free."""
+        if self.magnetic_field is None:
+            return None
+        center = self.magnetic_field_center
+        if center is None and self.magnetic_field_radius is not None:
+            center = stf.beams[0].iso_center
+        field = magnetic_field_for_grid(
+            transport_grid, self.magnetic_field, self.magnetic_field_radius, center
+        )
+        logger.info("pyRadMC magnetic field: %s", field.provenance)
+        return field
+
+    def _make_engine(self, transport_grid, cross_sections, magnetic_field=None):
         """Instantiate the configured pyRadMC backend engine."""
         if self.backend == "warp":
             import warp as wp
@@ -795,12 +879,22 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
             if device is None:
                 device = "cuda:0" if wp.is_cuda_available() else "cpu"
             logger.info("pyRadMC warp backend on device '%s'.", device)
-            return WarpEngine(grid=transport_grid, cross_sections=cross_sections, device=device)
+            return WarpEngine(
+                grid=transport_grid,
+                cross_sections=cross_sections,
+                device=device,
+                magnetic_field=magnetic_field,
+            )
 
         from pyradmc import HostRNG, ReferenceEngine
 
         logger.info("pyRadMC reference (CPU) backend.")
-        return ReferenceEngine(grid=transport_grid, cross_sections=cross_sections, rng=HostRNG())
+        return ReferenceEngine(
+            grid=transport_grid,
+            cross_sections=cross_sections,
+            rng=HostRNG(),
+            magnetic_field=magnetic_field,
+        )
 
     def _devices(self) -> list[str]:
         """Resolve ``warp_devices``; empty means the engine's own single device."""
@@ -1307,7 +1401,8 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
         # beam-per-device threads later read without locking.
         e_max = 1.2 * max(self._spectrum_for_beam(beam).max_energy for beam in stf.beams)
         cross_sections = self._make_cross_sections(transport_grid, e_max)
-        engine = self._make_engine(transport_grid, cross_sections)
+        magnetic_field = self._make_magnetic_field(transport_grid, stf)
+        engine = self._make_engine(transport_grid, cross_sections, magnetic_field)
 
         if self.msc_preset == "gs" and self.transport_electrons:
             logger.info(

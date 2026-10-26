@@ -80,6 +80,20 @@ base_topas_folder : pathlib.Path
 simu_dir : str
     Output directory for simulation runs, typically date-stamped.
 
+magnetic_field : tuple of float, optional
+    Static magnetic flux density ``(Bx, By, Bz)`` in tesla, in the LPS world
+    frame (``z`` = superior-inferior, positive superior), as in the pyRadMC
+    engine. Written as a TOPAS ``MappedMagnet`` field map on the patient image
+    cube; the field is zero outside the CT, like in pyRadMC.
+
+magnetic_field_radius : float, optional
+    Confine the field to a cylinder of this radius in mm, its axis parallel to
+    ``magnetic_field`` through ``magnetic_field_center`` (zero field outside).
+
+magnetic_field_center : tuple of float, optional
+    LPS world point in mm on the cylinder axis; None uses the first beam's
+    isocenter.
+
 
 """
 
@@ -225,6 +239,10 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         }
 
         self.simu_dir: str = self.base_topas_folder.joinpath(datetime.now().strftime("%Y-%m-%d"))
+
+        self.magnetic_field: Optional[tuple[float, float, float]] = None
+        self.magnetic_field_radius: Optional[float] = None
+        self.magnetic_field_center: Optional[tuple[float, float, float]] = None
 
         ### Private attributes ###
         self._computed_quantities = []
@@ -473,7 +491,70 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         )
         return lines
 
-    def _write_patient_file(self, ct: CT) -> None:
+    def _write_magnetic_field_map(self, ct: CT, iso_center) -> list[str]:
+        """Write the magnetic field as a TOPAS field map on the patient cube.
+
+        The map (Opera-3D table read by TOPAS' ``MappedMagnet``) is in the
+        patient's local frame: LPS axes, origin at the cube center. Its nodes sit
+        on the voxel boundaries so it spans the whole cube; outside the cube the
+        field is zero. Returns the parameter lines attaching it to the patient.
+        """
+        b = np.asarray(self.magnetic_field, dtype=float)
+        if b.shape != (3,):
+            raise ValueError(f"magnetic_field must be a 3-vector in tesla, got {b}")
+        res = np.array([ct.resolution["x"], ct.resolution["y"], ct.resolution["z"]])
+        size = np.asarray(ct.size)
+        half = 0.5 * res * size
+
+        # A cylinder is constant along its axis, a uniform field everywhere: such
+        # axes need only their two end nodes.
+        num_nodes = size + 1
+        if self.magnetic_field_radius is None:
+            num_nodes[:] = 2
+        else:
+            along = np.flatnonzero(b)
+            if along.size == 1:
+                num_nodes[along[0]] = 2
+        nodes = [np.linspace(-half[i], half[i], num_nodes[i]) for i in range(3)]
+        points = np.stack(np.meshgrid(*nodes, indexing="ij"), axis=-1).reshape(-1, 3)
+
+        values = np.tile(b, (points.shape[0], 1))
+        if self.magnetic_field_radius is not None:
+            center = self.magnetic_field_center
+            if center is None:
+                center = iso_center
+            box_center = np.asarray(ct.origin) + res * (size - 1) / 2.0
+            axis = b / np.linalg.norm(b)
+            rel = points + box_center - np.asarray(center, dtype=float)
+            radial = rel - (rel @ axis)[:, None] * axis
+            outside = np.einsum("ij,ij->i", radial, radial) >= self.magnetic_field_radius**2
+            values[outside] = 0.0
+
+        file_name = "pyRadPlan_bfield.TABLE"
+        header = (
+            f"{num_nodes[0]} {num_nodes[1]} {num_nodes[2]} 2\n"
+            " 1 X [MM]\n 2 Y [MM]\n 3 Z [MM]\n"
+            " 4 BX [TESLA]\n 5 BY [TESLA]\n 6 BZ [TESLA]\n 0"
+        )
+        # %.4f keeps a coordinate from reading as a bare "0", TOPAS' end-of-header
+        # mark, which a trailing "\r" also hides: always write "\n" line endings
+        with open(os.path.join(self.simu_dir, file_name), "w", newline="\n") as f:
+            np.savetxt(
+                f,
+                np.hstack([points, values]),
+                fmt="%.4f %.4f %.4f %.6g %.6g %.6g",
+                header=header,
+                comments="",
+            )
+        logger.info(f"Magnetic field map written: {file_name}")
+
+        return [
+            "\n# MAGNETIC FIELD\n",
+            's:Ge/Patient/Field = "MappedMagnet"\n',
+            f's:Ge/Patient/MagneticField3DTable = "{file_name}"\n',
+        ]
+
+    def _write_patient_file(self, ct: CT, iso_center=None) -> None:
         """Write  TOPAS files for external simulation."""
         file_path = os.path.join(self.simu_dir, self._patient_filename)
 
@@ -528,11 +609,15 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
             "resz": np.round(ct.resolution["z"], 3),
             "input_material_definition": "".join(input_material_definition),
         }
+        field_lines = []
+        if self.magnetic_field is not None:
+            field_lines = self._write_magnetic_field_map(ct, iso_center)
         try:
             with open(self._template_filenames["patientfile"], "r") as template_file:
                 template_beam = Template(template_file.read())
             with open(file_path + ".txt", "w") as f:
                 f.write(template_beam.render(**template_variables))
+                f.write("".join(field_lines))
             logger.info(f"File written: {file_path}")
         except PermissionError:
             logger.warning(f"Permission denied when trying to write to {file_path}.")
@@ -769,7 +854,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                 dij["ray_num"][b] = b
                 dij["bixel_num"][b] = b
 
-            self._write_patient_file(ct)
+            self._write_patient_file(ct, stf.beams[0].iso_center)
         else:
             dij = self._read_external(dij)
             if self.ignore_outside_patient:
