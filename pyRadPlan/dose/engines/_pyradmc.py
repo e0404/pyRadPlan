@@ -763,7 +763,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
     spectrum_beam: Optional[str] = None
     forward_mode: Literal["beamlets", "head_presolve"] = "beamlets"
     cross_section_model: Literal["tabulated", "analytic"] = "tabulated"
-    dij_truncation: Optional[float] = None
+    dij_truncation: Optional[float] = 1e-4
     num_particles_per_mu: float = 1e9
     transport_electrons: bool = True
     ecut: Optional[Annotated[float, Field(gt=0.0)]] = None
