@@ -110,9 +110,11 @@ from pyRadPlan.ct import CT, resample_ct, default_hlut
 from pyRadPlan.cst import StructureSet
 from pyRadPlan.dij import Dij
 from pyRadPlan.plan import Plan
+from pyRadPlan.geometry import iec_interval_to_bev
 from pyRadPlan.machines._load import load_from_name
-from pyRadPlan.stf import SteeringInformation
+from pyRadPlan.stf import Beam, SteeringInformation
 from ._base_montecarlo import MonteCarloEngineAbstract
+from ._beam_aperture import EMISSION_MARGIN, BeamAperture, field_aperture_for_beam
 
 if sys.version_info < (3, 10):
     import importlib_resources as resources  # Backport for older versions
@@ -142,6 +144,11 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
     _photon_source_plane_dist = 10.0  # mm below the focal point
     _photon_cutoff_to_sigma = 0.1
 
+    # TOPAS beam-limiting device geometry constants (mm)
+    _bld_leaf_length = 400.0  # minimum TsDivergingMLC leaf length, at the isocenter plane
+    _bld_jaw_length = 50.0  # minimum TsJaws block extent along its travel (LX), device plane
+    _bld_jaw_width = 300.0  # TsJaws block extent across its travel (LY), device plane
+
     radiation_mode: str
 
     external_calculation: Union[str, bool]
@@ -166,6 +173,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         / "input"
         / "beam_setup"
         / "TOPAS_beam_setup_photonBeamlet.txt.in",
+        "beam_mlc": base_topas_folder / "input" / "beam_setup" / "TOPAS_beam_setup_mlc.txt.in",
         "matConv_Schneider_loadFromFile": base_topas_folder
         / "input"
         / "material_converter"
@@ -272,6 +280,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
 
         input_beam_definition = self._write_beam_scanning(beams_topas, beam_ix)
         input_beam_definition.extend(self._write_beam_parameters(beams_topas, beam_ix, particle_a))
+        input_beam_definition.extend(beams_topas[beam_ix].get("bld_lines", []))
 
         template_variables = {
             "world_material": self.room_material,
@@ -385,6 +394,10 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         distorted at second order in the ray angle (tilted source plane).
         With an energy spectrum, TOPAS ignores BeamEnergy/BeamEnergySpread, so
         they are not written.
+
+        ``half_width_iso`` is the half width of the emitted square at the
+        isocenter plane, or a ``(half_x, half_y)`` pair in the TOPAS nozzle
+        frame (nozzle X = BEV z, nozzle Y = BEV x) for rectangular MLC fields.
         """
         layers = beam_topas["layers"]
         if len(layers) != 1:
@@ -396,18 +409,19 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         weights = layer["spectrum_weights"]
         n = len(energies)
         plane_dist = cls._photon_source_plane_dist
-        cutoff = layer["half_width_iso"] * plane_dist / layer["sad"]
-        sigma = cutoff / cls._photon_cutoff_to_sigma
-        sigma_prime = sigma / plane_dist
+        half_iso = np.broadcast_to(np.asarray(layer["half_width_iso"], dtype=float), (2,))
+        cutoff_x, cutoff_y = half_iso * plane_dist / layer["sad"]
+        sigma_x = cutoff_x / cls._photon_cutoff_to_sigma
+        sigma_y = cutoff_y / cls._photon_cutoff_to_sigma
 
         return [
             f"d:Ge/BeamSpot/TransZ = {plane_dist:.8g} mm\n",
-            f"d:So/PencilBeam/BeamPositionCutoffX = {cutoff:.8g} mm\n",
-            f"d:So/PencilBeam/BeamPositionCutoffY = {cutoff:.8g} mm\n",
-            f"d:So/PencilBeam/SigmaX = {sigma:.8g} mm\n",
-            f"d:So/PencilBeam/SigmaY = {sigma:.8g} mm\n",
-            f"u:So/PencilBeam/SigmaXprime = {sigma_prime:.8g}\n",
-            f"u:So/PencilBeam/SigmaYprime = {sigma_prime:.8g}\n",
+            f"d:So/PencilBeam/BeamPositionCutoffX = {cutoff_x:.8g} mm\n",
+            f"d:So/PencilBeam/BeamPositionCutoffY = {cutoff_y:.8g} mm\n",
+            f"d:So/PencilBeam/SigmaX = {sigma_x:.8g} mm\n",
+            f"d:So/PencilBeam/SigmaY = {sigma_y:.8g} mm\n",
+            f"u:So/PencilBeam/SigmaXprime = {sigma_x / plane_dist:.8g}\n",
+            f"u:So/PencilBeam/SigmaYprime = {sigma_y / plane_dist:.8g}\n",
             's:So/PencilBeam/BeamEnergySpectrumType = "Discrete"\n',
             f"dv:So/PencilBeam/BeamEnergySpectrumValues = {n} "
             + " ".join(f"{e:.6g}" for e in energies)
@@ -724,8 +738,22 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         dict
             The dose influence matrix containing the calculated dose.
         """
-        w = [beamlet.weight for beam in stf.beams for ray in beam.rays for beamlet in ray.beamlets]
-        self._weight_sum = sum(w)
+        # Photon beams whose stf carries beam-limiting device settings (FieldShapeAsBLD
+        # beamlets with MLC/jaw positions) are simulated as one open field through the
+        # collimator geometry. Each such beam is a single history-sampling unit with the
+        # effective weight (mean beamlet weight x emission area / bixel area), so the normalization in
+        # _read_external stays the same as for beamlet fields.
+        bld_fields = [None] * len(stf.beams)
+        if self.radiation_mode == "photons":
+            bld_machine = load_from_name(stf.beams[0].radiation_mode, stf.beams[0].machine)
+            bld_fields = [self._bld_field(beam, bld_machine) for beam in stf.beams]
+        unit_weights = []
+        for beam, bld_field in zip(stf.beams, bld_fields):
+            if bld_field is None:
+                unit_weights.extend(bl.weight for ray in beam.rays for bl in ray.beamlets)
+            else:
+                unit_weights.append(bld_field["weight"])
+        self._weight_sum = sum(unit_weights)
 
         ct = resample_ct(
             ct=ct,
@@ -745,13 +773,17 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
             beams_topas = []
 
             # overwrite weights with histories used in simulation
-            w = [wi / sum(w) for wi in w]
+            w = [wi / self._weight_sum for wi in unit_weights]
             rng = np.random.default_rng()
             indices = rng.choice(len(w), size=int(self.num_histories_direct / self.num_runs), p=w)
             w_hist = np.bincount(indices, minlength=len(w))
 
             counter = 0
-            for beam in stf.beams:
+            for beam, bld_field in zip(stf.beams, bld_fields):
+                if bld_field is not None:
+                    bld_field["histories"] = int(w_hist[counter])
+                    counter = counter + 1
+                    continue
                 for ray in beam.rays:
                     for beamlet in ray.beamlets:
                         beamlet.weight = w_hist[counter]
@@ -778,38 +810,58 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
 
                 layers_topas = []
 
-                for key, value in beam.energy_layers.items():
+                bld_field = bld_fields[b]
+                if bld_field is not None:
+                    # One open field covering the aperture box (+ margin), aimed at the
+                    # box center; nozzle X/Y = BEV z/x, hence the swapped half widths
+                    energies, weights = self._photon_spectrum(tmp_machine, bld_field["energy"])
+                    center_x, center_z = bld_field["center_bev"]
+                    half_x, half_z = bld_field["half_bev"]
+                    pb_dict = self._pencil_beam_entry(
+                        0,
+                        b,
+                        beam.radiation_mode,
+                        bld_field["energy"],
+                        center_x,
+                        center_z,
+                        sad,
+                        bams_to_iso,
+                        bld_field["histories"],
+                    )
+                    layers_topas.append(
+                        {
+                            "T": bld_field["energy"],
+                            "spectrum_energies": energies,
+                            "spectrum_weights": weights,
+                            "half_width_iso": (half_z, half_x),
+                            "sad": tmp_machine.sad,
+                            "pb": [pb_dict],
+                        }
+                    )
+                    beams_dict["total_number_of_bixels"] = 1
+                    beams_dict["bld_lines"] = bld_field["lines"]
+
+                energy_layers = {} if bld_field is not None else beam.energy_layers
+                for key, value in energy_layers.items():
                     pb_topas = []
 
                     for i in range(len(value["beamlet_idx"])):
-                        ray_position = [
-                            beam.rays[value["rays_idx"][i]].ray_pos_bev[2] / 10,
-                            beam.rays[value["rays_idx"][i]].ray_pos_bev[0] / 10,
-                        ]
-                        # angleX corresponds to the rotation around the X axis necessary to move the spot in the Y direction
-                        # angleY corresponds to the rotation around the Y' axis necessary to move the spot in the X direction
-                        # note that Y' corresponds to the Y axis after the rotation of angleX around X axis
-                        # note that Y translates to -Y for TOPAS
-                        ray_angle = [0, 0]
-                        ray_angle[0] = np.arctan2(ray_position[1], sad)
-                        ray_angle[1] = np.arctan2(-ray_position[0], sad / np.cos(ray_angle[0]))
-                        # Translate posX and posY to patient coordinates
-                        ray_position[0] = ray_position[0] / sad * (sad - bams_to_iso)
-                        ray_position[1] = ray_position[1] / sad * (sad - bams_to_iso)
-
-                        pb_dict = {
-                            "ID": i,
-                            "fieldID": b,
-                            "particle": beam.radiation_mode,
-                            "T": value["full_energy"],
-                            "position_bev": [str(ray_position[0]), str(ray_position[1]), str(0)],
-                            "angle": [str(ray_angle[0]), str(ray_angle[1]), str(0)],
-                            "weight": beam.rays[value["rays_idx"][i]]
-                            .beamlets[value["beamlet_idx"][i]]
-                            .weight,
-                        }
-
-                        pb_topas.append(pb_dict)
+                        ray_pos_bev = beam.rays[value["rays_idx"][i]].ray_pos_bev
+                        pb_topas.append(
+                            self._pencil_beam_entry(
+                                i,
+                                b,
+                                beam.radiation_mode,
+                                value["full_energy"],
+                                ray_pos_bev[0],
+                                ray_pos_bev[2],
+                                sad,
+                                bams_to_iso,
+                                beam.rays[value["rays_idx"][i]]
+                                .beamlets[value["beamlet_idx"][i]]
+                                .weight,
+                            )
+                        )
 
                     if self.radiation_mode == "photons":
                         energies, weights = self._photon_spectrum(
@@ -862,6 +914,226 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                     dij[q_name].flat[0][~self._vdose_grid_mask, :] = 0.0
 
         return dij
+
+    @staticmethod
+    def _pencil_beam_entry(
+        pb_id: int,
+        field_id: int,
+        particle: str,
+        energy: float,
+        pos_bev_x: float,
+        pos_bev_z: float,
+        sad: float,
+        bams_to_iso: float,
+        weight,
+    ) -> dict:
+        """Nozzle angles/position aiming one pencil beam at a BEV point of the iso plane.
+
+        ``pos_bev_x``/``pos_bev_z`` in mm at the isocenter plane; ``sad`` and
+        ``bams_to_iso`` in cm.
+        """
+        ray_position = [pos_bev_z / 10, pos_bev_x / 10]
+        # angleX corresponds to the rotation around the X axis necessary to move the spot in the Y direction
+        # angleY corresponds to the rotation around the Y' axis necessary to move the spot in the X direction
+        # note that Y' corresponds to the Y axis after the rotation of angleX around X axis
+        # note that Y translates to -Y for TOPAS
+        ray_angle = [0, 0]
+        ray_angle[0] = np.arctan2(ray_position[1], sad)
+        ray_angle[1] = np.arctan2(-ray_position[0], sad / np.cos(ray_angle[0]))
+        # Translate posX and posY to patient coordinates
+        ray_position[0] = ray_position[0] / sad * (sad - bams_to_iso)
+        ray_position[1] = ray_position[1] / sad * (sad - bams_to_iso)
+
+        return {
+            "ID": pb_id,
+            "fieldID": field_id,
+            "particle": particle,
+            "T": energy,
+            "position_bev": [str(ray_position[0]), str(ray_position[1]), str(0)],
+            "angle": [str(ray_angle[0]), str(ray_angle[1]), str(0)],
+            "weight": weight,
+        }
+
+    def _bld_field(self, beam: Beam, machine) -> Optional[dict]:
+        """Describe a photon beam with stf beam-limiting device settings, or None.
+
+        Mirrors the pyRadMC head-presolve forward path: the aperture comes from
+        :func:`field_aperture_for_beam`, the emitted open field is the aperture
+        bounding box plus ``EMISSION_MARGIN``, and the field weight is
+        the mean beamlet weight times the emission-to-bixel area ratio.
+        """
+        blds = beam.collect_field_blds()
+        if not blds:
+            return None
+        mc_model = getattr(machine, "mc_beam_model", None)
+        if mc_model is None or (not mc_model.jaws and mc_model.mlc is None):
+            raise ValueError(
+                "The stf carries beam-limiting device settings, but the machine has no "
+                "mc_beam_model jaw/MLC geometry to build them from."
+            )
+
+        aperture = field_aperture_for_beam(beam, blds)
+        margin = EMISSION_MARGIN
+        x_lo, x_hi = aperture.box["x"]
+        z_lo, z_hi = aperture.box["y"]
+        half_x = 0.5 * (x_hi - x_lo) + margin
+        half_z = 0.5 * (z_hi - z_lo) + margin
+
+        weights = np.array(
+            [
+                beamlet.weight if beamlet.weight is not None else 1.0
+                for ray in beam.rays
+                for beamlet in ray.beamlets
+            ],
+            dtype=np.float64,
+        )
+        if np.ptp(weights) > 1.0e-6 * max(1.0, np.abs(weights).max()):
+            logger.warning(
+                "TOPAS beam-limiting device fields ignore per-bixel fluence modulation; "
+                "using the mean beamlet weight for beam scaling (as pyRadMC head_presolve)."
+            )
+        area_ratio = 4.0 * half_x * half_z / beam.bixel_width**2
+
+        return {
+            "energy": beam.rays[0].beamlets[0].energy,
+            "center_bev": (0.5 * (x_lo + x_hi), 0.5 * (z_lo + z_hi)),
+            "half_bev": (half_x, half_z),
+            "weight": float(weights.mean() * area_ratio),
+            "lines": self._bld_geometry_lines(beam, mc_model, aperture),
+        }
+
+    @classmethod
+    def _bld_geometry_lines(cls, beam: Beam, mc_model, aperture: BeamAperture) -> list[str]:
+        """TOPAS jaws (TsJaws) and MLC (TsDivergingMLC) for one beam.
+
+        Computes the device values and renders them into the beam setup input
+        file ``TOPAS_beam_setup_mlc.txt.in`` (``input_filenames['beam_mlc']``).
+
+        Frame: in the beam setup template the World is the beam frame (focal
+        point at z = -SAD, beam along +z, patient rotated by gantry/couch).
+        The devices hang off a group whose origin is the focal point, rotated
+        by RotZ = 90 deg so its local x/y are the IEC X/Y collimator axes
+        (TOPAS rotations are passive; World X/Y = BEV z/x) and its local z is
+        the distance downstream of the source.
+
+        TsJaws and TsDivergingMLC take the field settings and leaf widths at
+        the isocenter plane together with ``SAD`` and
+        ``SourceToUpstreamSurfaceDistance`` and build source-focused faces
+        themselves, so no projection happens here. Both components put their
+        upstream face on their local +z side and do not place themselves
+        along the beam; each is therefore flipped (RotX = 180 deg) and centred
+        at ``z_top`` + half its thickness. TsJaws always travels along its
+        local x, so Y jaws are additionally rotated by RotZ = 90 deg.
+        """
+        sad = float(beam.sad)
+        materials: dict[tuple[str, float], dict] = {}
+        jaws = []
+        mlc_values = None
+
+        def material(name: str, density: float) -> str:
+            if name == "water":
+                return "G4_WATER"
+            key = (name, float(density))
+            if key not in materials:
+                materials[key] = {
+                    "name": f"pyRadPlan_BLD_W{len(materials)}",
+                    "element": "Tungsten",
+                    "density": float(density),
+                }
+            return materials[key]["name"]
+
+        def render() -> list[str]:
+            with open(cls.input_filenames["beam_mlc"], "r") as template_file:
+                template = Template(template_file.read(), trim_blocks=True, lstrip_blocks=True)
+            text = template.render(
+                sad=sad, materials=list(materials.values()), jaws=jaws, mlc=mlc_values
+            )
+            return [text if text.endswith("\n") else text + "\n"]
+
+        def to_iec(axis: str, interval_bev) -> tuple[float, float]:
+            # the IEC <-> BEV interval mapping is its own inverse
+            return iec_interval_to_bev(axis, float(interval_bev[0]), float(interval_bev[1]))
+
+        # Jaws: one TsJaws per pair, settings at the isocenter plane (signed IEC edges)
+        for jaw in mc_model.jaws:
+            iec_lo, iec_hi = to_iec(jaw.axis, aperture.jaws.get(jaw.axis, aperture.box[jaw.axis]))
+            if not jaw.focused:
+                logger.warning(
+                    "TOPAS TsJaws always have source-focused faces; the unfocused %s jaw "
+                    "of the machine model is approximated by a focused one.",
+                    jaw.axis.upper(),
+                )
+            thickness = jaw.z_bottom - jaw.z_top
+            # TsJaws' envelope spans +-2 LX along the travel; keep both blocks inside it
+            reach = max(abs(iec_lo), abs(iec_hi)) / sad
+            lx = max(cls._bld_jaw_length, reach * (jaw.z_top + thickness) + 10.0)
+            jaws.append(
+                {
+                    "name": f"Jaw{jaw.axis.upper()}",
+                    "axis": jaw.axis,
+                    "material": material(jaw.material, jaw.density),
+                    "susd": jaw.z_top,
+                    "positive": iec_hi,
+                    "negative": iec_lo,
+                    "lx": lx,
+                    "ly": cls._bld_jaw_width,
+                    "thickness": thickness,
+                    "trans_z": jaw.z_top + 0.5 * thickness,
+                    # TsJaws travels along its local x: IEC X as is, IEC Y rotated onto it
+                    "rot_z": 0.0 if jaw.axis == "x" else 90.0,
+                }
+            )
+
+        mlc = mc_model.mlc
+        if mlc is None:
+            return render()
+        if aperture.mlc_strips is None:
+            raise NotImplementedError(
+                "The machine has an MLC but the stf carries no MLC leaf settings; TOPAS "
+                "cannot reproduce pyRadMC's conformal MLC opening yet."
+            )
+        if mlc.travel_axis != "x" or aperture.mlc_travel_axis != "x":
+            raise NotImplementedError("TOPAS MLC export supports leaves travelling along IEC X.")
+        if mlc.leaf_end_design != "double_focused":
+            logger.warning(
+                "TOPAS TsDivergingMLC leaves have source-focused ends; the machine's "
+                "'%s' leaf ends are approximated by focused ones.",
+                mlc.leaf_end_design,
+            )
+
+        # strips along BEV z (= IEC Y), openings along BEV x. TsDivergingMLC stacks its
+        # leaves from local -y (index 0) upwards; the RotX = 180 deg flip maps local +y
+        # to IEC -Y, so go from the highest IEC Y down
+        strips = sorted(aperture.mlc_strips, key=lambda s: s[0], reverse=True)
+        if any(abs(a[0] - b[1]) > 1e-6 for a, b in zip(strips[:-1], strips[1:])):
+            raise ValueError("TOPAS MLC export needs contiguous leaf pairs.")
+        if abs(strips[0][1] + strips[-1][0]) > 1e-6:
+            raise ValueError(
+                "TOPAS TsDivergingMLC centres its leaf bank on the beam axis; the machine's "
+                "MLC leaf edges must be symmetric about 0."
+            )
+        openings = [None if s[2] is None else to_iec("x", s[2]) for s in strips]
+        open_his = [o[1] for o in openings if o is not None]
+        park = (max(open_his) if open_his else 0.0) + 30.0  # closed pairs, outside the field
+        negative = np.array([park if o is None else o[0] for o in openings])
+        positive = np.array([park if o is None else o[1] for o in openings])
+        # every leaf must reach across the whole opening region from its tip
+        span = float(positive.max() - negative.min())
+        max_open = float(np.abs(np.concatenate([negative, positive])).max()) + 10.0
+        thickness = mlc.z_bottom - mlc.z_top
+
+        mlc_values = {
+            "material": material(mlc.material, mlc.density),
+            "susd": mlc.z_top,
+            "thickness": thickness,
+            "trans_z": mlc.z_top + 0.5 * thickness,
+            "length": max(cls._bld_leaf_length, span + 50.0),
+            "max_open": max_open,
+            "widths": [s[1] - s[0] for s in strips],
+            "negative": negative.tolist(),
+            "positive": positive.tolist(),
+        }
+        return render()
 
     def _read_output_files(self, num_beams: int) -> list[np.ndarray]:
         """

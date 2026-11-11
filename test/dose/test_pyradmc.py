@@ -538,11 +538,59 @@ def test_calc_dose_forward_head_presolve(water_ct, water_cst, photon_pln):
     assert y_profile[:8].sum() > y_profile[8:].sum()
 
 
+def test_presolve_chunks_split(photon_pln):
+    """Chunks are equal, at most the limit, multiples of n_batches, and cover the total."""
+    photon_pln.prop_dose_calc["n_batches"] = 10
+    engine = get_engine(photon_pln)
+
+    assert engine.presolve_chunk_histories is None
+    assert engine._presolve_chunks(1000) == [1000]
+
+    engine.presolve_chunk_histories = 1000
+    assert engine._presolve_chunks(1000) == [1000]
+    assert engine._presolve_chunks(500) == [500]
+
+    engine.presolve_chunk_histories = 300
+    chunks = engine._presolve_chunks(1000)
+    assert len(chunks) == 4
+    assert len(set(chunks)) == 1
+    assert chunks[0] <= 300 and chunks[0] % 10 == 0
+    assert sum(chunks) >= 1000
+
+
+def test_calc_dose_forward_head_presolve_chunked(water_ct, water_cst, photon_pln):
+    """Chunked head-presolve: one chunk is bit-identical, several agree statistically."""
+    photon_pln.prop_dose_calc["forward_mode"] = "head_presolve"
+    photon_pln.prop_dose_calc["num_histories_direct"] = 20000
+
+    generator = StfGeneratorPhotonIMRT(photon_pln)
+    generator.bixel_width = 16.0
+    generator.gantry_angles = [0.0]
+    generator.couch_angles = [0.0]
+    stf = validate_stf(generator.generate(water_ct, water_cst))
+    weights = np.ones(stf.total_number_of_bixels)
+
+    def run(chunk):
+        photon_pln.prop_dose_calc["presolve_chunk_histories"] = chunk
+        engine = get_engine(photon_pln)
+        result = engine.calc_dose_forward(water_ct, water_cst, stf, weights)
+        return sitk.GetArrayFromImage(result["physical_dose"])
+
+    reference = run(None)
+    np.testing.assert_array_equal(run(20000), reference)  # one chunk == unchunked
+
+    chunked = run(5000)  # four chunks with their own seeds
+    assert not np.array_equal(chunked, reference)
+    assert chunked.min() >= 0.0
+    # same physics and normalization: integral dose agrees within MC noise
+    assert chunked.sum() == pytest.approx(reference.sum(), rel=0.05)
+
+
 def test_field_aperture_from_blds(photon_stf):
     """BLD settings (IEC, at iso) map into BEV apertures with the X flip."""
     from pyRadPlan.machines import create_bld
 
-    from pyRadPlan.dose.engines._pyradmc import field_aperture_for_beam
+    from pyRadPlan.dose.engines._beam_aperture import field_aperture_for_beam
 
     beam = photon_stf.beams[0]
 
@@ -589,10 +637,8 @@ def test_stack_from_configured_blds(photon_stf):
     from pyradmc.geometry.collimation import project_between_planes
 
     from pyRadPlan.dose.engines import DoseEngineBase
-    from pyRadPlan.dose.engines._pyradmc import (
-        beam_limiting_stack_for_beam,
-        field_aperture_for_beam,
-    )
+    from pyRadPlan.dose.engines._beam_aperture import field_aperture_for_beam
+    from pyRadPlan.dose.engines._pyradmc import beam_limiting_stack_for_beam
     from pyRadPlan.machines import create_bld
 
     machine = DoseEngineBase.load_machine("photons", "Generic")

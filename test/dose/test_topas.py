@@ -3,6 +3,7 @@ import os
 import re
 import pytest
 from pathlib import Path
+from types import SimpleNamespace
 
 from pyRadPlan.dose import calc_dose_forward
 from pyRadPlan.dose.engines import (
@@ -10,6 +11,8 @@ from pyRadPlan.dose.engines import (
     DoseEngineBase,
 )
 
+from pyRadPlan.dose.engines._beam_aperture import BeamAperture
+from pyRadPlan.machines.photons._linac import PhotonJawPairModel, PhotonMLCModel
 from pyRadPlan.plan import IonPlan
 from datetime import datetime
 import shutil
@@ -276,3 +279,94 @@ def test_pyradmc_schneider_file_matches_pyradmc():
         for z, fraction in material.composition:
             assert weights[names[z]] == pytest.approx(fraction, abs=2e-6)
         assert excitation_ev[i] == pytest.approx(material.mean_excitation_mev * 1e6)
+
+
+def _topas_values(text: str, name: str) -> list[float]:
+    """Numeric values of one TOPAS parameter line (scalar or vector, unit stripped)."""
+    match = re.search(rf"^(\w+):{re.escape(name)} = (.+)$", text, flags=re.MULTILINE)
+    assert match, f"{name} not found"
+    tokens = match.group(2).split("#")[0].split()
+    values = [float(t) for t in tokens if re.fullmatch(r"[-+0-9.eE]+", t)]
+    # vector parameters (dv/uv/iv) start with their element count
+    return values[1:] if match.group(1).endswith("v") else values
+
+
+def test_bld_geometry_uses_tsjaws_and_tsdivergingmlc():
+    """Jaws/MLC are written as TsJaws/TsDivergingMLC with isocenter-plane settings."""
+    jaw = PhotonJawPairModel(axis="y", z_top=200.0, z_bottom=276.0, focused=True)
+    mlc = PhotonMLCModel(
+        travel_axis="x",
+        z_top=300.0,
+        z_bottom=376.0,
+        leaf_edges=[-20.0, -10.0, 0.0, 10.0, 20.0],
+        leaf_end_design="double_focused",
+    )
+    mc_model = SimpleNamespace(jaws=[jaw], mlc=mlc)
+    beam = SimpleNamespace(sad=1000.0)
+    # BEV intervals at the isocenter: machine 'y' = BEV z, machine 'x' = -IEC X
+    aperture = BeamAperture(
+        box={"x": (-25.0, 15.0), "y": (-20.0, 20.0)},
+        jaws={"y": (-30.0, 40.0)},
+        mlc_travel_axis="x",
+        mlc_strips=[
+            (-20.0, -10.0, (-5.0, 5.0)),
+            (-10.0, 0.0, (-25.0, 15.0)),
+            (0.0, 10.0, None),
+            (10.0, 20.0, (-10.0, 0.0)),
+        ],
+    )
+
+    text = "".join(ParticleTOPASMCEngine._bld_geometry_lines(beam, mc_model, aperture))
+
+    assert "TsMultiLeafCollimator" not in text
+    assert "TsBox" not in text
+    assert "d:Ge/BeamLimitingDevices/TransZ = -1000.000000 mm" in text
+
+    # jaws: signed IEC Y edges at the isocenter, upstream face at z_top
+    assert 's:Ge/JawY/Type = "TsJaws"' in text
+    assert _topas_values(text, "Ge/JawY/PositiveFieldSetting") == [40.0]
+    assert _topas_values(text, "Ge/JawY/NegativeFieldSetting") == [-30.0]
+    assert _topas_values(text, "Ge/JawY/SAD") == [1000.0]
+    assert _topas_values(text, "Ge/JawY/SourceToUpstreamSurfaceDistance") == [200.0]
+    assert _topas_values(text, "Ge/JawY/LZ") == [76.0]
+    assert _topas_values(text, "Ge/JawY/TransZ") == [238.0]
+    assert _topas_values(text, "Ge/JawY/RotX") == [180.0]
+    assert _topas_values(text, "Ge/JawY/RotZ") == [90.0]
+
+    # MLC: leaf 0 is the highest IEC Y strip, openings in IEC X, all at the isocenter
+    assert 's:Ge/MultiLeafCollimator/Type = "TsDivergingMLC"' in text
+    assert 's:Ge/MultiLeafCollimator/LeafTravelAxis = "Xb"' in text
+    assert _topas_values(text, "Ge/MultiLeafCollimator/LeafWidths") == [10.0] * 4
+    negative = _topas_values(text, "Ge/MultiLeafCollimator/NegativeFieldSetting")
+    positive = _topas_values(text, "Ge/MultiLeafCollimator/PositiveFieldSetting")
+    park = 25.0 + 30.0  # closed pair, beyond the widest IEC X+ opening
+    assert negative == [0.0, park, -15.0, -5.0]
+    assert positive == [10.0, park, 25.0, 5.0]
+    assert _topas_values(text, "Ge/MultiLeafCollimator/SourceToUpstreamSurfaceDistance") == [300.0]
+    assert _topas_values(text, "Ge/MultiLeafCollimator/Thickness") == [76.0]
+    assert _topas_values(text, "Ge/MultiLeafCollimator/TransZ") == [338.0]
+    assert _topas_values(text, "Ge/MultiLeafCollimator/RotX") == [180.0]
+    max_open = _topas_values(text, "Ge/MultiLeafCollimator/MaximumLeafOpen")[0]
+    assert max(abs(v) for v in negative + positive) < max_open
+    length = _topas_values(text, "Ge/MultiLeafCollimator/Length")[0]
+    assert length >= max(positive) - min(negative)
+
+
+def test_bld_geometry_rejects_off_axis_leaf_bank():
+    """TsDivergingMLC centres its leaf bank on the axis; an offset bank is refused."""
+    mlc = PhotonMLCModel(
+        travel_axis="x",
+        z_top=300.0,
+        z_bottom=376.0,
+        leaf_edges=[0.0, 10.0, 20.0],
+        leaf_end_design="double_focused",
+    )
+    aperture = BeamAperture(
+        box={"x": (-5.0, 5.0), "y": (0.0, 20.0)},
+        mlc_travel_axis="x",
+        mlc_strips=[(0.0, 10.0, (-5.0, 5.0)), (10.0, 20.0, (-5.0, 5.0))],
+    )
+    with pytest.raises(ValueError, match="symmetric"):
+        ParticleTOPASMCEngine._bld_geometry_lines(
+            SimpleNamespace(sad=1000.0), SimpleNamespace(jaws=[], mlc=mlc), aperture
+        )

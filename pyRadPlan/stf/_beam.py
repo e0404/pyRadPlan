@@ -12,6 +12,7 @@ from pydantic import (
 from numpydantic import NDArray, Shape
 
 from pyRadPlan.stf._ray import Ray
+from pyRadPlan.stf._beamlet import FieldShapeAsBLD, FieldShapeComposite
 from pyRadPlan.core import PyRadPlanBaseModel
 from pyRadPlan.core.xp_utils import to_numpy
 from pyRadPlan.geometry import lps
@@ -223,6 +224,29 @@ class Beam(PyRadPlanBaseModel):
     def bixel_ray_map(self) -> NDArray[Shape["1-*"], np.int64]:
         """Map providing ray index in the beam for each bixel."""
         return np.repeat(np.arange(len(self.rays)), self.num_of_bixels_per_ray)
+
+    def collect_field_blds(self) -> list:
+        """Collect the beam-limiting device settings of the beam's field-shape beamlets.
+
+        Field-based beamlets (``FieldShapeAsBLD``, or ``FieldShapeComposite``
+        of such) carry the configured devices: jaw positions and MLC leaf
+        positions at the isocenter plane in IEC coordinates.
+
+        Returns
+        -------
+        list[BeamLimitingDevice]
+            The devices in beamlet order; empty for a plain bixel beam.
+        """
+        blds = []
+        for ray in self.rays:
+            for beamlet in ray.beamlets:
+                if isinstance(beamlet, FieldShapeAsBLD):
+                    blds.append(beamlet.bld)
+                elif isinstance(beamlet, FieldShapeComposite):
+                    blds.extend(
+                        shape.bld for shape in beamlet.shapes if isinstance(shape, FieldShapeAsBLD)
+                    )
+        return blds
 
     # serialization
     @field_serializer("rays")

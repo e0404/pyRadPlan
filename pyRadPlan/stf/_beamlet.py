@@ -330,7 +330,8 @@ class FieldShapeAsBLD(FieldShape):
     def mask(self) -> np.ndarray:
         mask = self.bld.calculate_transmission_mask(spacing=self.resolution)
         # BLDs use IEC coordinates where X points to patient's right.
-        # BEV-LPS X points to patient's left, so the X axis is inverted.
+        # BEV-LPS X points to patient's left, so the X axis is inverted
+        # (same convention as pyRadPlan.geometry.iec_interval_to_bev).
         mask = np.fliplr(mask)
 
         if self.field_width is not None:

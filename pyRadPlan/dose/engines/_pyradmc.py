@@ -36,7 +36,7 @@ ignores per-bixel fluence modulation).
 
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import replace
 from typing import TYPE_CHECKING, Annotated, Any, Callable, ClassVar, Literal, Optional, Sequence
 
 import numpy as np
@@ -46,12 +46,12 @@ from scipy import sparse
 from ...core import Grid, ProgressHandle
 from ...ct import CT
 from ...cst import StructureSet
-from ...geometry import lps
-from ...machines.base import Jaw as JawSetting, MLC as MLCSetting  # noqa: N811
+from ...geometry import bev_axis_vector, lps
 from ...machines.photons import PhotonLINACBeamModelMC
-from ...stf import Beam, FieldShapeAsBLD, FieldShapeComposite, SteeringInformation
+from ...stf import Beam, SteeringInformation
 
 from ._base_montecarlo import MonteCarloEngineAbstract
+from ._beam_aperture import EMISSION_MARGIN, BeamAperture, field_aperture_for_beam
 
 if TYPE_CHECKING:
     from pyradmc.progress import ProgressEvent
@@ -59,6 +59,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _MM_PER_CM = 10.0
+
+# Seed offset between the chunks of a chunked head-presolve run
+# (``presolve_chunk_histories``). Chunk k of beam b uses ``seed + b + k * stride``
+# for the pre-solve and that plus one for the transport; the stride keeps the
+# chunk seeds clear of the per-beam seeds for any realistic number of beams.
+# Chunk 0 keeps the unchunked seed, so a single chunk reproduces the default path.
+_PRESOLVE_CHUNK_SEED_STRIDE = 1_000_000
 
 # Compiled tabulated cross-section data, keyed by (e_max, pcut, ecut). Compiling
 # from the EPICS libraries parses ~120 MB of text; reuse within the process.
@@ -305,139 +312,6 @@ def beamlet_source_for_beam(beam: Beam, spectrum, focal_spot_sigma: float = 0.0)
     )
 
 
-def _bev_axis_vector(axis: str) -> np.ndarray:
-    """Return the unit vector of a machine collimator axis in BEV coordinates.
-
-    In the matRad-heritage BEV frame the beam travels along +y; the machine
-    crossplane axis 'x' is BEV x and the inplane axis 'y' is BEV z.
-    """
-    if axis == "x":
-        return np.array([1.0, 0.0, 0.0])
-    if axis == "y":
-        return np.array([0.0, 0.0, 1.0])
-    raise ValueError(f"Unknown collimator axis {axis!r}")
-
-
-@dataclass
-class BeamAperture:
-    """Per-beam aperture settings at the isocenter plane, in BEV coordinates.
-
-    All values are mm at the isocenter. Intervals are ``(lo, hi)`` along the
-    machine axis' BEV direction: machine axis 'x' maps to BEV x, machine axis
-    'y' to BEV z (mind that DICOM/IEC device coordinates have X flipped
-    against BEV LPS; :func:`field_aperture_for_beam` handles that).
-
-    Attributes
-    ----------
-    box : dict[str, tuple[float, float]]
-        The overall open bounding box per machine axis - used for devices
-        without an explicit setting and for the pre-solve emission field.
-    jaws : dict[str, tuple[float, float]]
-        Explicitly configured jaw openings per machine axis.
-    mlc_travel_axis : str, optional
-        Machine axis the configured MLC leaves travel along.
-    mlc_strips : list, optional
-        Per leaf pair: ``(strip_lo, strip_hi, opening)`` where the strip
-        bounds run along the orthogonal axis and ``opening`` is the
-        ``(lo, hi)`` interval along the travel axis, or None for a closed
-        pair. Sorted ascending by strip bound.
-    """
-
-    box: dict[str, tuple[float, float]]
-    jaws: dict[str, tuple[float, float]] = field(default_factory=dict)
-    mlc_travel_axis: Optional[str] = None
-    mlc_strips: Optional[list] = None
-
-
-def _iec_interval_to_bev(axis: str, lo: float, hi: float) -> tuple[float, float]:
-    """Map an IEC device interval to the machine axis' BEV coordinate.
-
-    IEC X points to the patient's right while BEV LPS x points left, so
-    X-oriented settings flip sign (and swap interval ends); IEC Y maps to
-    BEV z unchanged.
-    """
-    if axis == "x":
-        return (-hi, -lo)
-    return (lo, hi)
-
-
-def collect_field_blds(beam: Beam) -> list:
-    """Collect beam-limiting device settings from a beam's field-shape beamlets.
-
-    Field-based stf beamlets (``FieldShapeAsBLD``, or ``FieldShapeComposite``
-    of such) carry the configured devices - jaw positions and MLC leaf
-    positions at the isocenter plane in IEC coordinates.
-    """
-    blds = []
-    for ray in beam.rays:
-        for beamlet in ray.beamlets:
-            if isinstance(beamlet, FieldShapeAsBLD):
-                blds.append(beamlet.bld)
-            elif isinstance(beamlet, FieldShapeComposite):
-                blds.extend(
-                    shape.bld for shape in beamlet.shapes if isinstance(shape, FieldShapeAsBLD)
-                )
-    return blds
-
-
-def field_aperture_for_beam(beam: Beam, blds: Sequence = ()) -> BeamAperture:
-    """Resolve one beam's aperture from BLD settings and/or the stf rays.
-
-    Without device settings the aperture is the conformal bounding box of the
-    ray positions plus half a bixel width. Configured jaws and MLC leaf
-    positions (all stated at the isocenter plane, IEC coordinates) override
-    and tighten it.
-    """
-    half = beam.bixel_width / 2.0
-    ray_pos_bev = np.array([ray.ray_pos_bev for ray in beam.rays], dtype=np.float64)
-    box = {
-        "x": (float(ray_pos_bev[:, 0].min()) - half, float(ray_pos_bev[:, 0].max()) + half),
-        "y": (float(ray_pos_bev[:, 2].min()) - half, float(ray_pos_bev[:, 2].max()) + half),
-    }
-    aperture = BeamAperture(box=box)
-
-    for bld in blds:
-        axis = "x" if bld.device_orientation == "X" else "y"
-        if isinstance(bld, JawSetting):
-            aperture.jaws[axis] = _iec_interval_to_bev(
-                axis, float(min(bld.positions)), float(max(bld.positions))
-            )
-        elif isinstance(bld, MLCSetting):
-            if aperture.mlc_strips is not None:
-                logger.warning("Multiple MLC settings found for one beam; using the last one.")
-            orth = "y" if axis == "x" else "x"
-            edges = np.append(
-                bld.leaf_position_boundaries,
-                bld.leaf_position_boundaries[-1] + bld.leaf_width,
-            )
-            strips = []
-            for i, (o_lo, o_hi) in enumerate(np.asarray(bld.leaf_positions, dtype=np.float64)):
-                strip = _iec_interval_to_bev(orth, float(edges[i]), float(edges[i + 1]))
-                opening = None if o_hi <= o_lo else _iec_interval_to_bev(axis, o_lo, o_hi)
-                strips.append((strip[0], strip[1], opening))
-            strips.sort(key=lambda s: s[0])
-            aperture.mlc_travel_axis = axis
-            aperture.mlc_strips = strips
-
-    # Tighten the box: MLC open extent, then jaw intersections
-    if aperture.mlc_strips is not None:
-        open_strips = [s for s in aperture.mlc_strips if s[2] is not None]
-        if open_strips:
-            travel = aperture.mlc_travel_axis
-            orth = "y" if travel == "x" else "x"
-            box[travel] = (
-                min(s[2][0] for s in open_strips),
-                max(s[2][1] for s in open_strips),
-            )
-            box[orth] = (min(s[0] for s in open_strips), max(s[1] for s in open_strips))
-    for axis, interval in aperture.jaws.items():
-        lo = max(box[axis][0], interval[0])
-        hi = min(box[axis][1], interval[1])
-        box[axis] = (lo, hi) if lo < hi else interval
-
-    return aperture
-
-
 def beam_limiting_stack_for_beam(  # noqa: PLR0912, PLR0915
     beam: Beam,
     mc_model: PhotonLINACBeamModelMC,
@@ -483,7 +357,7 @@ def beam_limiting_stack_for_beam(  # noqa: PLR0912, PLR0915
     ray_pos_bev = np.array([ray.ray_pos_bev for ray in beam.rays], dtype=np.float64)
 
     travel_axis = mc_model.mlc.travel_axis if mc_model.mlc is not None else "x"
-    u_bev = _bev_axis_vector(travel_axis)
+    u_bev = bev_axis_vector(travel_axis)
     w_bev = np.array([0.0, 1.0, 0.0])
     v_bev = np.cross(w_bev, u_bev)
 
@@ -505,14 +379,14 @@ def beam_limiting_stack_for_beam(  # noqa: PLR0912, PLR0915
         machine_axis: str, interval: tuple[float, float], local_vec
     ) -> tuple[float, float]:
         # BEV coordinate along a machine axis -> local frame coordinate (sign flip only)
-        sign = float(_bev_axis_vector(machine_axis) @ local_vec)
+        sign = float(bev_axis_vector(machine_axis) @ local_vec)
         lo, hi = sign * interval[0], sign * interval[1]
         return (lo, hi) if lo <= hi else (hi, lo)
 
     devices = []
 
     for jaw in mc_model.jaws:
-        jaw_vec = _bev_axis_vector(jaw.axis)
+        jaw_vec = bev_axis_vector(jaw.axis)
         if abs(float(jaw_vec @ u_bev)) > 0.5:
             local_axis, local_vec = "u", u_bev
         else:
@@ -567,7 +441,7 @@ def beam_limiting_stack_for_beam(  # noqa: PLR0912, PLR0915
             tips_pos = [park if s[2] is None else s[2][1] for s in strips_local]
         else:
             # Conformal opening from the stf rays on the machine's own strips
-            sign = float(_bev_axis_vector(orth_axis) @ v_bev)
+            sign = float(bev_axis_vector(orth_axis) @ v_bev)
             edges_iso = np.sort(sign * mlc.leaf_edges)  # mm at iso, ascending along v
 
             park = float(q_u.min()) - 3.0 * half  # closed pairs park outside the field
@@ -675,6 +549,17 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
         richer, but it ignores per-bixel fluence modulation (uniform fields
         only) and its absolute scaling relies on the emission-area to
         bixel-area ratio. Dij calculation never models the devices.
+    presolve_chunk_histories : int, optional
+        Head-presolve forward path only: maximum histories per pre-solve run.
+        The pre-solve holds the full exit phase space of a run in memory
+        (roughly 250-300 bytes per history at peak, ~75 during transport), so
+        e.g. 1e9 histories in one run need several hundred GB. With this set,
+        each beam's histories are split into equal chunks of at most this size
+        (each rounded up to a multiple of ``n_batches``), every chunk is
+        pre-solved and transported independently with its own seed, and the
+        chunk doses are averaged (variances combined as for a mean). Peak
+        memory then scales with the chunk size instead of the total. None
+        (default) runs each beam in one piece.
     cross_section_model : str
         'tabulated' compiles multi-material tables from the EPICS libraries
         (~120 MB download on first use, cached in ``~/.cache/pyradmc/epics``).
@@ -762,6 +647,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
     scoring_mode: Literal["dose_to_medium", "dose_to_water"] = "dose_to_medium"
     spectrum_beam: Optional[str] = None
     forward_mode: Literal["beamlets", "head_presolve"] = "beamlets"
+    presolve_chunk_histories: Optional[Annotated[int, Field(ge=1)]] = None
     cross_section_model: Literal["tabulated", "analytic"] = "tabulated"
     dij_truncation: Optional[float] = 1e-4
     num_particles_per_mu: float = 1e9
@@ -1014,7 +900,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
 
     def _aperture_for_beam(self, beam: Beam) -> BeamAperture:
         """Resolve the beam aperture from stf field-shape BLD settings or the rays."""
-        blds = collect_field_blds(beam)
+        blds = beam.collect_field_blds()
         if blds:
             logger.info(
                 "Using %d beam-limiting device setting(s) from the stf field shapes.", len(blds)
@@ -1146,7 +1032,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
 
         # Aperture bounding box in BEV coordinates (mm at iso); a small margin
         # lets the emission cover the geometric penumbra region
-        margin = 2.0
+        margin = EMISSION_MARGIN
         x_lo, x_hi = aperture.box["x"]
         z_lo, z_hi = aperture.box["y"]
         lo = np.array([x_lo - margin, 0.0, z_lo - margin])
@@ -1237,6 +1123,95 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
         var_column = (result.dose_sigma.transpose(2, 1, 0).reshape(-1)) ** 2 * factor**2
         return dose_column, var_column
 
+    def _presolve_chunks(self, n_histories: int) -> list[int]:
+        """Split a beam's head-presolve histories into run-sized chunks.
+
+        Without ``presolve_chunk_histories`` the beam runs in one piece. Otherwise
+        it is split into the fewest equal chunks of at most that size, each
+        rounded up to a multiple of ``n_batches`` (``engine.run`` needs equal
+        batches), so the total may exceed ``n_histories`` slightly.
+        """
+        limit = self.presolve_chunk_histories
+        if limit is None or n_histories <= limit:
+            return [n_histories]
+        n_chunks = int(np.ceil(n_histories / limit))
+        per_chunk = int(np.ceil(n_histories / n_chunks / self.n_batches)) * self.n_batches
+        return [per_chunk] * n_chunks
+
+    def _forward_presolve_chunked(  # noqa: PLR0913
+        self,
+        engine,
+        beam: Beam,
+        stack,
+        aperture: BeamAperture,
+        chunks: Sequence[int],
+        seed: int,
+        scoring_grid,
+        cross_sections,
+        progress: Optional[Callable[["ProgressEvent"], None]] = None,
+    ):
+        """Head-presolve forward dose of one beam, run in independent chunks.
+
+        Each chunk is a full :meth:`_forward_presolve_column` run (pre-solve plus
+        transport) with its own seed, so only one chunk's phase space is held in
+        memory at a time. Every chunk's dose is a per-history mean, so the beam
+        dose is the history-weighted mean of the chunks and its variance
+        ``sum(n_k**2 var_k) / N**2``. A single chunk is identical to the
+        unchunked path (same seed, no rescaling).
+        """
+        if len(chunks) == 1:
+            return self._forward_presolve_column(
+                engine,
+                beam,
+                stack,
+                aperture,
+                chunks[0],
+                seed,
+                scoring_grid,
+                cross_sections,
+                progress=progress,
+            )
+
+        n_total = sum(chunks)
+        dose_sum = None
+        var_sum = None
+        done = 0
+        for k, n_chunk in enumerate(chunks):
+            chunk_progress = None
+            if progress is not None:
+                # pyRadMC reports per-run counts; shift them onto the beam total
+                def chunk_progress(event, _offset=done):
+                    progress(
+                        replace(
+                            event,
+                            histories_done=_offset + event.histories_done,
+                            histories_total=n_total,
+                        )
+                    )
+
+            logger.info("Head pre-solve chunk %d/%d (%d histories).", k + 1, len(chunks), n_chunk)
+            dose_col, var_col = self._forward_presolve_column(
+                engine,
+                beam,
+                stack,
+                aperture,
+                n_chunk,
+                seed + k * _PRESOLVE_CHUNK_SEED_STRIDE,
+                scoring_grid,
+                cross_sections,
+                progress=chunk_progress,
+            )
+            if dose_sum is None:
+                dose_sum = dose_col * n_chunk
+                var_sum = var_col * float(n_chunk) ** 2
+            else:
+                dose_sum += dose_col * n_chunk
+                var_sum += var_col * float(n_chunk) ** 2
+            del dose_col, var_col
+            done += n_chunk
+
+        return dose_sum / n_total, var_sum / float(n_total) ** 2
+
     def _run_beams_per_device(self, engine, beams, n_histories, scoring_grid, devices):
         """Run whole beams concurrently, one warp device each ('beam_per_device').
 
@@ -1320,19 +1295,22 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
                         )
                         * self.n_batches
                     )
-                    with self.progress("History", total=n_presolve) as handle:
-                        dose_col, var_col = self._forward_presolve_column(
+                    chunks = self._presolve_chunks(n_presolve)
+                    n_total = sum(chunks)
+                    with self.progress("History", total=n_total) as handle:
+                        callback = self._progress_callback(
+                            b, len(stf.beams), n_total, history_handle=handle
+                        )
+                        dose_col, var_col = self._forward_presolve_chunked(
                             engine,
                             beam,
                             stack,
                             aperture,
-                            n_presolve,
+                            chunks,
                             self.seed + b,
                             scoring_grid,
                             cross_sections,
-                            progress=self._progress_callback(
-                                b, len(stf.beams), n_presolve, history_handle=handle
-                            ),
+                            callback,
                         )
                     dose_blocks.append(sparse.csc_array(dose_col.reshape(-1, 1)))
                     var_blocks.append(sparse.csc_array(var_col.reshape(-1, 1)))
