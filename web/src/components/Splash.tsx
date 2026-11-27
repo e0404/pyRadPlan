@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import pyradplanLogo from "../assets/pyradplan_logo_full_landscape.svg";
 import { actions, useApp } from "../store/appStore";
+import { probeLabel, useMemory } from "../store/memoryStore";
 import { ProgressBar } from "./common";
 import { SHORT_NOTICE } from "./help/notice";
 import { patientFromUrl, splashPhase } from "./io/models";
@@ -13,6 +14,7 @@ export function Splash() {
   // The state event of session.create arrives before the response that sets the session.
   const connected = useApp((s) => s.state !== null && s.session !== null);
   const info = useApp((s) => s.info);
+  const probeBytes = useMemory((s) => s.probeBytes);
   const patient = useRef(patientFromUrl()).current;
   const [patientState, setPatientState] = useState<"waiting" | "loading" | "done">(patient ? "waiting" : "done");
 
@@ -51,6 +53,11 @@ export function Splash() {
               {kind === "pyodide" && boot.phase === "starting" ? boot.message : ""}
             </div>
           </>
+        )}
+        {probeLabel(probeBytes) && (
+          <div className={`dim splash-memory ${probeBytes === 0 ? "warn" : ""}`} data-testid="splash-memory">
+            {probeLabel(probeBytes)}
+          </div>
         )}
         <div className="splash-notice" data-testid="splash-notice">
           {SHORT_NOTICE}

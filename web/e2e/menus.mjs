@@ -130,6 +130,8 @@ try {
   expect(await tid("notice-dialog").isVisible(), "Escape does not dismiss the first-visit notice");
   expect((await page.evaluate(() => window.__pyrpApp.useApp.getState().backend)) === null, "the backend does not start before the acknowledgement");
   expect(((await tid("splash-notice").textContent()) ?? "").includes("not for clinical use"), "the splash carries the disclaimer line");
+  await tid("splash-memory").waitFor({ timeout: 10000 });
+  expect(((await tid("splash-memory").textContent()) ?? "").includes("can allocate"), "the splash reports how much memory the tab can allocate");
   await page.screenshot({ path: join(shots, "menus-notice-light.png") });
   await tid("notice-accept").click();
   await tid("notice-dialog").waitFor({ state: "detached" });
@@ -389,8 +391,6 @@ try {
   const notices = await page.request.get(`${base}THIRD_PARTY_NOTICES.txt`);
   expect(notices.ok() && (await notices.text()).includes("production build"), "the dev server explains where the notices come from");
   await closeTopDialog();
-  await clickItem("help", "about");
-  await tid("about-dialog").waitFor();
   await clickItem("help", "quickstart");
   await tid("quickstart-dialog").waitFor();
   const quickstartText = (await tid("quickstart-dialog").textContent()) ?? "";
@@ -399,6 +399,8 @@ try {
   await shot("quickstart");
   await closeTopDialog();
   expect((await tid("quickstart-dialog").count()) === 0, "Escape closes the Quickstart");
+  await clickItem("help", "about");
+  await tid("about-dialog").waitFor();
   const aboutText = (await tid("about-dialog").textContent()) ?? "";
   expect(aboutText.includes("NOT FOR CLINICAL USE") && aboutText.includes("must not be used for clinical treatment planning"), "About shows the disclaimer");
   expect(((await tid("about-build").textContent()) ?? "").startsWith("Web build:"), "About shows the web build");

@@ -443,3 +443,8 @@ table.qt.selectable tbody tr.problem.selected {
   border-left: 3px solid var(--accent);
   padding-left: 10px;
 }
+
+.splash-memory.warn,
+.status-memory.warn {
+  color: var(--warn-text);
+}
