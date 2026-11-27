@@ -391,6 +391,14 @@ try {
   await closeTopDialog();
   await clickItem("help", "about");
   await tid("about-dialog").waitFor();
+  await clickItem("help", "quickstart");
+  await tid("quickstart-dialog").waitFor();
+  const quickstartText = (await tid("quickstart-dialog").textContent()) ?? "";
+  expect(quickstartText.includes("TG119") && quickstartText.includes("Calc. Dose Influence") && quickstartText.includes("Optimize"), "Quickstart explains the first workflow");
+  expect(((await tid("quickstart-web-note").textContent()) ?? "").includes("DICOM import"), "Quickstart warns that DICOM import is not available in the web version");
+  await shot("quickstart");
+  await closeTopDialog();
+  expect((await tid("quickstart-dialog").count()) === 0, "Escape closes the Quickstart");
   const aboutText = (await tid("about-dialog").textContent()) ?? "";
   expect(aboutText.includes("NOT FOR CLINICAL USE") && aboutText.includes("must not be used for clinical treatment planning"), "About shows the disclaimer");
   expect(((await tid("about-build").textContent()) ?? "").startsWith("Web build:"), "About shows the web build");

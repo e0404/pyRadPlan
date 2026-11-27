@@ -264,6 +264,8 @@ export function buildMenus(input: MenuInput): MenuDefinition[] {
     title: "&Help",
     enabled: true,
     entries: [
+      item("quickstart", "Quickstart", "quickstart"),
+      sep("sep-quickstart"),
       item("documentation", "Documentation", "openUrl", { arg: DOCUMENTATION_URL }),
       item("source_code", "Source Code", "openUrl", { arg: SOURCE_URL }),
       sep("sep-licenses"),

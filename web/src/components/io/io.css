@@ -433,3 +433,13 @@ table.qt.selectable tbody tr.problem.selected {
 .main-window .splash {
   background: var(--window);
 }
+
+.dialog.quickstart-dialog {
+  font-size: 1.15em;
+  line-height: 1.5;
+}
+
+.quickstart-note {
+  border-left: 3px solid var(--accent);
+  padding-left: 10px;
+}

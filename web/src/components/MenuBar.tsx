@@ -18,6 +18,7 @@ import { useUiMode, type UiMode } from "../store/uiMode";
 import { setDarkMode, useTheme } from "../theme";
 import { openBaseDataDialog } from "./basedata/BaseDataDialog";
 import { openAboutDialog } from "./help/AboutDialog";
+import { openQuickstartDialog } from "./help/QuickstartDialog";
 import { openLicensesDialog } from "./help/LicensesDialog";
 import { DialogHost } from "./io/DialogHost";
 import { buildMenus, type MenuDefinition, type MenuEntry, type MenuItem } from "./io/menuModel";
@@ -156,6 +157,7 @@ export function MenuBar() {
     addRbe: () => void chooseAndAddBaseData("rbe_tables"),
     settings: (section) => void openPreferences((section as SettingsSectionId | undefined) ?? null),
     openUrl: (url) => url && window.open(url, "_blank", "noopener,noreferrer"),
+    quickstart: () => void openQuickstartDialog(),
     licenses: () => void openLicensesDialog(),
     about: () => void openAboutDialog(info),
   };
