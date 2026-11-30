@@ -86,7 +86,11 @@ export function backendSources(search: string, trust: SourceTrust = pageTrust())
   };
 }
 
-export async function createBackend(kind: BackendKind, search: string = globalThis.location?.search ?? ""): Promise<Backend> {
+export async function createBackend(
+  kind: BackendKind,
+  search: string = globalThis.location?.search ?? "",
+  options: { retryOutOfMemory?: boolean } = {},
+): Promise<Backend> {
   const params = new URLSearchParams(search);
   if (kind === "mock") {
     if (import.meta.env.DEV || import.meta.env.VITE_ENABLE_MOCK === "1") {
@@ -107,5 +111,6 @@ export async function createBackend(kind: BackendKind, search: string = globalTh
     simulateOutOfMemory: import.meta.env.DEV ? Number(params.get("simulateOom") ?? "0") || 0 : 0,
     // ?dynlibs=lazy: native libraries load on import instead of at install (less code compiled at startup).
     lazyDynlibs: params.get("dynlibs") === "lazy",
+    retryOutOfMemory: options.retryOutOfMemory,
   });
 }

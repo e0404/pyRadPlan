@@ -4,7 +4,7 @@ import { backendKindFromUrl, createBackend } from "./api";
 import { App } from "./App";
 import { noticeAcknowledged } from "./components/help/notice";
 import { connect, log } from "./store/appStore";
-import { probeMemory, startMemoryPolling } from "./store/memoryStore";
+import { lowMemoryWarning, probeMemory, startMemoryPolling, useMemory } from "./store/memoryStore";
 import "./styles.css";
 
 createRoot(document.getElementById("root")!).render(
@@ -21,7 +21,7 @@ noticeAcknowledged()
   .then(() => probed)
   .then(() => {
     log("info", `Starting ${kind} backend${globalThis.crossOriginIsolated ? "" : " (not cross-origin isolated: Stop is unavailable)"}`);
-    return createBackend(kind);
+    return createBackend(kind, undefined, { retryOutOfMemory: !lowMemoryWarning(useMemory.getState().probeBytes) });
   })
   .then(async (backend) => {
     await connect(backend);

@@ -21,6 +21,11 @@ export interface PyodideBackendOptions {
   simulateOutOfMemory?: number;
   /** Load the native libraries of the Pyodide packages on import (`?dynlibs=lazy`). */
   lazyDynlibs?: boolean;
+  /**
+   * Retry an out-of-memory boot failure once (default). Pointless in a tab that can allocate
+   * little memory: the retry runs in the same process before the first worker's code is freed.
+   */
+  retryOutOfMemory?: boolean;
 }
 
 /** Pyodide version of the npm package (`web/package.json`); the CDN path for package wheels depends on it. */
@@ -38,6 +43,7 @@ export class PyodideBackend extends BaseBackend {
   private worker!: Worker;
   private readonly config: WorkerConfig;
   private readonly simulateOutOfMemory: number;
+  private readonly maxAttempts: number;
   /** Boot attempts so far; an out-of-memory failure is retried with a new worker. */
   private attempt = 0;
   private readonly pending = new Map<number, (response: WireResponse) => void>();
@@ -62,6 +68,7 @@ export class PyodideBackend extends BaseBackend {
       lazyDynlibs: options.lazyDynlibs ?? false,
     };
     this.simulateOutOfMemory = options.simulateOutOfMemory ?? 0;
+    this.maxAttempts = options.retryOutOfMemory === false ? 1 : MAX_BOOT_ATTEMPTS;
     if (globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== "undefined") {
       this.config.interruptBuffer = new SharedArrayBuffer(4);
       this.interrupt = new Int32Array(this.config.interruptBuffer);
@@ -142,7 +149,7 @@ export class PyodideBackend extends BaseBackend {
 
   /** A failed boot: retry an out-of-memory failure once with a new worker, else give up. */
   private bootFailed(status: BootStatus): void {
-    if (status.reason === "memory" && this.attempt < MAX_BOOT_ATTEMPTS && this.lost === null) {
+    if (status.reason === "memory" && this.attempt < this.maxAttempts && this.lost === null) {
       this.worker.terminate();
       this.emit({ event: "log", session: "", level: "warning", message: `Boot attempt ${this.attempt} ran out of memory; retrying with a new worker` });
       this.setBoot({ phase: "starting", message: "Retrying…", fraction: 0, notice: OOM_RETRY_NOTICE });

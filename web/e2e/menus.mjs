@@ -541,6 +541,8 @@ try {
   await tid("splash-advice").waitFor({ timeout: 15000 });
   expect(((await tid("splash-advice").textContent()) ?? "").includes("64-bit browser"), "running out of memory with little memory advises a 64-bit browser");
   expect((await page.evaluate(() => window.__pyrpApp.useApp.getState().error?.message ?? "")).includes("64-bit browser"), "the startup error advises a 64-bit browser");
+  const lowRetries = await page.evaluate(() => window.__pyrpApp.useApp.getState().logs.filter((r) => r.message.includes("retrying with a new worker")).length);
+  expect(lowRetries === 0, `a tab with little memory is not retried (${lowRetries})`);
   await shot("oom-low-memory");
 
   if (problems.length) throw new Error(`browser reported problems:\n${problems.join("\n")}`);

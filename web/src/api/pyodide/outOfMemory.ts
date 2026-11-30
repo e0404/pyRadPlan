@@ -18,6 +18,18 @@ export function isOutOfMemory(text: string | null | undefined): boolean {
   return !!text && OUT_OF_MEMORY.some((re) => re.test(text));
 }
 
+/**
+ * A native library of a Pyodide package failed to load. With the distribution's tested wheels
+ * the cause is the browser refusing memory for the compiled code: Firefox reports it as "out of
+ * memory" when Pyodide loads the library at install, but a library loaded on import (or a
+ * half-loaded one) fails with these messages only.
+ */
+const LIBRARY_LOAD_FAILURE = [/could not load dynamic lib/i, /dynamic module does not define module export function/i];
+
+export function isLibraryLoadFailure(text: string | null | undefined): boolean {
+  return !!text && LIBRARY_LOAD_FAILURE.some((re) => re.test(text));
+}
+
 /** Boot attempts before giving up on an out-of-memory failure (one retry). */
 export const MAX_BOOT_ATTEMPTS = 2;
 /** Pause before the retry, so the browser can release the terminated worker's memory. */

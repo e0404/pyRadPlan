@@ -12,7 +12,7 @@ import type { BackendEvent, WireRequest, WireResponse } from "../protocol";
 import type { BootStatus } from "../backend";
 import type { MainToWorker, WorkerConfig, WorkerToMain } from "./messages";
 import glueSource from "./glue.py?raw";
-import { OOM_FAILED_MESSAGE, isOutOfMemory } from "./outOfMemory";
+import { OOM_FAILED_MESSAGE, isLibraryLoadFailure, isOutOfMemory } from "./outOfMemory";
 
 interface WorkerScope {
   postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -216,7 +216,7 @@ scope.onmessage = (ev: MessageEvent<MainToWorker>) => {
 ${e.stack ?? ""}`;
       post({ type: "stdio", stream: "stderr", text: detail });
       // The traceback of a failed package load is long; the splash shows a short explanation.
-      if (sawOutOfMemory || isOutOfMemory(detail)) boot({ phase: "failed", message: OOM_FAILED_MESSAGE, fraction: null, reason: "memory" });
+      if (sawOutOfMemory || isOutOfMemory(detail) || isLibraryLoadFailure(detail)) boot({ phase: "failed", message: OOM_FAILED_MESSAGE, fraction: null, reason: "memory" });
       else boot({ phase: "failed", message: e.message, fraction: null });
       throw e;
     });
