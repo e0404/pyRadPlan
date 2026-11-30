@@ -103,5 +103,7 @@ export async function createBackend(kind: BackendKind, search: string = globalTh
     indexURL: sources.pyodide === "cdn" ? PYODIDE_CDN : sources.pyodide,
     packageBaseUrl: sources.packages,
     pyrpBaseUrl: sources.pyrp,
+    // ?simulateOom=N: the first N boot attempts fail as if out of memory (development server only).
+    simulateOutOfMemory: import.meta.env.DEV ? Number(params.get("simulateOom") ?? "0") || 0 : 0,
   });
 }

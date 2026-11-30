@@ -3,6 +3,7 @@ import pyradplanLogo from "../assets/pyradplan_logo_full_landscape.svg";
 import { actions, useApp } from "../store/appStore";
 import { probeLabel, useMemory } from "../store/memoryStore";
 import { ProgressBar } from "./common";
+import { OOM_FAILED_ADVICE } from "../api/pyodide/outOfMemory";
 import { SHORT_NOTICE } from "./help/notice";
 import { patientFromUrl, splashPhase } from "./io/models";
 import "./io/io.css";
@@ -38,7 +39,16 @@ export function Splash() {
             <div className="splash-status failed" data-testid="splash-status">
               {boot.message}
             </div>
-            <div className="dim">The Python backend could not be started. Use ?backend=mock to try the interface without it.</div>
+            {boot.reason === "memory" ? (
+              <>
+                <div data-testid="splash-advice">{OOM_FAILED_ADVICE}</div>
+                <button type="button" className="btn primary" onClick={() => location.reload()} data-testid="splash-reload">
+                  Reload
+                </button>
+              </>
+            ) : (
+              <div className="dim">The Python backend could not be started. Use ?backend=mock to try the interface without it.</div>
+            )}
           </>
         ) : (
           <>
@@ -49,6 +59,11 @@ export function Splash() {
               </span>
             </div>
             <ProgressBar fraction={phase.fraction} testId="splash-progress" />
+            {boot.notice && (
+              <div className="splash-warning" data-testid="splash-warning">
+                {boot.notice}
+              </div>
+            )}
             <div className="dim splash-detail msg" data-testid="splash-detail">
               {kind === "pyodide" && boot.phase === "starting" ? boot.message : ""}
             </div>

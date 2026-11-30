@@ -12,6 +12,7 @@ import type { BackendEvent, WireRequest, WireResponse } from "../protocol";
 import type { BootStatus } from "../backend";
 import type { MainToWorker, WorkerConfig, WorkerToMain } from "./messages";
 import glueSource from "./glue.py?raw";
+import { OOM_FAILED_MESSAGE, isOutOfMemory } from "./outOfMemory";
 
 interface WorkerScope {
   postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -80,6 +81,7 @@ async function loadBootstrap(): Promise<BootstrapModule> {
 
 async function initialize(config: WorkerConfig): Promise<void> {
   progress("Loading Python runtime…", 0.02);
+  if (config.simulateOutOfMemory) throw new RangeError("WebAssembly.Memory(): could not allocate memory (simulated)");
   const [bootstrap, manifest] = await Promise.all([
     loadBootstrap(),
     fetch(new URL("manifest.json", config.pyrpBaseUrl)).then((res) => {
@@ -173,8 +175,12 @@ scope.onmessage = (ev: MessageEvent<MainToWorker>) => {
   if (msg.type === "init") {
     booting = initialize(msg.config).catch((err: unknown) => {
       const e = err instanceof Error ? err : new Error(String(err));
-      boot({ phase: "failed", message: e.message, fraction: null });
-      post({ type: "stdio", stream: "stderr", text: e.stack ?? e.message });
+      const detail = e.stack?.includes(e.message) ? e.stack : `${e.name}: ${e.message}
+${e.stack ?? ""}`;
+      post({ type: "stdio", stream: "stderr", text: detail });
+      // The traceback of a failed package load is long; the splash shows a short explanation.
+      if (isOutOfMemory(detail)) boot({ phase: "failed", message: OOM_FAILED_MESSAGE, fraction: null, reason: "memory" });
+      else boot({ phase: "failed", message: e.message, fraction: null });
       throw e;
     });
     booting.catch(() => undefined);

@@ -10,6 +10,8 @@ export interface WorkerConfig {
   pyrpBaseUrl: string;
   /** Shared Int32Array buffer for `pyodide.setInterruptBuffer` (cross-origin isolated only). */
   interruptBuffer?: SharedArrayBuffer;
+  /** Fail the boot with a simulated out-of-memory error (development and e2e only). */
+  simulateOutOfMemory?: boolean;
 }
 
 export type MainToWorker =

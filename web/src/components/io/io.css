@@ -425,6 +425,11 @@ table.qt.selectable tbody tr.problem.selected {
   color: var(--danger);
 }
 
+.splash-warning {
+  color: var(--warn-text);
+  font-size: 12px;
+}
+
 .dialog.wide .body {
   flex: 1;
   min-height: 0;

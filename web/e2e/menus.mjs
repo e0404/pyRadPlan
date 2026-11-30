@@ -518,6 +518,22 @@ try {
   await shot("native-settings-xp");
   await tid("preferences-cancel").click();
 
+  // Out of memory on load (simulated before anything is downloaded): one retry, then a short message.
+  await page.goto(`${base}?backend=pyodide&simulateOom=2`);
+  await tid("splash-warning").waitFor({ timeout: 10000 });
+  expect(((await tid("splash-warning").textContent()) ?? "").includes("ran out of memory"), "running out of memory on load announces a retry");
+  await shot("oom-retry");
+  await tid("splash-advice").waitFor({ timeout: 15000 });
+  const oomStatus = (await tid("splash-status").textContent()) ?? "";
+  expect(oomStatus.includes("ran out of memory") && !oomStatus.includes("Traceback") && oomStatus.length < 120, "a second out-of-memory failure gives a short message");
+  expect(((await tid("splash-advice").textContent()) ?? "").includes("Close other tabs"), "the failure suggests closing other tabs");
+  expect(await tid("splash-reload").isVisible(), "the failure offers a reload");
+  const attempts = await page.evaluate(() => window.__pyrpApp.useApp.getState().logs.filter((r) => r.message.includes("retrying with a new worker")).length);
+  expect(attempts === 1, `the boot is retried exactly once (${attempts})`);
+  const oomError = await page.evaluate(() => window.__pyrpApp.useApp.getState().error);
+  expect(oomError?.message.startsWith("pyRadPlan could not be loaded") && (oomError.details ?? "").includes("could not allocate memory"), "the startup error is short, its details carry the technical error");
+  await shot("oom-failed");
+
   if (problems.length) throw new Error(`browser reported problems:\n${problems.join("\n")}`);
   console.log("menus e2e passed");
 } catch (err) {
