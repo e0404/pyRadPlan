@@ -12,6 +12,8 @@ export interface WorkerConfig {
   interruptBuffer?: SharedArrayBuffer;
   /** Fail the boot with a simulated out-of-memory error (development and e2e only). */
   simulateOutOfMemory?: boolean;
+  /** Load the native libraries of the Pyodide packages on import instead of at install. */
+  lazyDynlibs?: boolean;
 }
 
 export interface WorkerMemory {

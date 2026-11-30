@@ -17,6 +17,7 @@ import { createServer } from "node:http";
 
 import {
   installPyRadPlan,
+  PYODIDE_CDN,
   PYODIDE_VERSION,
   PYRADPLAN_ENV,
   wheelsFromManifest,
@@ -36,6 +37,7 @@ const { values: args } = parseArgs({
     tag: { type: "string", default: "" },
     "cache-dir": { type: "string" },
     "via-http": { type: "boolean", default: false },
+    "lazy-dynlibs": { type: "boolean", default: false },
   },
 });
 
@@ -90,9 +92,16 @@ if (args["via-http"]) {
   sources = wheelsFromManifest(served, base);
   console.log(`installing from ${base}`);
 }
+const fetchPackage = async (fileName) => {
+  const cached = join(cacheDir, fileName);
+  if (!existsSync(cached)) writeFileSync(cached, new Uint8Array(await (await fetch(`${PYODIDE_CDN}${fileName}`)).arrayBuffer()));
+  return new Uint8Array(readFileSync(cached));
+};
 const install = await installPyRadPlan(pyodide, {
   ...sources,
   plotting: args.plotting,
+  lazyDynlibs: args["lazy-dynlibs"],
+  fetchPackage,
   onProgress: ({ stage }) => args.verbose && console.log(`[install] ${stage}`),
 });
 server?.close();
@@ -160,6 +169,7 @@ json.dumps(_result["info"])
 report.pipeline_wall_s = (performance.now() - t1) / 1000;
 report.info = JSON.parse(infoJson);
 report.wasm_memory_mb = pyodide._module.HEAPU8.buffer.byteLength / 2 ** 20;
+report.native_libraries_loaded = Object.keys(pyodide._module.LDSO.loadedLibsByName).length;
 report.node_rss_mb = process.memoryUsage().rss / 2 ** 20;
 
 const outDir = join(here, "results");

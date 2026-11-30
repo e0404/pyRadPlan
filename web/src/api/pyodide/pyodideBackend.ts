@@ -20,6 +20,8 @@ export interface PyodideBackendOptions {
   pyrpBaseUrl?: string;
   /** Number of boot attempts that fail with a simulated out-of-memory error (development and e2e only). */
   simulateOutOfMemory?: number;
+  /** Load the native libraries of the Pyodide packages on import (`?dynlibs=lazy`). */
+  lazyDynlibs?: boolean;
 }
 
 /** Pyodide version of the npm package (`web/package.json`); the CDN path for package wheels depends on it. */
@@ -58,6 +60,7 @@ export class PyodideBackend extends BaseBackend {
       indexURL: absolute(options.indexURL ?? `${base}pyodide-runtime/`),
       packageBaseUrl: absolute(options.packageBaseUrl ?? PYODIDE_CDN),
       pyrpBaseUrl: absolute(options.pyrpBaseUrl ?? `${base}pyrp/`),
+      lazyDynlibs: options.lazyDynlibs ?? false,
     };
     this.simulateOutOfMemory = options.simulateOutOfMemory ?? 0;
     if (globalThis.crossOriginIsolated && typeof SharedArrayBuffer !== "undefined") {

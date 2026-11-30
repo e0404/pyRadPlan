@@ -74,6 +74,54 @@ function stageWheel(pyodide, source) {
   return `emfs:${path}`;
 }
 
+async function fetchBytes(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Download failed (${res.status}): ${url}`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+async function sha256Hex(bytes) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const normalizeName = (name) => name.toLowerCase().replace(/[-_.]+/g, "-");
+
+/**
+ * Install Pyodide distribution packages (and their dependencies from the lock file) by unpacking
+ * their wheels, without loading the native libraries in them as `loadPackage` does. Python loads
+ * a library when a module first imports it, so libraries that are never imported (most of
+ * scipy at startup) are never compiled. Packages are registered in `pyodide.loadedPackages`, so a
+ * later `loadPackage` skips them. Shared-library packages are left to `loadPackage`.
+ */
+async function unpackPackages(pyodide, names, fetchPackage) {
+  const lock = pyodide.lockfile.packages;
+  const order = [];
+  const visit = (name) => {
+    const key = normalizeName(name);
+    const pkg = lock[key];
+    if (!pkg) throw new Error(`Package ${name} is not in the Pyodide lock file`);
+    if (order.includes(key) || pyodide.loadedPackages[pkg.name] !== undefined) return;
+    for (const dep of pkg.depends) visit(dep);
+    if (!order.includes(key)) order.push(key);
+  };
+  names.forEach(visit);
+
+  const eager = order.filter((key) => lock[key].package_type !== "package");
+  if (eager.length) await pyodide.loadPackage(eager.map((key) => lock[key].name), { messageCallback: () => {} });
+  const lazy = order.filter((key) => !eager.includes(key));
+  const downloads = lazy.map(async (key) => {
+    const pkg = lock[key];
+    const bytes = await fetchPackage(pkg.file_name);
+    if (pkg.sha256 && (await sha256Hex(bytes)) !== pkg.sha256) throw new Error(`Integrity check failed for ${pkg.file_name}`);
+    return bytes;
+  });
+  for (const [i, key] of lazy.entries()) {
+    pyodide.unpackArchive(await downloads[i], "wheel");
+    pyodide.loadedPackages[lock[key].name] = "pyradplan-unpacked";
+  }
+}
+
 /**
  * Install pyRadPlan and its dependencies into a booted Pyodide instance and import it.
  *
@@ -85,11 +133,18 @@ function stageWheel(pyodide, source) {
  * @param {Array<string|{name: string, bytes: Uint8Array|ArrayBuffer}>} [options.pureWheels]
  *   Vendored pure-Python wheels (see manifest.json). Defaults to resolving PURE_WHEELS from PyPI.
  * @param {boolean} [options.plotting=false]  Also load matplotlib.
+ * @param {boolean} [options.lazyDynlibs=false]  Unpack the Pyodide packages without loading their
+ *   native libraries; Python loads each library when a module first imports it (see
+ *   `unpackPackages`).
+ * @param {(fileName: string) => Promise<Uint8Array>} [options.fetchPackage]  Download a wheel of
+ *   the Pyodide distribution (`lazyDynlibs` only); defaults to `fetch` relative to
+ *   `pyodide.lockfileBaseUrl`, or the CDN.
  * @param {(event: {stage: string, fraction: number, detail?: string}) => void} [options.onProgress]
  * @returns {Promise<{version: string, timings: Record<string, number>}>}
  */
 export async function installPyRadPlan(pyodide, options) {
-  const { wheel, shimWheel, pureWheels, plotting = false, onProgress = () => {} } = options;
+  const { wheel, shimWheel, pureWheels, plotting = false, lazyDynlibs = false, onProgress = () => {} } = options;
+  const fetchPackage = options.fetchPackage ?? ((fileName) => fetchBytes(joinUrl(pyodide.lockfileBaseUrl ?? PYODIDE_CDN, fileName)));
   if (!wheel || !shimWheel) throw new Error("installPyRadPlan needs `wheel` and `shimWheel`.");
   const timings = {};
   const now = () => (globalThis.performance ? performance.now() : Date.now());
@@ -107,7 +162,8 @@ export async function installPyRadPlan(pyodide, options) {
   const batches = [...groups, [...rest, ...(plotting ? PYODIDE_PLOT_PACKAGES : [])]].filter((group) => group.length);
   for (const [i, batch] of batches.entries()) {
     onProgress({ stage: "pyodide-packages", fraction: (0.5 * i) / batches.length, detail: `${i + 1}/${batches.length}` });
-    await pyodide.loadPackage(batch, { messageCallback: () => {} });
+    if (lazyDynlibs) await unpackPackages(pyodide, batch, fetchPackage);
+    else await pyodide.loadPackage(batch, { messageCallback: () => {} });
   }
   lap("pyodide_packages");
 
