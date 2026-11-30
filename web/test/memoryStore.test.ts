@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, memoryStatus, probeLabel } from "../src/store/memoryStore";
+import { formatBytes, lowMemoryWarning, memoryStatus, outOfMemoryAdvice, probeLabel } from "../src/store/memoryStore";
 
 const MB = 1 << 20;
 
@@ -13,6 +13,16 @@ describe("memory labels", () => {
     expect(probeLabel(null)).toBeNull();
     expect(probeLabel(4096 * MB)).toContain("at least 4.0 GB");
     expect(probeLabel(0)).toContain("less than 256 MB");
+  });
+
+  it("warns below 2 GB of allocatable memory (32-bit browsers)", () => {
+    expect(lowMemoryWarning(null)).toBeNull();
+    expect(lowMemoryWarning(4096 * MB)).toBeNull();
+    expect(lowMemoryWarning(2048 * MB)).toBeNull();
+    expect(lowMemoryWarning(512 * MB)).toContain("only about 512 MB");
+    expect(lowMemoryWarning(0)).toContain("less than 256 MB");
+    expect(outOfMemoryAdvice(512 * MB)).toContain("64-bit browser");
+    expect(outOfMemoryAdvice(4096 * MB)).toContain("Close other tabs");
   });
 
   it("shows nothing until the heap or the tab was measured", () => {

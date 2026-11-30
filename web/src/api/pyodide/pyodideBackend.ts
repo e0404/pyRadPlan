@@ -4,7 +4,6 @@ import type { WireRequest, WireResponse } from "../protocol";
 import type { MainToWorker, WorkerConfig, WorkerMemory, WorkerToMain } from "./messages";
 import {
   MAX_BOOT_ATTEMPTS,
-  OOM_FAILED_ADVICE,
   OOM_FAILED_MESSAGE,
   OOM_RETRY_NOTICE,
   RETRY_DELAY_MS,
@@ -153,12 +152,9 @@ export class PyodideBackend extends BaseBackend {
       return;
     }
     this.setBoot(status);
-    if (status.reason !== "memory") {
-      this.rejectReady(new Error(status.message));
-      return;
-    }
-    const err = new Error(`${status.message} ${OOM_FAILED_ADVICE}`);
-    err.stack = this.lastStderr || err.stack;
+    const err = new Error(status.message);
+    // The technical error for the dialog's details; the message stays short.
+    if (status.reason === "memory") err.stack = this.lastStderr || err.stack;
     this.rejectReady(err);
   }
 

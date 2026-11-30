@@ -534,6 +534,15 @@ try {
   expect(oomError?.message.startsWith("pyRadPlan could not be loaded") && (oomError.details ?? "").includes("could not allocate memory"), "the startup error is short, its details carry the technical error");
   await shot("oom-failed");
 
+  // A tab that can allocate little memory (a 32-bit browser): warned on the splash and in the failure.
+  await page.goto(`${base}?backend=pyodide&simulateOom=2&simulateProbeMb=512`);
+  await tid("splash-low-memory").waitFor({ timeout: 10000 });
+  expect(((await tid("splash-low-memory").textContent()) ?? "").includes("32-bit browser"), "the splash warns when the tab can allocate little memory");
+  await tid("splash-advice").waitFor({ timeout: 15000 });
+  expect(((await tid("splash-advice").textContent()) ?? "").includes("64-bit browser"), "running out of memory with little memory advises a 64-bit browser");
+  expect((await page.evaluate(() => window.__pyrpApp.useApp.getState().error?.message ?? "")).includes("64-bit browser"), "the startup error advises a 64-bit browser");
+  await shot("oom-low-memory");
+
   if (problems.length) throw new Error(`browser reported problems:\n${problems.join("\n")}`);
   console.log("menus e2e passed");
 } catch (err) {

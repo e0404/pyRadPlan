@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import pyradplanLogo from "../assets/pyradplan_logo_full_landscape.svg";
 import { actions, useApp } from "../store/appStore";
-import { probeLabel, useMemory } from "../store/memoryStore";
+import { lowMemoryWarning, outOfMemoryAdvice, probeLabel, useMemory } from "../store/memoryStore";
 import { ProgressBar } from "./common";
-import { OOM_FAILED_ADVICE } from "../api/pyodide/outOfMemory";
 import { SHORT_NOTICE } from "./help/notice";
 import { patientFromUrl, splashPhase } from "./io/models";
 import "./io/io.css";
@@ -41,7 +40,7 @@ export function Splash() {
             </div>
             {boot.reason === "memory" ? (
               <>
-                <div data-testid="splash-advice">{OOM_FAILED_ADVICE}</div>
+                <div data-testid="splash-advice">{outOfMemoryAdvice(probeBytes)}</div>
                 <button type="button" className="btn primary" onClick={() => location.reload()} data-testid="splash-reload">
                   Reload
                 </button>
@@ -70,8 +69,13 @@ export function Splash() {
           </>
         )}
         {probeLabel(probeBytes) && (
-          <div className={`dim splash-memory ${probeBytes === 0 ? "warn" : ""}`} data-testid="splash-memory">
+          <div className="dim splash-memory" data-testid="splash-memory">
             {probeLabel(probeBytes)}
+          </div>
+        )}
+        {lowMemoryWarning(probeBytes) && !failed && (
+          <div className="splash-warning" data-testid="splash-low-memory">
+            {lowMemoryWarning(probeBytes)}
           </div>
         )}
         <div className="splash-notice" data-testid="splash-notice">
