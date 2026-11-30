@@ -58,6 +58,11 @@ let interrupt: Int32Array | null = null;
 /** The loaded runtime (wasm memory size requests). */
 let runtime: PyodideAPI | null = null;
 let booting: Promise<void> | null = null;
+/**
+ * Whether the boot reported running out of memory. A library that fails to load only logs a
+ * warning; the import that needs it fails later with an unrelated-looking error.
+ */
+let sawOutOfMemory = false;
 const queue: WireRequest[] = [];
 let running = false;
 
@@ -96,7 +101,10 @@ async function initialize(config: WorkerConfig): Promise<void> {
     indexURL: config.indexURL,
     packageBaseUrl: config.packageBaseUrl,
     stdout: (text: string) => post({ type: "stdio", stream: "stdout", text }),
-    stderr: (text: string) => post({ type: "stdio", stream: "stderr", text }),
+    stderr: (text: string) => {
+      if (isOutOfMemory(text)) sawOutOfMemory = true;
+      post({ type: "stdio", stream: "stderr", text });
+    },
   }));
   if (config.interruptBuffer) {
     interrupt = new Int32Array(config.interruptBuffer);
@@ -179,7 +187,7 @@ scope.onmessage = (ev: MessageEvent<MainToWorker>) => {
 ${e.stack ?? ""}`;
       post({ type: "stdio", stream: "stderr", text: detail });
       // The traceback of a failed package load is long; the splash shows a short explanation.
-      if (isOutOfMemory(detail)) boot({ phase: "failed", message: OOM_FAILED_MESSAGE, fraction: null, reason: "memory" });
+      if (sawOutOfMemory || isOutOfMemory(detail)) boot({ phase: "failed", message: OOM_FAILED_MESSAGE, fraction: null, reason: "memory" });
       else boot({ phase: "failed", message: e.message, fraction: null });
       throw e;
     });
