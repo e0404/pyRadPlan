@@ -14,9 +14,11 @@ interface MemoryState {
   probeBytes: number | null;
   wasmBytes: number | null;
   tabBytes: number | null;
+  /** Native libraries loaded by the Python runtime and the size of their WebAssembly. */
+  libraries: { count: number; bytes: number } | null;
 }
 
-export const useMemory = create<MemoryState>(() => ({ probeBytes: null, wasmBytes: null, tabBytes: null }));
+export const useMemory = create<MemoryState>(() => ({ probeBytes: null, wasmBytes: null, tabBytes: null, libraries: null }));
 
 const PROBE_TIMEOUT_MS = 5000;
 
@@ -53,16 +55,21 @@ let polling = false;
 export function startMemoryPolling(backend: Backend): void {
   if (polling) return;
   polling = true;
-  const wasmMemory = (backend as { wasmMemory?: () => Promise<number | null> }).wasmMemory?.bind(backend);
+  type Info = { wasmBytes: number | null; libraries: MemoryState["libraries"] } | null;
+  const memoryInfo = (backend as { memoryInfo?: () => Promise<Info> }).memoryInfo?.bind(backend);
   const tabApi = performance as unknown as TabMemoryApi;
   const canMeasureTab = globalThis.crossOriginIsolated && typeof tabApi.measureUserAgentSpecificMemory === "function";
   const tick = async () => {
     try {
-      const [wasmBytes, tabBytes] = await Promise.all([
-        wasmMemory ? wasmMemory() : Promise.resolve(null),
+      const [info, tabBytes] = await Promise.all([
+        memoryInfo ? memoryInfo() : Promise.resolve(null),
         canMeasureTab ? tabApi.measureUserAgentSpecificMemory!().then((r) => r.bytes) : Promise.resolve(null),
       ]);
-      useMemory.setState((s) => ({ wasmBytes: wasmBytes ?? s.wasmBytes, tabBytes: tabBytes ?? s.tabBytes }));
+      useMemory.setState((s) => ({
+        wasmBytes: info?.wasmBytes ?? s.wasmBytes,
+        libraries: info?.libraries ?? s.libraries,
+        tabBytes: tabBytes ?? s.tabBytes,
+      }));
     } catch {
       // unsupported or the tab is hidden: keep the last values
     }
@@ -72,6 +79,12 @@ export function startMemoryPolling(backend: Backend): void {
 }
 
 const MB = 1 << 20;
+
+export const MEMORY_TOOLTIP = [
+  "Python: the WebAssembly heap of the Python runtime (it only grows) and what this tab could allocate at startup.",
+  "Libraries: native libraries loaded so far and the size of their WebAssembly; the browser compiles them into machine code, which needs memory of its own.",
+  "Tab: the whole tab, where the browser reports it (Chromium).",
+].join("\n");
 
 export function formatBytes(bytes: number): string {
   return bytes >= 1024 * MB ? `${(bytes / (1024 * MB)).toFixed(bytes >= 10 * 1024 * MB ? 0 : 1)} GB` : `${Math.round(bytes / MB)} MB`;
@@ -94,6 +107,7 @@ export function memoryStatus(s: MemoryState): { text: string; warn: boolean } | 
     parts.push(`Python ${formatBytes(s.wasmBytes)} of ${s.probeBytes && s.probeBytes < 4096 * MB ? "≥ " : "up to "}${formatBytes(limit)}`);
     warn = s.wasmBytes > 0.75 * limit;
   }
+  if (s.libraries && s.libraries.count > 1) parts.push(`libraries ${s.libraries.count} (${formatBytes(s.libraries.bytes)})`);
   if (s.tabBytes !== null) parts.push(`tab ${formatBytes(s.tabBytes)}`);
   return { text: `Memory: ${parts.join(" · ")}`, warn };
 }

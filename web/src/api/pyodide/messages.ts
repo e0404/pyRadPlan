@@ -14,6 +14,12 @@ export interface WorkerConfig {
   simulateOutOfMemory?: boolean;
 }
 
+export interface WorkerMemory {
+  wasmBytes: number | null;
+  /** Native libraries loaded so far and the size of their WebAssembly (compiled code follows it). */
+  libraries: { count: number; bytes: number } | null;
+}
+
 export type MainToWorker =
   | { type: "init"; config: WorkerConfig }
   | { type: "request"; request: WireRequest }
@@ -24,4 +30,4 @@ export type WorkerToMain =
   | { type: "response"; response: WireResponse }
   | { type: "event"; event: BackendEvent }
   | { type: "stdio"; stream: "stdout" | "stderr"; text: string }
-  | { type: "memory"; wasmBytes: number | null };
+  | ({ type: "memory" } & WorkerMemory);

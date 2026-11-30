@@ -1,7 +1,7 @@
 import { devDependencies } from "../../../package.json";
 import { BaseBackend, type BootStatus } from "../backend";
 import type { WireRequest, WireResponse } from "../protocol";
-import type { MainToWorker, WorkerConfig, WorkerToMain } from "./messages";
+import type { MainToWorker, WorkerConfig, WorkerMemory, WorkerToMain } from "./messages";
 import {
   MAX_BOOT_ATTEMPTS,
   OOM_FAILED_ADVICE,
@@ -42,7 +42,7 @@ export class PyodideBackend extends BaseBackend {
   private readonly pending = new Map<number, (response: WireResponse) => void>();
   /** Why the worker is gone (it crashed or was disposed): every request fails with it. */
   private lost: string | null = null;
-  private readonly memoryWaiters: ((bytes: number | null) => void)[] = [];
+  private readonly memoryWaiters: ((memory: WorkerMemory | null) => void)[] = [];
   private readonly interrupt: Int32Array | null;
   private readonly booted: Promise<void>;
   private resolveReady!: () => void;
@@ -124,7 +124,7 @@ export class PyodideBackend extends BaseBackend {
         this.emit(msg.event);
         break;
       case "memory":
-        for (const resolve of this.memoryWaiters.splice(0)) resolve(msg.wasmBytes);
+        for (const resolve of this.memoryWaiters.splice(0)) resolve({ wasmBytes: msg.wasmBytes, libraries: msg.libraries });
         break;
       case "stdio":
         if (msg.stream === "stderr") this.logStderr(msg.text);
@@ -189,7 +189,12 @@ export class PyodideBackend extends BaseBackend {
   }
 
   /** Size of the worker's wasm memory in bytes (the peak so far; answered between requests). */
-  wasmMemory(): Promise<number | null> {
+  async wasmMemory(): Promise<number | null> {
+    return (await this.memoryInfo())?.wasmBytes ?? null;
+  }
+
+  /** Wasm heap size and loaded native libraries (answered between requests). */
+  memoryInfo(): Promise<WorkerMemory | null> {
     return new Promise((resolve) => {
       if (this.lost !== null) {
         resolve(null);

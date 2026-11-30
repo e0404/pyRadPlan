@@ -12,7 +12,7 @@ import { ViewerOptionsWidget } from "./components/ViewerOptionsWidget";
 import { VisualizationWidget } from "./components/VisualizationWidget";
 import { WorkflowWidget } from "./components/WorkflowWidget";
 import { dismissConfirm, dismissError, useApp } from "./store/appStore";
-import { memoryStatus, useMemory } from "./store/memoryStore";
+import { MEMORY_TOOLTIP, memoryStatus, useMemory } from "./store/memoryStore";
 
 function ErrorDialog() {
   const error = useApp((s) => s.error);
@@ -170,7 +170,7 @@ export function App() {
           {ABOUT.disclaimer_title} · data stays in this browser
         </button>
         {memory && (
-          <span className={`status-env status-memory ${memory.warn ? "warn" : ""}`} data-testid="status-memory" title="Memory of the Python runtime (WebAssembly heap) compared with what this tab can allocate; the heap only grows">
+          <span className={`status-env status-memory ${memory.warn ? "warn" : ""}`} data-testid="status-memory" title={MEMORY_TOOLTIP}>
             {memory.text}
           </span>
         )}
