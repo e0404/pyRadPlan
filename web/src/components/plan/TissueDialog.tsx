@@ -111,6 +111,12 @@ function useTissueEvaluate(onResult: (r: TissueEvaluateResult, params: TissueEva
   draftRef.current = draft;
   const run = useCallback(
     async (params: TissueEvaluateParams) => {
+      // An operation evaluates the current row, edits included; a pending evaluation of an
+      // earlier edit would otherwise land after it and undo it.
+      if (params.op && params.op !== "none" && timer.current) {
+        clearTimeout(timer.current);
+        timer.current = null;
+      }
       const n = ++seq.current;
       try {
         const result = await request("tissue.evaluate", draftRef.current ? { ...params, draft: draftRef.current } : params);

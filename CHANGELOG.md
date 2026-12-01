@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-01
+
+### Added
+
+- GUI and web version: Help > Quickstart, a short guide to the first plan (open the TG119 phantom, choose radiation mode and beam preset, Calc. Dose Influence, Optimize, inspect the results); the web version notes that DICOM import is not available there, only native formats such as matRad `.mat` files
+- GUI and web version: while nothing is loaded, File > Open Example Phantom > TG119 is highlighted as the place to start
+- Web version: memory figures on the splash screen and in the status bar (WebAssembly memory the tab can allocate, Python memory, loaded native libraries and, where the browser reports it, the memory of the tab), and a warning when the browser can allocate less than 2 GB of WebAssembly memory, typically a 32-bit browser
+- Web version landing page: the pyRadPlan and DKFZ logos, the colors of the documentation and a "Launch pyRadPlan (latest: vX.Y.Z)" button; the other channels follow in one line
+
+### Changed
+
+- Web version: the landing page opens the app after the countdown only in a suitable browser (WebAssembly, workers and at least 2 GB of WebAssembly memory); otherwise it shows a warning recommending a 64-bit browser
+- Web version: the Pyodide packages are loaded in groups (numpy, scipy, then the rest) instead of in one call
+
+### Fixed
+
+- Web version: in the Edit VOI dialog, a tissue parameter edited just before Apply, Match base data, Relabel or Derive from model could come back after the operation and replace its result
+- TOPAS: helium beams above 125 MeV/u had ranges that were too short, because TOPAS 4.0 builds its EM tables only up to 500 MeV total kinetic energy by default. `ParticleTOPASMCEngine` now writes `EMRangeMin`, `EMRangeMax` (9500 MeV) and `EMBinsPerDecade` into the physics settings, configurable through the new `em_range_min`, `em_range_max` and `em_bins_per_decade` attributes (`None` keeps the TOPAS default)
+- TOPAS: the physics modules line of the beam setup file ended with a stray quote (`... "g4radioactivedecay""`)
+- Web version: running out of memory during startup shows a short explanation with advice (close other tabs, or use a 64-bit browser) instead of a long traceback, and the start is retried once unless the tab can allocate little memory. A native library that failed to load ("dynamic module does not define module export function") counts as running out of memory. The failures seen in Firefox come from 32-bit builds, which can hold only 140 MiB of compiled code, less than loading scipy needs
+
 ## [0.10.0] - 2026-11-25
 
 ### Added
@@ -81,6 +102,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Range shifters in the particle pencil-beam engines, aligned with matRad: a beamlet with a range shifter raised a `KeyError` (the range shifter was read with camelCase keys), and the range shifter scattering never reached the lateral profile of the Hong engine. The scattering model now uses the base data range in cm instead of mm, scales to helium, carbon and oxygen ions, and is applied in the lateral cut-off as for the dose. Radiation modes without a scattering model (VHEE) warn and only shift the depth
 - Photon machines: the penumbra (`penumbraFWHMatIso`) was read under a misspelled key, so every machine used the default of 5 mm. This did not change the generic photon machine, whose penumbra is 5 mm
 - GUI: the Edit VOI dialog now shows the predefined tissue (base data class or cell line preset) a structure already has in its tissue picker, also after Apply and Match base data. Pressing OK with a tissue selected in the picker but not applied now asks whether to apply it, discard the selection or keep editing, instead of silently dropping it
+- Web version: the Edit VOI dialog now offers the tissue picker with Apply, Match base data, Relabel and Derive from model, with the same preselection and the same warning for an unapplied selection as the desktop GUI. The tissue editor of that dialog had no picker before
 - `IonSpot` and `PhotonBixel` beamlets stay `IonSpot` and `PhotonBixel` after dict, JSON and HDF5 round trips (the type follows the radiation mode of the beam), so a loaded `SteeringInformation` equals the saved one; `model_dump()` and `to_matrad()` are unchanged
 - DICOM RTSTRUCT import combines contours on the same slice even-odd, so an inner contour is a hole; ring structures stored as an outer and an inner contour (e.g. PTV minus CTV) were imported filled
 - `Jaw` derived the device type `JawX`/`JawY` from the orientation, so validating a dumped jaw again failed; field-based photon beamlets keep their `MLC`/`Jaw` and beamlet subclasses when validated from a dump
@@ -863,7 +885,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.0.1] - 2025-01-10
 
-[Unreleased]: https://github.com/e0404/pyRadPlan/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/e0404/pyRadPlan/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/e0404/pyRadPlan/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/e0404/pyRadPlan/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/e0404/pyRadPlan/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/e0404/pyRadPlan/compare/v0.7.0...v0.8.0

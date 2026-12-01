@@ -292,6 +292,26 @@ def test_dark_mode_judges_an_unreported_scheme_by_the_native_palette(qapp, dark_
     assert menu.dark_mode_action.isChecked()
 
 
+def test_start_hint_until_something_is_loaded(qapp, test_data_photons):
+    ws = WorkspaceManager()
+    win = MainWindow(ws)
+    file_menu = win._file_menu
+    phantom_action = file_menu._phantom_menu.menuAction()
+    assert file_menu.start_hint
+    assert win.menuBar().hint_action is file_menu.menuAction()
+    assert phantom_action.font().bold()
+    tg119 = [a for a in file_menu._phantom_menu.actions() if a.data() == "TG119"]
+    assert tg119 and tg119[0].font().bold()
+    assert not file_menu._act_load_file.font().bold()
+    win.menuBar().grab()  # paints the tint
+
+    ct, cst, _ = test_data_photons
+    ws.set_many(ct=ct, cst=cst)
+    assert not file_menu.start_hint
+    assert win.menuBar().hint_action is None
+    assert not phantom_action.font().bold()
+
+
 def test_file_menu_opens_phantoms_from_all_folders(qapp, tmp_path, monkeypatch):
     from pyRadPlan._settings import get_settings
     from pyRadPlan.gui.widgets.workflow import WorkflowWidget

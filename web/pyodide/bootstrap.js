@@ -21,6 +21,9 @@ export const PYODIDE_PACKAGES = [
   "contourpy", // DICOM RTSTRUCT export (pyRadPlan.io.dicom); 0.12 MB
 ];
 
+// Load order of the large packages (one group per loadPackage call); the rest follow together.
+export const PYODIDE_PACKAGE_GROUPS = [["micropip", "numpy"], ["scipy"]];
+
 // Optional Pyodide packages, only needed for plotting (pyRadPlan.visualization, DVH plots).
 export const PYODIDE_PLOT_PACKAGES = ["matplotlib"];
 
@@ -97,9 +100,15 @@ export async function installPyRadPlan(pyodide, options) {
     t = t1;
   };
 
-  onProgress({ stage: "pyodide-packages", fraction: 0.0 });
-  const packages = plotting ? [...PYODIDE_PACKAGES, ...PYODIDE_PLOT_PACKAGES] : PYODIDE_PACKAGES;
-  await pyodide.loadPackage(packages, { messageCallback: () => {} });
+  // In groups rather than all at once: every package is unpacked into the wasm heap and its
+  // libraries compiled, so one big load is the tab's memory peak (out of memory on load).
+  const groups = PYODIDE_PACKAGE_GROUPS.map((group) => group.filter((name) => PYODIDE_PACKAGES.includes(name)));
+  const rest = PYODIDE_PACKAGES.filter((name) => !groups.flat().includes(name));
+  const batches = [...groups, [...rest, ...(plotting ? PYODIDE_PLOT_PACKAGES : [])]].filter((group) => group.length);
+  for (const [i, batch] of batches.entries()) {
+    onProgress({ stage: "pyodide-packages", fraction: (0.5 * i) / batches.length, detail: `${i + 1}/${batches.length}` });
+    await pyodide.loadPackage(batch, { messageCallback: () => {} });
+  }
   lap("pyodide_packages");
 
   onProgress({ stage: "pure-wheels", fraction: 0.5 });

@@ -21,6 +21,8 @@ export interface MenuItem {
   /** Handler key and argument. */
   action: string;
   arg?: string;
+  /** Marked as the place to start (see START_HINT). */
+  highlight?: boolean;
 }
 
 export interface MenuSeparator {
@@ -35,6 +37,7 @@ export interface MenuSubmenu {
   enabled: boolean;
   tooltip?: string;
   entries: MenuEntry[];
+  highlight?: boolean;
 }
 
 export type MenuEntry = MenuItem | MenuSeparator | MenuSubmenu;
@@ -46,6 +49,7 @@ export interface MenuDefinition {
   /** Qt disables a whole menu (the File menu while busy). */
   enabled: boolean;
   entries: MenuEntry[];
+  highlight?: boolean;
 }
 
 export interface MenuInput {
@@ -60,6 +64,13 @@ export interface MenuInput {
 
 export const DOCUMENTATION_URL = "https://pyradplan.readthedocs.io";
 export const SOURCE_URL = "https://github.com/e0404/pyRadPlan";
+
+/**
+ * While nothing is loaded, File > Open Example Phantom > TG119 is highlighted as the place to
+ * start (as in Qt `menus/_file.py`); the File title and the submenu entry get START_HINT_TIP.
+ */
+export const START_HINT_PHANTOM = "TG119";
+export const START_HINT_TIP = "Start here: open an example phantom, e.g. TG119";
 
 const sep = (id: string): MenuSeparator => ({ kind: "separator", id });
 
@@ -99,7 +110,7 @@ export function canSave(state: SessionState | null, entryId: string, object: Exp
   return typeof flag === "boolean" ? flag : state.has[HAS_KEY[object]];
 }
 
-export function phantomEntries(info: AppInfo | null, listing: PhantomListing | null, enabled: boolean): MenuEntry[] {
+export function phantomEntries(info: AppInfo | null, listing: PhantomListing | null, enabled: boolean, startHint = false): MenuEntry[] {
   const entries: MenuEntry[] = [];
   const rows: Array<{ name: string; file: string; source: string; path?: string }> =
     listing?.rows ?? (info?.phantoms ?? []).map((name) => ({ name, file: `${name}.mat`, source: "bundled" }));
@@ -114,6 +125,7 @@ export function phantomEntries(info: AppInfo | null, listing: PhantomListing | n
         arg: name,
         enabled,
         tooltip: row.source === "bundled" ? "Shipped with pyRadPlan" : (row.path ?? (folder ? `${folder}/${row.file}` : row.file)),
+        highlight: startHint && row.source === "bundled" && name === START_HINT_PHANTOM,
       }),
     );
   }
@@ -131,14 +143,17 @@ export function buildMenus(input: MenuInput): MenuDefinition[] {
       ? imageIo.reason
       : "Folder import is not available in the web interface.";
   const openFolder = feature(info, "open_folder");
+  const startHint = state !== null && !state.has.ct;
 
   const phantomMenu: MenuSubmenu = {
     kind: "submenu",
     id: "phantoms",
     label: "Open Example Phantom",
     enabled: idle,
+    highlight: startHint,
+    tooltip: startHint ? START_HINT_TIP : undefined,
     entries: [
-      ...phantomEntries(info, input.phantoms, idle),
+      ...phantomEntries(info, input.phantoms, idle, startHint),
       sep("phantom-sep-folder"),
       item("open_phantom_folder", "Open Phantom Folder", "openFolder", {
         enabled: openFolder.available,
@@ -160,6 +175,7 @@ export function buildMenus(input: MenuInput): MenuDefinition[] {
     id: "file",
     title: "&File",
     enabled: busy === null,
+    highlight: startHint,
     entries: [
       item("load_file", "Load File…", "loadFile", { enabled: idle }),
       item("load_folder", "Load Folder…", "loadFolder", {
@@ -264,6 +280,8 @@ export function buildMenus(input: MenuInput): MenuDefinition[] {
     title: "&Help",
     enabled: true,
     entries: [
+      item("quickstart", "Quickstart", "quickstart"),
+      sep("sep-quickstart"),
       item("documentation", "Documentation", "openUrl", { arg: DOCUMENTATION_URL }),
       item("source_code", "Source Code", "openUrl", { arg: SOURCE_URL }),
       sep("sep-licenses"),
