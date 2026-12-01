@@ -130,6 +130,65 @@
   flex-direction: column;
 }
 
+/* Gamma tab (Qt GammaWidget): viewer left, histogram and table right; stacked on narrow screens. */
+.gamma-controls {
+  flex-wrap: wrap;
+}
+
+.gamma-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 6px;
+}
+
+/* Qualified by .gamma-main: the general `.viewer { flex: 1 }` in styles.css loads later. */
+.gamma-main > .gamma-viewer {
+  flex: 3 1 0;
+  min-width: 0;
+}
+
+.gamma-main > .gamma-side {
+  flex: 2 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gamma-side > .analysis-plot,
+.gamma-side > .analysis-table {
+  flex: 1 1 0;
+}
+
+.gamma-pass-rate {
+  font-size: 1.6em;
+  font-weight: 700;
+  text-align: center;
+}
+
+.gamma-status {
+  font-size: 0.9em;
+  white-space: pre-line;
+}
+
+.gamma-modified,
+span.gamma-modified > * {
+  outline: 2px solid var(--stale);
+  outline-offset: -1px;
+}
+
+@media (max-width: 700px) {
+  .gamma-main {
+    flex-direction: column;
+  }
+
+  .gamma-main > .gamma-viewer {
+    flex: none;
+    min-height: 260px;
+  }
+}
+
 .qi-table td.num {
   text-align: right;
 }

@@ -281,7 +281,19 @@ try {
   expect(headers2.length > headers.length, `QI point added a column (${headers2.length - 1} metrics)`);
   await tid("analysis-tab-gamma").click();
   await tid("gamma-tab").waitFor();
+  expect((await tid("gamma-interp").inputValue()) === "3", "gamma search step starts at DTA / 3 in the browser");
+  await tid("gamma-compute").click();
+  await page.waitForFunction(() => /%/.test(document.querySelector('[data-testid="gamma-pass-rate"]')?.textContent ?? ""));
+  const passRate = await tid("gamma-pass-rate").textContent();
+  const gammaRows = await tid("gamma-table").locator("tbody tr").count();
+  console.log("Gamma pass rate:", passRate, `(${gammaRows} regions)`);
+  expect(gammaRows > 1, "gamma table lists all evaluated voxels and the structures");
+  await tid("gamma-dta").fill("2");
+  expect(/Compute \*/.test(await tid("gamma-compute").textContent()), "changed criteria mark the result stale");
   await shot("analysis-gamma");
+  await tid("gamma-view").selectOption("difference");
+  await shot("analysis-gamma-difference");
+  await tid("analysis-tab-gamma").click();
   await tid("analysis-close").click();
 
   // Robust plan through the GUI: scenario model, robust objective, dose influence, optimize;

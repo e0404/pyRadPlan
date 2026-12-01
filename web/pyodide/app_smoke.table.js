@@ -158,6 +158,12 @@ data = load_data("/tmp/smoke/tg119_native.pkl")
   { v: 1, method: "analysis.dvh", params: { range: "shared" } },
   { v: 1, method: "analysis.qi", params: { quantity: "physical_dose" } },
   { v: 1, method: "analysis.compare_units", params: { a: "physical_dose", b: "physical_dose" } },
+  {
+    v: 1,
+    method: "analysis.gamma",
+    params: { reference: "physical_dose", evaluated: "physical_dose", interp_fraction: 2 },
+    expect: (r) => (r.regions[0].pass_rate === 100 && r.gamma.grid.shape.length === 3) || JSON.stringify(r.regions[0]),
+  },
   // Sequencing (amendments 29 and 30): settings, the run on the active result, its sequence view.
   { v: 1, method: "plan.form", params: { kind: "sequencer", name: "xia" }, expect: (r) => has(r, "fields", "values") },
   {

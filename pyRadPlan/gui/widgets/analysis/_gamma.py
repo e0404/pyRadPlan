@@ -38,6 +38,12 @@ from pyRadPlan.analysis._gamma import (
     GammaResult,
     gamma_index,
 )
+from pyRadPlan.app._analysis import (
+    GAMMA_ALL_REGION,
+    gamma_histogram,
+    gamma_histogram_edges,
+    gamma_region_stats,
+)
 from pyRadPlan.core.xp_utils import to_numpy
 from pyRadPlan.gui.widgets._base import set_field_modified
 from pyRadPlan.gui.widgets._plot_theme import apply_pyqtgraph_colors, plot_colors
@@ -47,8 +53,7 @@ from pyRadPlan.gui.widgets.result.quantity_widget import QuantityWidget
 logger = logging.getLogger(__name__)
 
 _NONE_LABEL = "— None —"
-_ALL_REGION = "All evaluated voxels"
-_HIST_BIN_WIDTH = 0.05
+_ALL_REGION = GAMMA_ALL_REGION
 #: Axis order of the arrays shown by :class:`QuantityWidget`.
 _VIEWER_AXES = "zxy"
 _GAMMA_KEY = "gamma"
@@ -720,15 +725,17 @@ class GammaWidget(QWidget):
                     item.setData(Qt.ItemDataRole.DecorationRole, QColor(*self._voi_colors[name]))
             self.table.setItem(row, 0, item)
 
-            values = self.result.values(mask) if self.result is not None else np.empty(0)
-            if values.size:
+            stats = gamma_region_stats(self.result, mask) if self.result is not None else None
+            if stats is not None and stats["voxels"]:
+                prefix = "≥ " if stats["capped"] else ""
                 cells = [
-                    _format_rate(self.result.pass_rate(mask)),
-                    *self._format_stats(values),
-                    str(values.size),
+                    _format_rate(stats["pass_rate"]),
+                    f"{prefix}{stats['mean']:.3f}",
+                    f"{prefix}{stats['max']:.3f}",
+                    str(stats["voxels"]),
                 ]
             else:
-                cells = ["–", "–", "–", "0" if self.result is not None else "–"]
+                cells = ["–", "–", "–", "0" if stats is not None else "–"]
             for col, text in enumerate(cells, start=1):
                 cell = QTableWidgetItem(text)
                 cell.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -738,13 +745,6 @@ class GammaWidget(QWidget):
         self.table.selectRow(select_row)
         self._region = self.table.item(select_row, 0).text()
         self.table.blockSignals(False)
-
-    def _format_stats(self, values: np.ndarray) -> tuple[str, str]:
-        """Mean and max gamma; values above max_gamma are only bounds, so they are capped."""
-        cap = self.result.max_gamma
-        prefix = "≥ " if values.max() > cap else ""
-        clipped = np.minimum(values, cap)
-        return f"{prefix}{clipped.mean():.3f}", f"{prefix}{clipped.max():.3f}"
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
         if item.column() != 0 or item.text() not in self._masks:
@@ -768,19 +768,21 @@ class GammaWidget(QWidget):
             self._apply_plot_colors()
             return
         mask = self._masks.get(self._region)
-        values = self.result.values(mask)
-        if values.size == 0:
+        if gamma_region_stats(self.result, mask)["voxels"] == 0:
             self.hist_plot.setTitle(f"{self._region}: no evaluated voxels")
             self._apply_plot_colors()
             return
-        top = max(self.result.max_gamma, _COLORBAR_RANGE[1])
-        edges = np.arange(0.0, top + _HIST_BIN_WIDTH / 2, _HIST_BIN_WIDTH)
-        counts, _ = np.histogram(np.clip(values, 0.0, edges[-1] - 1e-9), bins=edges)
-        percent = 100.0 * counts / values.size
+        edges = gamma_histogram_edges(self.result)
+        top = edges[-1]
+        percent = gamma_histogram(self.result, mask)
         centers = 0.5 * (edges[:-1] + edges[1:])
         brushes = [pg.mkBrush(c) for c in GAMMA_COLORMAP.map(centers / top, mode="qcolor")]
         bars = pg.BarGraphItem(
-            x=centers, height=percent, width=_HIST_BIN_WIDTH, brushes=brushes, pen=pg.mkPen("#555")
+            x=centers,
+            height=percent,
+            width=edges[1] - edges[0],
+            brushes=brushes,
+            pen=pg.mkPen("#555"),
         )
         self.hist_plot.addItem(bars)
         line = pg.InfiniteLine(
@@ -806,5 +808,5 @@ class GammaWidget(QWidget):
         super().changeEvent(event)
 
 
-def _format_rate(rate: float) -> str:
-    return "–" if np.isnan(rate) else f"{rate:.1f} %"
+def _format_rate(rate: Optional[float]) -> str:
+    return "–" if rate is None or np.isnan(rate) else f"{rate:.1f} %"

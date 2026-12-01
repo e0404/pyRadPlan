@@ -115,12 +115,12 @@ export function VisualizationWidget() {
       <button
         className="btn"
         style={{ width: "100%", marginTop: 4 }}
-        title="Show DVH and QI analysis window"
+        title="Open the plan analysis: DVHs, quality indicators and gamma index"
         disabled={!hasResult}
         onClick={() => useApp.setState({ analysisOpen: true })}
         data-testid="btn-dvh"
       >
-        Show DVH / QI
+        Analyze plan
       </button>
       <button
         className="btn"
