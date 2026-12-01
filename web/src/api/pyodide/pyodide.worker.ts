@@ -36,7 +36,7 @@ interface InstallProgress {
 interface BootstrapModule {
   installPyRadPlan: (
     pyodide: PyodideAPI,
-    options: WheelSources & { plotting?: boolean; lazyDynlibs?: boolean; onProgress?: (event: InstallProgress) => void },
+    options: WheelSources & { plotting?: boolean; onProgress?: (event: InstallProgress) => void },
   ) => Promise<{ version: string; timings: Record<string, number> }>;
   wheelsFromManifest: (manifest: unknown, baseUrl: string) => WheelSources;
 }
@@ -143,7 +143,6 @@ async function initialize(config: WorkerConfig): Promise<void> {
   const wheels = bootstrap.wheelsFromManifest(manifest, config.pyrpBaseUrl);
   const { version, timings } = await bootstrap.installPyRadPlan(py, {
     ...wheels,
-    lazyDynlibs: config.lazyDynlibs,
     onProgress: (event) => {
       const label = STAGE_LABEL[event.stage] ?? event.stage;
       progress(event.detail ? `${label} (${event.detail})` : label, 0.2 + 0.7 * event.fraction);

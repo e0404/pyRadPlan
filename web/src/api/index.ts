@@ -109,8 +109,6 @@ export async function createBackend(
     pyrpBaseUrl: sources.pyrp,
     // ?simulateOom=N: the first N boot attempts fail as if out of memory (development server only).
     simulateOutOfMemory: import.meta.env.DEV ? Number(params.get("simulateOom") ?? "0") || 0 : 0,
-    // ?dynlibs=lazy: native libraries load on import instead of at install (less code compiled at startup).
-    lazyDynlibs: params.get("dynlibs") === "lazy",
     retryOutOfMemory: options.retryOutOfMemory,
   });
 }

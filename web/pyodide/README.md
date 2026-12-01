@@ -33,8 +33,7 @@ Pipeline options (both `run_pipeline.mjs` and `pipeline.py`): `--mode photons|pr
 `--preset default|demo|fast` (see `PRESETS` in `pipeline.py`), `--solver scipy|ipax`,
 `--max-iter N` (default 200), `--no-dij-sampling` (photons; makes the dij deterministic up to
 floating point, for comparisons), `--dij-seed N`. Harness-only: `--plotting` (also load
-matplotlib), `--install-only`, `--lazy-dynlibs` (unpack the Pyodide packages and load their native libraries on
-import, as `?dynlibs=lazy` in the browser), `--via-http` (serve `web/public/pyrp` on localhost and install
+matplotlib), `--install-only`, `--via-http` (serve `web/public/pyrp` on localhost and install
 from URLs, as the browser does), `--cache-dir DIR`, `--tag SUFFIX`, `--verbose`.
 
 Example comparison:
@@ -56,7 +55,7 @@ export const PYODIDE_PACKAGES     // packages from the Pyodide distribution
 export const PYODIDE_PLOT_PACKAGES // ["matplotlib"], only with { plotting: true }
 export const PURE_WHEELS          // pinned pure-Python deps ("name==version"), vendored by build.py
 export const PYRADPLAN_ENV        // env vars set before import (numpy backend, no GPU, no numba)
-export async function installPyRadPlan(pyodide, { wheel, shimWheel, pureWheels?, plotting?, lazyDynlibs?, fetchPackage?, onProgress? })
+export async function installPyRadPlan(pyodide, { wheel, shimWheel, pureWheels?, plotting?, onProgress? })
   // -> { version, timings }; each wheel is a URL string or { name, bytes }
 export function wheelsFromManifest(manifest, baseUrl)
   // -> { wheel, shimWheel, pureWheels } as absolute URLs for installPyRadPlan

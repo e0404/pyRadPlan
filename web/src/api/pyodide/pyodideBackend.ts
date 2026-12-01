@@ -19,8 +19,6 @@ export interface PyodideBackendOptions {
   pyrpBaseUrl?: string;
   /** Number of boot attempts that fail with a simulated out-of-memory error (development and e2e only). */
   simulateOutOfMemory?: number;
-  /** Load the native libraries of the Pyodide packages on import (`?dynlibs=lazy`). */
-  lazyDynlibs?: boolean;
   /**
    * Retry an out-of-memory boot failure once (default). Pointless in a tab that can allocate
    * little memory: the retry runs in the same process before the first worker's code is freed.
@@ -65,7 +63,6 @@ export class PyodideBackend extends BaseBackend {
       indexURL: absolute(options.indexURL ?? `${base}pyodide-runtime/`),
       packageBaseUrl: absolute(options.packageBaseUrl ?? PYODIDE_CDN),
       pyrpBaseUrl: absolute(options.pyrpBaseUrl ?? `${base}pyrp/`),
-      lazyDynlibs: options.lazyDynlibs ?? false,
     };
     this.simulateOutOfMemory = options.simulateOutOfMemory ?? 0;
     this.maxAttempts = options.retryOutOfMemory === false ? 1 : MAX_BOOT_ATTEMPTS;

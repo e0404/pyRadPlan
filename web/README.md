@@ -38,9 +38,7 @@ npm run dev            # http://localhost:5173/  (COOP/COEP headers set)
 
 Other URL parameters: `pyodide=cdn|<url>` (Pyodide runtime location), `packages=<url>` (package wheel
 mirror), `pyrp=<url>` (pyRadPlan wheel directory), `sliceMode` (force the renderer's per-slice texture
-fallback), `dynlibs=lazy` (load the native libraries of the Pyodide packages when Python imports them
-instead of at install; less code compiled during startup), and on the dev server `simulateOom=N` (the
-first N boot attempts fail as if out of memory). Outside the dev server, `pyodide`, `packages` and `pyrp` are honoured only for URLs below the
+fallback). Outside the dev server, `pyodide`, `packages` and `pyrp` are honoured only for URLs below the
 app's own directory (`BASE_URL`; and `pyodide=cdn`), so a crafted link cannot load code from elsewhere,
 not even from another site on the same origin. `VITE_BACKEND=mock` changes the default backend of a
 build that includes the mock (see above).
