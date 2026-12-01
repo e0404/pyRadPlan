@@ -52,6 +52,8 @@ export class PyodideBackend extends BaseBackend {
   private readonly booted: Promise<void>;
   private resolveReady!: () => void;
   private rejectReady!: (err: Error) => void;
+  /** The boot finished: an out-of-memory crash from now on loses the session and is not retried. */
+  private isReady = false;
   private inFlight = 0;
   /** Last stderr output of the worker: the technical details of a failed boot. */
   private lastStderr = "";
@@ -93,9 +95,10 @@ export class PyodideBackend extends BaseBackend {
     worker.onerror = (ev) => {
       if (worker !== this.worker) return;
       const message = ev.message || "Worker failed to start";
-      if (isOutOfMemory(message)) {
+      if (!this.isReady && isOutOfMemory(message)) {
         this.logStderr(message);
-        this.bootFailed({ phase: "failed", message: OOM_FAILED_MESSAGE, fraction: null, reason: "memory" });
+        const status: BootStatus = { phase: "failed", message: OOM_FAILED_MESSAGE, fraction: null, reason: "memory" };
+        if (!this.bootFailed(status)) this.failAll(`The Pyodide worker stopped: ${message}`);
         return;
       }
       this.setBoot({ phase: "failed", message, fraction: null });
@@ -116,7 +119,10 @@ export class PyodideBackend extends BaseBackend {
         } else {
           // Keep the retry warning visible during the whole second attempt.
           this.setBoot(this.attempt > 1 && msg.status.phase === "starting" ? { ...msg.status, notice: OOM_RETRY_NOTICE } : msg.status);
-          if (msg.status.phase === "ready") this.resolveReady();
+          if (msg.status.phase === "ready") {
+            this.isReady = true;
+            this.resolveReady();
+          }
         }
         break;
       case "response": {
@@ -144,22 +150,31 @@ export class PyodideBackend extends BaseBackend {
     this.emit({ event: "log", session: "", level: "warning", message });
   }
 
-  /** A failed boot: retry an out-of-memory failure once with a new worker, else give up. */
-  private bootFailed(status: BootStatus): void {
-    if (status.reason === "memory" && this.attempt < this.maxAttempts && this.lost === null) {
+  /**
+   * A failed boot: retry an out-of-memory failure once with a new worker (returns true), else
+   * give up.
+   */
+  private bootFailed(status: BootStatus): boolean {
+    if (status.reason === "memory" && !this.isReady && this.attempt < this.maxAttempts && this.lost === null) {
       this.worker.terminate();
+      // The terminated worker never answers what was sent to it.
+      for (const [id, resolve] of this.pending) resolve(this.failure(id, "The Pyodide worker was restarted"));
+      this.pending.clear();
+      this.inFlight = 0;
+      for (const resolve of this.memoryWaiters.splice(0)) resolve(null);
       this.emit({ event: "log", session: "", level: "warning", message: `Boot attempt ${this.attempt} ran out of memory; retrying with a new worker` });
       this.setBoot({ phase: "starting", message: "Retrying…", fraction: 0, notice: OOM_RETRY_NOTICE });
       setTimeout(() => {
         if (this.lost === null) this.startWorker();
       }, RETRY_DELAY_MS);
-      return;
+      return true;
     }
     this.setBoot(status);
     const err = new Error(status.message);
     // The technical error for the dialog's details; the message stays short.
     if (status.reason === "memory") err.stack = this.lastStderr || err.stack;
     this.rejectReady(err);
+    return false;
   }
 
   get canCancel(): boolean {
