@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-01
+
 ### Added
 
 - GUI and web version: Help > Quickstart, a short guide to the first plan (open the TG119 phantom, choose radiation mode and beam preset, Calc. Dose Influence, Optimize, inspect the results); the web version notes that DICOM import is not available there, only native formats such as matRad `.mat` files
@@ -883,7 +885,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.0.1] - 2025-01-10
 
-[Unreleased]: https://github.com/e0404/pyRadPlan/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/e0404/pyRadPlan/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/e0404/pyRadPlan/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/e0404/pyRadPlan/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/e0404/pyRadPlan/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/e0404/pyRadPlan/compare/v0.7.0...v0.8.0
