@@ -16,6 +16,7 @@ from pyRadPlan.gui.menus._help import (
     NO_LICENSE_TEXT,
     SOURCE_URL,
     AboutDialog,
+    QuickstartDialog,
     ThirdPartyLicensesDialog,
     license_text,
 )
@@ -29,7 +30,13 @@ def test_help_menu_is_last_in_menu_bar(qapp):
     assert titles.index("&Help") == len(titles) - 1
     assert titles.index("&Help") > titles.index("&Settings")
     labels = [a.text() for a in win._help_menu.actions() if a.text()]
-    assert labels == ["Documentation", "Source Code", "Third-party Licenses…", "About pyRadPlan…"]
+    assert labels == [
+        "Quickstart",
+        "Documentation",
+        "Source Code",
+        "Third-party Licenses…",
+        "About pyRadPlan…",
+    ]
 
 
 def test_help_menu_actions_open_urls(qapp, monkeypatch):
@@ -120,3 +127,10 @@ def test_license_text_missing_returns_none(tmp_path):
         "Name: pkg\nVersion: 1.0\nLicense: MIT\n", encoding="utf-8"
     )
     assert license_text(metadata.PathDistribution(dist_info)) is None
+
+
+def test_quickstart_dialog_mentions_tg119_and_workflow(qapp):
+    text = QuickstartDialog().text()
+    assert "TG119" in text
+    assert "Calc. Dose Influence" in text
+    assert "Optimize" in text

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- GUI and web version: Help > Quickstart, a short guide to the first plan (open the TG119 phantom, choose radiation mode and beam preset, Calc. Dose Influence, Optimize, inspect the results); the web version notes that DICOM import is not available there, only native formats such as matRad `.mat` files
+- GUI and web version: while nothing is loaded, File > Open Example Phantom > TG119 is highlighted as the place to start
+- Web version: memory figures on the splash screen and in the status bar (WebAssembly memory the tab can allocate, Python memory, loaded native libraries and, where the browser reports it, the memory of the tab), and a warning when the browser can allocate less than 2 GB of WebAssembly memory, typically a 32-bit browser
+- Web version landing page: the pyRadPlan and DKFZ logos, the colors of the documentation and a "Launch pyRadPlan (latest: vX.Y.Z)" button; the other channels follow in one line
+
+### Changed
+
+- Web version: the landing page opens the app after the countdown only in a suitable browser (WebAssembly, workers and at least 2 GB of WebAssembly memory); otherwise it shows a warning recommending a 64-bit browser
+- Web version: the Pyodide packages are loaded in groups (numpy, scipy, then the rest) instead of in one call
+
+### Fixed
+
+- Web version: running out of memory during startup shows a short explanation with advice (close other tabs, or use a 64-bit browser) instead of a long traceback, and the start is retried once unless the tab can allocate little memory. A native library that failed to load ("dynamic module does not define module export function") counts as running out of memory. The failures seen in Firefox come from 32-bit builds, which can hold only 140 MiB of compiled code, less than loading scipy needs
+
 ## [0.10.0] - 2026-11-25
 
 ### Added

@@ -14,6 +14,10 @@ export interface BootStatus {
   phase: "starting" | "ready" | "failed";
   message: string;
   fraction: number | null;
+  /** Set on a failure caused by the tab running out of memory. */
+  reason?: "memory";
+  /** Warning shown while booting (e.g. a retry after running out of memory). */
+  notice?: string;
 }
 
 export type EventListener = (event: BackendEvent) => void;

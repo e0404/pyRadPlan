@@ -114,6 +114,20 @@ function menuInput(overrides: Partial<MenuInput> = {}): MenuInput {
 }
 
 const fileMenu = (input: MenuInput) => buildMenus(input).find((m) => m.id === "file")!;
+
+describe("start hint", () => {
+  it("highlights File > Open Example Phantom > TG119 only while no CT is loaded", () => {
+    const input = menuInput();
+    const empty = { ...input, state: { ...input.state!, has: { ...input.state!.has, ct: false } } };
+    const loaded = { ...input, state: { ...input.state!, has: { ...input.state!.has, ct: true } } };
+    const hinted = (i: MenuInput, id: string) => (findEntry(fileMenu(i).entries, id) as { highlight?: boolean }).highlight === true;
+    expect(fileMenu(empty).highlight).toBe(true);
+    expect(hinted(empty, "phantoms")).toBe(true);
+    expect(hinted(empty, "load_file")).toBe(false);
+    expect(fileMenu(loaded).highlight).toBe(false);
+    expect(hinted(loaded, "phantoms")).toBe(false);
+  });
+});
 const enabled = (input: MenuInput, id: string) => {
   const entry = findEntry(buildMenus(input).flatMap((m) => m.entries), id);
   return entry && entry.kind !== "separator" ? entry.enabled : undefined;
