@@ -164,6 +164,8 @@ try {
   await shot("start");
 
   // ------------------------------------------------------------------ File menu, empty session
+  const hinted = async (id) => ((await tid(id).getAttribute("class")) ?? "").includes("start-hint");
+  expect(await hinted("menu-file"), "nothing loaded: the File menu is highlighted as the place to start");
   await openMenu("file");
   expect(await disabled("menu-item-save_pln"), "Save Plan disabled without a plan");
   expect(await disabled("menu-item-save_workspace"), "Save Workspace disabled without a CT");
@@ -174,6 +176,8 @@ try {
   await tid("submenu-phantoms").waitFor();
   await tid("menu-item-phantoms").click();
   expect((await tid("submenu-phantoms").count()) === 1, "clicking a submenu opened by hovering keeps it open");
+  expect((await hinted("menu-item-phantoms")) && (await hinted("menu-item-phantom:TG119")), "nothing loaded: Open Example Phantom > TG119 is highlighted");
+  expect(!(await hinted("menu-item-load_file")), "only the example phantom path is highlighted");
   await shot("file-menu-empty");
   await page.keyboard.press("Escape");
 
@@ -182,6 +186,7 @@ try {
   await openPhantom("TG119");
   await page.waitForFunction(() => document.querySelector('[data-testid="dot-load"]')?.getAttribute("data-status") === "done");
   await waitIdle();
+  expect(!(await hinted("menu-file")), "after loading a phantom the start highlight is gone");
   await computeResult();
   await page.waitForFunction(() => document.querySelector('[data-testid="dot-result"]')?.getAttribute("data-status") === "done");
   await closeOptimizationStatus();
