@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- TOPAS: helium beams above 125 MeV/u had ranges that were too short, because TOPAS 4.0 builds its EM tables only up to 500 MeV total kinetic energy by default. `ParticleTOPASMCEngine` now writes `EMRangeMin`, `EMRangeMax` (9500 MeV) and `EMBinsPerDecade` into the physics settings, configurable through the new `em_range_min`, `em_range_max` and `em_bins_per_decade` attributes (`None` keeps the TOPAS default)
+- TOPAS: the physics modules line of the beam setup file ended with a stray quote (`... "g4radioactivedecay""`)
 - Web version: running out of memory during startup shows a short explanation with advice (close other tabs, or use a 64-bit browser) instead of a long traceback, and the start is retried once unless the tab can allocate little memory. A native library that failed to load ("dynamic module does not define module export function") counts as running out of memory. The failures seen in Firefox come from 32-bit builds, which can hold only 140 MiB of compiled code, less than loading scipy needs
 
 ## [0.10.0] - 2026-11-25
@@ -98,8 +100,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Photon machines: the penumbra (`penumbraFWHMatIso`) was read under a misspelled key, so every machine used the default of 5 mm. This did not change the generic photon machine, whose penumbra is 5 mm
 - GUI: the Edit VOI dialog now shows the predefined tissue (base data class or cell line preset) a structure already has in its tissue picker, also after Apply and Match base data. Pressing OK with a tissue selected in the picker but not applied now asks whether to apply it, discard the selection or keep editing, instead of silently dropping it
 - Web version: the Edit VOI dialog now offers the tissue picker with Apply, Match base data, Relabel and Derive from model, with the same preselection and the same warning for an unapplied selection as the desktop GUI. The tissue editor of that dialog had no picker before
-- TOPAS: helium beams above 125 MeV/u had ranges that were too short, because TOPAS 4.0 builds its EM tables only up to 500 MeV total kinetic energy by default. `ParticleTOPASMCEngine` now writes `EMRangeMin`, `EMRangeMax` (9500 MeV) and `EMBinsPerDecade` into the physics settings, configurable through the new `em_range_min`, `em_range_max` and `em_bins_per_decade` attributes (`None` keeps the TOPAS default)
-- TOPAS: the physics modules line of the beam setup file ended with a stray quote (`... "g4radioactivedecay""`)
 - `IonSpot` and `PhotonBixel` beamlets stay `IonSpot` and `PhotonBixel` after dict, JSON and HDF5 round trips (the type follows the radiation mode of the beam), so a loaded `SteeringInformation` equals the saved one; `model_dump()` and `to_matrad()` are unchanged
 - DICOM RTSTRUCT import combines contours on the same slice even-odd, so an inner contour is a hole; ring structures stored as an outer and an inner contour (e.g. PTV minus CTV) were imported filled
 - `Jaw` derived the device type `JawX`/`JawY` from the orientation, so validating a dumped jaw again failed; field-based photon beamlets keep their `MLC`/`Jaw` and beamlet subclasses when validated from a dump
