@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Web version: in the Edit VOI dialog, a tissue parameter edited just before Apply, Match base data, Relabel or Derive from model could come back after the operation and replace its result
 - TOPAS: helium beams above 125 MeV/u had ranges that were too short, because TOPAS 4.0 builds its EM tables only up to 500 MeV total kinetic energy by default. `ParticleTOPASMCEngine` now writes `EMRangeMin`, `EMRangeMax` (9500 MeV) and `EMBinsPerDecade` into the physics settings, configurable through the new `em_range_min`, `em_range_max` and `em_bins_per_decade` attributes (`None` keeps the TOPAS default)
 - TOPAS: the physics modules line of the beam setup file ended with a stray quote (`... "g4radioactivedecay""`)
 - Web version: running out of memory during startup shows a short explanation with advice (close other tabs, or use a 64-bit browser) instead of a long traceback, and the start is retried once unless the tab can allocate little memory. A native library that failed to load ("dynamic module does not define module export function") counts as running out of memory. The failures seen in Firefox come from 32-bit builds, which can hold only 140 MiB of compiled code, less than loading scipy needs
