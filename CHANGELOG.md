@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `pyRadPlan.analysis.gamma_index`: 3D gamma index of an evaluated against a reference dose distribution (default 3 % / 3 mm, global, 10 % threshold), with a global or local dose difference criterion, an optional normalization dose (e.g. the prescription) and evaluated distributions on a different grid (`evaluated_resolution`, `evaluated_offset`). The evaluated dose is trilinearly interpolated and searched on spheres `dta / interp_fraction` apart up to `max_gamma * dta` (Wendling et al. 2007, as in pymedphys); it runs on numpy, cupy and torch arrays. It returns a `GammaResult` with the gamma map (NaN where not evaluated), the criteria, `pass_rate(mask)`, `values(mask)` and `criteria_label()`
+- GUI: the plan analysis window ("Analyze plan", now titled "Plan Analysis") has a working Gamma Analysis tab: reference and evaluated quantity, criteria and search step, the gamma map or the dose difference over the CT with structure contours, a gamma histogram and pass rate, mean and maximum gamma per structure
+- `analysis_viewer(..., resolution=..., gamma=..., gamma_quantities=...)` compares several doses, takes the voxel size for numpy input and opens on the gamma tab with a precomputed `GammaResult`
+- Documentation: a user guide page on the gamma index analysis; the FRED example compares FRED with the pencil-beam engine in a gamma analysis
+
 ## [0.10.0] - 2026-11-25
 
 ### Added

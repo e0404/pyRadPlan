@@ -25,7 +25,6 @@ from pyRadPlan.cst import VOI
 from pyRadPlan.core.resample import resample_image
 from pyRadPlan.ct import CT
 from pyRadPlan.cst import StructureSet
-from pyRadPlan.gui.windows._analysis_win import show_analysis
 from pyRadPlan.gui.workspace import WorkspaceManager
 from pyRadPlan.result import PlanResult
 
@@ -756,6 +755,9 @@ class ViewingWidget(WorkspaceWidget):
 
     def _on_show_analysis(self) -> None:
         """Show the Analysis window with all quantities and masks."""
+        # Deferred: _analysis_win imports the widgets package, which imports this module.
+        from pyRadPlan.gui.windows._analysis_win import show_analysis  # noqa: PLC0415
+
         quantities = self.quantity_widget._quantities
         if not quantities:
             return
@@ -768,6 +770,12 @@ class ViewingWidget(WorkspaceWidget):
         initial_vois = list(self.selected_vois())
         voi_colors = self.vois_widget.get_voi_colors()
         voi_types = {v.name: getattr(v, "voi_type", "") for v in self._vois}
+        viewer = self.quantity_widget
+        ct_geometry = {
+            "origin": viewer._ct_origin,
+            "spacing": viewer._ct_spacing,
+            "direction": viewer._ct_direction,
+        }
 
         self._analysis_window = show_analysis(
             quantities=quantities,
@@ -780,4 +788,7 @@ class ViewingWidget(WorkspaceWidget):
             initial_vois=initial_vois,
             voi_types=voi_types,
             scenario_labels=self._scenario_labels,
+            axes="zxy",
+            ct=viewer._ct,
+            ct_geometry=ct_geometry,
         )

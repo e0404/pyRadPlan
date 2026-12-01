@@ -1,5 +1,7 @@
+from PySide6.QtCore import Qt
 from pyRadPlan.gui.widgets._analysis_widget import _NONE_LABEL, AnalysisWidget
 import numpy as np
+import pytest
 import SimpleITK as sitk
 
 # Widget methods are patched on the class: undoing a patch on an instance leaves
@@ -662,3 +664,243 @@ def test_analysis_widget_labels_scenarios(qapp):
         "scenario 1: setup (+3.0, 0.0, 0.0) mm",
         "scenario 3",
     ]
+
+
+def test_gamma_widget_computes_and_fills_views(qapp, test_data_photons):
+    ct, cst, result = test_data_photons
+    dose = np.swapaxes(result["physicalDose"], 0, 1)
+    masks = _masks(cst)
+
+    widget = AnalysisWidget()
+    widget.set_data(
+        quantities={"Dose": dose, "Scaled": dose * 2.0},
+        masks=masks,
+        initial_quantity="Dose",
+        ct_geometry={"spacing": (3.0, 3.0, 3.0)},
+    )
+    gamma = widget.gamma_widget
+    assert gamma.evaluated_selector.current_key() == "Scaled"
+
+    gamma.dta_spin.setValue(2.0)
+    gamma.dose_diff_spin.setValue(3.0)
+    gamma.threshold_spin.setValue(20.0)
+    res = gamma.compute()
+
+    assert res is not None
+    assert (res.dta, res.dose_diff, res.threshold) == (2.0, 3.0, 20.0)
+    assert 0.0 <= res.pass_rate() < 100.0
+    assert gamma.pass_rate_label.text().endswith("%")
+    assert gamma.table.rowCount() == 1 + len(masks)
+    assert gamma.hist_plot.items
+    assert gamma.viewer._active_quantity_name == "gamma"
+    assert gamma.viewer._quantity_item is not None
+
+
+def test_gamma_widget_normalizes_to_given_dose(qapp):
+    dose = np.ones((6, 6, 6))
+    widget = AnalysisWidget()
+    widget.set_data(
+        quantities={"Dose": dose, "Scaled": dose * 1.02},
+        masks={},
+        initial_quantity="Dose",
+        overlay_units={"Dose": "Gy", "Scaled": "Gy"},
+        ct_geometry={"spacing": (3.0, 3.0, 3.0)},
+    )
+    gamma = widget.gamma_widget
+    gamma.dose_diff_spin.setValue(3.0)
+    assert gamma.norm_mode_combo.itemText(0) == "Reference max (1 Gy)"
+    assert not gamma.norm_dose_spin.isEnabled()
+    assert gamma.compute().normalization_dose == 1.0
+    np.testing.assert_allclose(gamma.result.values(), 2.0 / 3.0)
+
+    # A custom dose starts at the reference maximum, in steps of about 1 % of it.
+    gamma.norm_mode_combo.setCurrentText("Custom dose")
+    assert gamma.norm_dose_spin.isEnabled()
+    assert gamma.norm_dose_spin.value() == 1.0
+    assert gamma.norm_dose_spin.singleStep() == pytest.approx(0.01)
+    gamma.norm_dose_spin.setValue(2.0)
+    res = gamma.compute()
+    assert res.normalization_dose == 2.0
+    np.testing.assert_allclose(res.values(), 1.0 / 3.0)
+    assert "Relative to 2.000 Gy" in gamma.status_label.text()
+
+    # Switching back keeps the entered dose for later.
+    gamma.norm_mode_combo.setCurrentText(widget.gamma_widget.norm_mode_combo.itemText(0))
+    assert gamma.compute().normalization_dose == 1.0
+    gamma.norm_mode_combo.setCurrentText("Custom dose")
+    assert gamma.norm_dose_spin.value() == 2.0
+
+
+def test_gamma_widget_frames_settings_changed_since_compute(qapp):
+    from pyRadPlan.gui.widgets._base import is_field_modified  # noqa: PLC0415
+
+    dose = np.ones((6, 6, 6))
+    widget = AnalysisWidget()
+    widget.set_data(
+        quantities={"Dose": dose, "Scaled": dose * 1.02},
+        masks={},
+        initial_quantity="Dose",
+        ct_geometry={"spacing": (3.0, 3.0, 3.0)},
+    )
+    gamma = widget.gamma_widget
+    # Nothing computed yet: nothing to be out of date.
+    gamma.dta_spin.setValue(2.0)
+    assert not is_field_modified(gamma.dta_spin)
+    assert gamma.compute_btn.text() == "Compute"
+
+    gamma.compute()
+    gamma.dta_spin.setValue(2.5)
+    gamma.norm_mode_combo.setCurrentText("Custom dose")
+    assert is_field_modified(gamma.dta_spin)
+    assert is_field_modified(gamma.norm_mode_combo)
+    assert is_field_modified(gamma.norm_dose_spin)
+    assert not is_field_modified(gamma.threshold_spin)
+    assert gamma.compute_btn.text() == "Compute *"
+    assert "Compute to update" in gamma.status_label.text()
+
+    # Changing a setting back clears its frame; all back restores the result's status.
+    gamma.norm_mode_combo.setCurrentIndex(0)
+    assert not is_field_modified(gamma.norm_mode_combo)
+    assert not is_field_modified(gamma.norm_dose_spin)
+    gamma.dta_spin.setValue(2.0)
+    assert not is_field_modified(gamma.dta_spin)
+    assert gamma.compute_btn.text() == "Compute"
+    assert gamma.status_label.text().startswith("γ ≤ 1 for 3 % / 2 mm")
+
+    gamma.threshold_spin.setValue(50.0)
+    gamma.compute()
+    assert not is_field_modified(gamma.threshold_spin)
+    assert gamma.compute_btn.text() == "Compute"
+
+
+def test_analysis_widget_shows_precomputed_gamma(qapp):
+    from pyRadPlan.analysis import gamma_index  # noqa: PLC0415
+
+    z = np.arange(8)[:, None, None]
+    dose = np.broadcast_to(1.0 + 0.1 * z, (8, 6, 5)).copy()
+    reference, evaluated = "Reference", "Evaluated"
+    widget = AnalysisWidget()
+    widget.set_data(
+        quantities={reference: dose, evaluated: dose * 1.02},
+        masks={},
+        ct_geometry={"spacing": (2.0, 3.0, 4.0)},
+    )
+    # Computed outside on the (z, y, x) arrays, with criteria differing from the controls.
+    result = gamma_index(dose, dose * 1.02, (4.0, 3.0, 2.0), dta=2.0, dose_diff=2.5, local=True)
+
+    widget.show_gamma(result, reference, evaluated)
+
+    gamma = widget.gamma_widget
+    assert widget.tabs.currentWidget() is gamma
+    assert gamma.evaluated_selector.current_key() == evaluated
+    assert gamma.result.gamma.shape == (8, 5, 6)  # viewer (z, x, y) order
+    np.testing.assert_array_equal(gamma.result.gamma, np.transpose(result.gamma, (0, 2, 1)))
+    assert gamma.pass_rate_label.text() == f"{result.pass_rate():.1f} %"
+    assert (gamma.dta_spin.value(), gamma.dose_diff_spin.value()) == (2.0, 2.5)
+    assert gamma.normalization_combo.currentText() == "Local"
+    assert gamma.norm_mode_combo.currentText().startswith("Reference max")
+    # The controls match the result, so recomputing reproduces it.
+    np.testing.assert_allclose(gamma.compute().gamma, np.transpose(result.gamma, (0, 2, 1)))
+
+    prescribed = gamma_index(dose, dose * 1.02, (4.0, 3.0, 2.0), normalization_dose=2.5)
+    widget.show_gamma(prescribed, reference, evaluated)
+    assert gamma.norm_mode_combo.currentText() == "Custom dose"
+    assert gamma.norm_dose_spin.value() == 2.5
+    np.testing.assert_allclose(gamma.compute().gamma, np.transpose(prescribed.gamma, (0, 2, 1)))
+
+    with pytest.raises(ValueError, match="Unknown"):
+        widget.show_gamma(result, reference, "other")
+    with pytest.raises(ValueError, match="shape"):
+        widget.show_gamma(gamma_index(dose[1:], dose[1:], (4, 3, 2)), reference, evaluated)
+
+
+def test_gamma_widget_draws_contours_of_checked_structures(qapp, test_data_photons):
+    ct, cst, result = test_data_photons
+    dose = np.swapaxes(result["physicalDose"], 0, 1)
+    masks = _masks(cst)
+    first, *others = sorted(masks, key=str.lower)
+
+    widget = AnalysisWidget()
+    widget.set_data(
+        quantities={"Dose": dose, "Scaled": dose * 1.02},
+        masks=masks,
+        initial_vois=[first],
+        ct_geometry={"spacing": (3.0, 3.0, 3.0)},
+    )
+    gamma = widget.gamma_widget
+    assert list(gamma.viewer._selected_vois) == [first]
+
+    item = gamma.table.item(2, 0)
+    assert item.text() == others[0]
+    item.setCheckState(Qt.CheckState.Checked)
+    assert set(gamma.viewer._selected_vois) == {first, others[0]}
+
+
+def test_gamma_map_follows_the_viewer_and_recenters(qapp, test_data_photons):
+    ct, cst, result = test_data_photons
+    dose = np.swapaxes(result["physicalDose"], 0, 1)
+
+    widget = AnalysisWidget()
+    widget.set_data(
+        quantities={"Dose": dose, "Scaled": dose * 1.05},
+        masks=_masks(cst),
+        ct_geometry={"spacing": (3.0, 3.0, 3.0)},
+    )
+    gamma = widget.gamma_widget
+    res = gamma.compute()
+    viewer = gamma.viewer
+    # (z, y, x) input is shown in the viewer's (z, x, y) order.
+    assert res.gamma.shape == (dose.shape[0], dose.shape[2], dose.shape[1])
+    viewer.slice_slider.setValue(0)
+    qapp.processEvents()
+    np.testing.assert_array_equal(
+        viewer._quantity_item.image, viewer._extract_slice(res.gamma, "Axial", 0)
+    )
+
+    # Recenter goes back to the slice with the most evaluated voxels and resets the zoom.
+    busiest = int(np.argmax(np.asarray(res.evaluated).sum(axis=(1, 2))))
+    viewer._view_box.scaleBy((0.2, 0.2))
+    zoomed = viewer._view_box.viewRange()
+    gamma.recenter_btn.click()
+    assert viewer.slice_slider.value() == busiest
+    assert viewer._view_box.viewRange() != zoomed
+
+
+def test_gamma_widget_needs_evaluated_quantity(qapp, test_data_photons):
+    ct, cst, result = test_data_photons
+    dose = np.swapaxes(result["physicalDose"], 0, 1)
+
+    widget = AnalysisWidget()
+    widget.set_data(quantities={"Dose": dose}, masks=_masks(cst))
+    assert widget.gamma_widget.compute() is None
+    assert widget.gamma_widget.result is None
+
+
+def test_gamma_widget_shows_dose_difference(qapp, test_data_photons):
+    ct, cst, result = test_data_photons
+    dose = np.swapaxes(result["physicalDose"], 0, 1)
+
+    widget = AnalysisWidget()
+    widget.set_data(
+        quantities={"Dose": dose, "Scaled": dose * 1.1},
+        masks=_masks(cst),
+        initial_quantity="Dose",
+        ct_geometry={"spacing": (3.0, 3.0, 3.0)},
+    )
+    gamma = widget.gamma_widget
+    gamma.view_combo.setCurrentText("Dose difference")
+
+    viewer = gamma.viewer
+    assert viewer._active_quantity_name == "difference"
+    diff = viewer._quantities["difference"]
+    expected = np.transpose(dose * 1.1 - dose, (0, 2, 1))
+    both_zero = np.transpose(dose == 0, (0, 2, 1))
+    np.testing.assert_allclose(diff[~both_zero], expected[~both_zero])
+    assert np.isnan(diff[both_zero]).all()
+    limit = np.nanmax(np.abs(diff))
+    assert viewer.get_window_level("quantity") == (0.0, 2 * limit)
+
+    gamma.compute()
+    gamma.view_combo.setCurrentText("Gamma index")
+    assert viewer._active_quantity_name == "gamma"
+    assert viewer.get_window_level("quantity") == (1.0, 2.0)
