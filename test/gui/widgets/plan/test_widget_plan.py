@@ -282,7 +282,6 @@ def test_scenario_combo_wired_to_mult_scen(qapp):
 def test_placeholder_controls_disabled(qapp):
     widget, _ = _make_widget()
     assert not widget._btn_tissue.isEnabled()
-    assert not widget._chk_sequencing.isEnabled()
     assert not widget._chk_dao.isEnabled()
     assert not widget._chk_conf3d.isEnabled()
     assert not widget._cmb_quantity.isEnabled()
@@ -1143,6 +1142,119 @@ def test_tissue_dialog_shows_only_relevant_parameter_columns(qapp, test_data_pro
     assert dialog._table.isColumnHidden(dialog._param_column("d_t"))
 
 
+def test_sequencing_controls_enabled_for_photons(qapp):
+    widget, _ = _make_widget()
+    assert widget._cmb_radiation.currentText() == "photons"
+    assert widget._chk_sequencing.isEnabled()
+    assert not widget._chk_sequencing.isChecked()
+    # The config button only becomes usable once sequencing is actually enabled.
+    assert not widget._btn_sequencer_config.isEnabled()
+
+    widget._chk_sequencing.setChecked(True)
+    assert widget._btn_sequencer_config.isEnabled()
+
+
+def test_sequencing_controls_disabled_for_ions(qapp):
+    widget, _ = _make_widget()
+    widget._chk_sequencing.setChecked(True)
+
+    widget._cmb_radiation.setCurrentText("protons")
+
+    assert not widget._chk_sequencing.isEnabled()
+    assert not widget._chk_sequencing.isChecked()
+    assert not widget._btn_sequencer_config.isEnabled()
+
+
+def test_apply_writes_prop_seq_when_sequencing_enabled(qapp):
+    widget, ws = _make_widget()
+    widget._chk_sequencing.setChecked(True)
+    widget._cmb_sequencer.setCurrentText("xia")
+    # simulate values confirmed in the [...] config popup
+    widget._sequencer_props["xia"] = {"num_of_levels": 9, "mode": "sliding_window"}
+
+    widget._on_apply()
+
+    assert ws.pln.prop_seq.get("run_sequencing") is True
+    assert ws.pln.prop_seq.get("num_of_levels") == 9
+    assert ws.pln.prop_seq.get("mode") == "sliding_window"
+    assert ws.pln.prop_seq.get("sequencer") == "xia"
+
+
+def test_sequencer_config_dialog_round_trip(qapp):
+    from pyRadPlan.gui.widgets import ConfigFormDialog
+
+    widget, _ = _make_widget()
+    widget._chk_sequencing.setChecked(True)
+    widget._cmb_sequencer.setCurrentText("xia")
+
+    sequencer_cls = widget._sequencers["xia"]
+    dialog = ConfigFormDialog(sequencer_cls.config_model(), initial={"num_of_levels": 3})
+    assert "mode" in dialog.form._editors
+    dialog.form._set_value("mode", "sliding_window")
+    assert dialog.values() == {"num_of_levels": 3, "mode": "sliding_window"}
+
+
+def test_do_update_restores_sequencer_and_config_from_pln(qapp):
+    widget, ws = _make_widget()
+    ws.pln = PhotonPlan(
+        num_of_fractions=30,
+        machine="Generic",
+        prop_seq={"sequencer": "xia", "run_sequencing": True, "num_of_levels": 12},
+    )
+
+    assert widget._chk_sequencing.isChecked()
+    assert widget._cmb_sequencer.currentText() == "xia"
+    assert widget._sequencer_props["xia"] == {"num_of_levels": 12}
+
+
+def test_sequencer_combo_populated_with_photon_sequencers(qapp):
+    widget, _ = _make_widget()
+    items = [widget._cmb_sequencer.itemText(i) for i in range(widget._cmb_sequencer.count())]
+    assert set(items) == {"xia", "siochi", "engel"}
+
+
+def test_sequencer_combo_disabled_until_sequencing_checked(qapp):
+    widget, _ = _make_widget()
+    assert not widget._cmb_sequencer.isEnabled()
+
+    widget._chk_sequencing.setChecked(True)
+    assert widget._cmb_sequencer.isEnabled()
+
+
+def test_apply_preserves_selected_sequencer_across_reload(qapp):
+    widget, ws = _make_widget()
+    widget._chk_sequencing.setChecked(True)
+    widget._cmb_sequencer.setCurrentText("siochi")
+    widget._on_apply()
+
+    # A second widget bound to the same (now-populated) workspace should
+    # restore the sequencing selection from ``pln.prop_seq``.
+    reloaded = PlanWidget(workspace=ws)
+    assert reloaded._chk_sequencing.isChecked()
+    assert reloaded._cmb_sequencer.currentText() == "siochi"
+
+
+def test_apply_omits_prop_seq_when_sequencing_disabled(qapp):
+    widget, ws = _make_widget()
+    assert not widget._chk_sequencing.isChecked()
+
+    widget._on_apply()
+
+    assert ws.pln.prop_seq == {}
+
+
+def test_apply_clears_prop_seq_after_unchecking_sequencing(qapp):
+    widget, ws = _make_widget()
+    widget._chk_sequencing.setChecked(True)
+    widget._on_apply()
+    assert ws.pln.prop_seq.get("run_sequencing") is True
+
+    widget._chk_sequencing.setChecked(False)
+    widget._on_apply()
+
+    assert ws.pln.prop_seq == {}
+
+
 def test_iso_center_auto_omits_key(qapp):
     widget, ws = _make_widget()
     assert widget._chk_iso_auto.isChecked()
@@ -1320,6 +1432,28 @@ def test_engine_config_dialog_round_trip(qapp):
     assert "kernel_cutoff" in dialog.form._editors
     dialog.form._set_value("enable_dij_sampling", False)
     assert dialog.values() == {"random_seed": 3, "enable_dij_sampling": False}
+
+
+def test_ai_engine_config_dialog_exposes_model(qapp):
+    from pyRadPlan.gui.widgets import ConfigFormDialog
+    from pyRadPlan.dose.engines import AIBeamletEngine
+
+    dialog = ConfigFormDialog(
+        AIBeamletEngine.config_model(),
+        initial={"model": "org/my_model"},
+        choices={"model": ["org/my_model", "org/another_model"]},
+    )
+    combo = dialog.form._editors["model"]
+    assert [combo.itemText(i) for i in range(combo.count())] == [
+        "",
+        "org/my_model",
+        "org/another_model",
+    ]
+    assert combo.currentText() == "org/my_model"
+
+    # a model outside the list can still be typed
+    combo.setCurrentText("other_org/other_model")
+    assert dialog.values()["model"] == "other_org/other_model"
 
 
 def test_invalid_gantry_does_not_crash(qapp):
@@ -1571,7 +1705,7 @@ def test_mode_round_trip_restores_all_controls(qapp):
     assert widget._cmb_machine.isEnabled()
     assert widget._cmb_scenario.isEnabled()
     # controls disabled for their own reasons stay disabled
-    assert not widget._chk_sequencing.isEnabled()
+    assert not widget._chk_dao.isEnabled()
     assert not widget._cmb_quantity.isEnabled()
 
 
@@ -3228,3 +3362,68 @@ def test_explicit_scenario_entry_leaves_with_its_plan(qapp):
     assert widget._cmb_scenario.currentData() == "nomScen"
     assert widget._cmb_scenario.findData("explicit") < 0
     assert _form_plan(widget).scenarios.short_name == "nomScen"
+
+
+def test_engine_dialog_does_not_wait_for_the_engine_suggestions(qapp, monkeypatch):
+    """``config_choices`` may go online: it runs off the GUI thread, the dialog opens at once."""
+    import threading
+    import time
+
+    from PySide6.QtWidgets import QDialog
+
+    from pyRadPlan.dose.engines import AIBeamletEngine
+    from pyRadPlan.gui.widgets import ConfigFormDialog
+
+    release = threading.Event()
+    calls = []
+
+    class _SlowEngine(AIBeamletEngine):
+        @classmethod
+        def config_choices(cls, radiation_mode=None):
+            calls.append((threading.current_thread(), radiation_mode))
+            release.wait(10)
+            return {"model": ["org/a", "org/b"]}
+
+    def pump(predicate, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while not predicate() and time.monotonic() < deadline:
+            qapp.processEvents()
+            time.sleep(0.01)
+        return predicate()
+
+    widget, _ = _make_widget()
+    widget._cmb_radiation.setCurrentText("protons")
+    select_identifier(widget._cmb_engine, "AIBeamlet")
+    widget._engines["AIBeamlet"] = _SlowEngine
+    shown = []
+
+    def first_exec(self):
+        model = self.form._editors["model"]
+        shown.append(type(model).__name__)
+        assert pump(lambda: bool(calls))
+        assert calls[0][0] is not threading.main_thread()
+        assert calls[0][1] == "protons"
+        release.set()
+        assert pump(lambda: self.form._editors["model"].property("suggestions") is True)
+        self.form._editors["model"].setCurrentText("org/b")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ConfigFormDialog, "exec", first_exec)
+    widget._on_engine_config()
+    assert shown == ["QLineEdit"]
+    assert widget._engine_props["AIBeamlet"] == {"model": "org/b"}
+
+    # reopened, the dialog shows the suggestions found before, while it looks up new ones
+    release.clear()
+
+    def second_exec(self):
+        combo = self.form._editors["model"]
+        items = [combo.itemText(i) for i in range(combo.count())]
+        shown.append((items, combo.currentText()))
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(ConfigFormDialog, "exec", second_exec)
+    widget._on_engine_config()
+    release.set()
+    assert shown[1] == (["", "org/a", "org/b"], "org/b")
+    assert pump(lambda: len(calls) == 2)
