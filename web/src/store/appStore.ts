@@ -4,6 +4,7 @@
  * its widgets and the `WorkspaceManager`.
  */
 import { create } from "zustand";
+import { outOfMemoryAdvice, useMemory } from "./memoryStore";
 import {
   BackendError,
   type AppInfo,
@@ -223,6 +224,8 @@ export async function connect(backend: Backend): Promise<void> {
     set({ state, statusMessage: `Connected to ${info.backend} backend (pyRadPlan ${info.version})` });
     log("info", `Session ${session} on ${info.backend} backend · pyRadPlan ${info.version} · Python ${info.python}`);
   } catch (err) {
+    // Running out of memory: what to do depends on how much the tab could allocate.
+    if (get().boot.reason === "memory" && err instanceof Error) err.message = `${err.message} ${outOfMemoryAdvice(useMemory.getState().probeBytes)}`;
     reportError("Startup", err);
   }
 }

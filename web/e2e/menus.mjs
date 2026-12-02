@@ -130,6 +130,8 @@ try {
   expect(await tid("notice-dialog").isVisible(), "Escape does not dismiss the first-visit notice");
   expect((await page.evaluate(() => window.__pyrpApp.useApp.getState().backend)) === null, "the backend does not start before the acknowledgement");
   expect(((await tid("splash-notice").textContent()) ?? "").includes("not for clinical use"), "the splash carries the disclaimer line");
+  await tid("splash-memory").waitFor({ timeout: 10000 });
+  expect(((await tid("splash-memory").textContent()) ?? "").includes("can allocate"), "the splash reports how much memory the tab can allocate");
   await page.screenshot({ path: join(shots, "menus-notice-light.png") });
   await tid("notice-accept").click();
   await tid("notice-dialog").waitFor({ state: "detached" });
@@ -162,6 +164,8 @@ try {
   await shot("start");
 
   // ------------------------------------------------------------------ File menu, empty session
+  const hinted = async (id) => ((await tid(id).getAttribute("class")) ?? "").includes("start-hint");
+  expect(await hinted("menu-file"), "nothing loaded: the File menu is highlighted as the place to start");
   await openMenu("file");
   expect(await disabled("menu-item-save_pln"), "Save Plan disabled without a plan");
   expect(await disabled("menu-item-save_workspace"), "Save Workspace disabled without a CT");
@@ -172,6 +176,8 @@ try {
   await tid("submenu-phantoms").waitFor();
   await tid("menu-item-phantoms").click();
   expect((await tid("submenu-phantoms").count()) === 1, "clicking a submenu opened by hovering keeps it open");
+  expect((await hinted("menu-item-phantoms")) && (await hinted("menu-item-phantom:TG119")), "nothing loaded: Open Example Phantom > TG119 is highlighted");
+  expect(!(await hinted("menu-item-load_file")), "only the example phantom path is highlighted");
   await shot("file-menu-empty");
   await page.keyboard.press("Escape");
 
@@ -180,6 +186,7 @@ try {
   await openPhantom("TG119");
   await page.waitForFunction(() => document.querySelector('[data-testid="dot-load"]')?.getAttribute("data-status") === "done");
   await waitIdle();
+  expect(!(await hinted("menu-file")), "after loading a phantom the start highlight is gone");
   await computeResult();
   await page.waitForFunction(() => document.querySelector('[data-testid="dot-result"]')?.getAttribute("data-status") === "done");
   await closeOptimizationStatus();
@@ -389,6 +396,14 @@ try {
   const notices = await page.request.get(`${base}THIRD_PARTY_NOTICES.txt`);
   expect(notices.ok() && (await notices.text()).includes("production build"), "the dev server explains where the notices come from");
   await closeTopDialog();
+  await clickItem("help", "quickstart");
+  await tid("quickstart-dialog").waitFor();
+  const quickstartText = (await tid("quickstart-dialog").textContent()) ?? "";
+  expect(quickstartText.includes("TG119") && quickstartText.includes("Calc. Dose Influence") && quickstartText.includes("Optimize"), "Quickstart explains the first workflow");
+  expect(((await tid("quickstart-web-note").textContent()) ?? "").includes("DICOM import"), "Quickstart warns that DICOM import is not available in the web version");
+  await shot("quickstart");
+  await closeTopDialog();
+  expect((await tid("quickstart-dialog").count()) === 0, "Escape closes the Quickstart");
   await clickItem("help", "about");
   await tid("about-dialog").waitFor();
   const aboutText = (await tid("about-dialog").textContent()) ?? "";
@@ -507,6 +522,33 @@ try {
   expect(!(await tid("settings-xp-prefer_gpu").isDisabled()), "XP settings are editable on the native runtime");
   await shot("native-settings-xp");
   await tid("preferences-cancel").click();
+
+  // Out of memory on load (simulated before anything is downloaded): one retry, then a short message.
+  await page.goto(`${base}?backend=pyodide&simulateOom=2`);
+  await tid("splash-warning").waitFor({ timeout: 10000 });
+  expect(((await tid("splash-warning").textContent()) ?? "").includes("ran out of memory"), "running out of memory on load announces a retry");
+  await shot("oom-retry");
+  await tid("splash-advice").waitFor({ timeout: 15000 });
+  const oomStatus = (await tid("splash-status").textContent()) ?? "";
+  expect(oomStatus.includes("ran out of memory") && !oomStatus.includes("Traceback") && oomStatus.length < 120, "a second out-of-memory failure gives a short message");
+  expect(((await tid("splash-advice").textContent()) ?? "").includes("Close other tabs"), "the failure suggests closing other tabs");
+  expect(await tid("splash-reload").isVisible(), "the failure offers a reload");
+  const attempts = await page.evaluate(() => window.__pyrpApp.useApp.getState().logs.filter((r) => r.message.includes("retrying with a new worker")).length);
+  expect(attempts === 1, `the boot is retried exactly once (${attempts})`);
+  const oomError = await page.evaluate(() => window.__pyrpApp.useApp.getState().error);
+  expect(oomError?.message.startsWith("pyRadPlan could not be loaded") && (oomError.details ?? "").includes("could not allocate memory"), "the startup error is short, its details carry the technical error");
+  await shot("oom-failed");
+
+  // A tab that can allocate little memory (a 32-bit browser): warned on the splash and in the failure.
+  await page.goto(`${base}?backend=pyodide&simulateOom=2&simulateProbeMb=512`);
+  await tid("splash-low-memory").waitFor({ timeout: 10000 });
+  expect(((await tid("splash-low-memory").textContent()) ?? "").includes("32-bit browser"), "the splash warns when the tab can allocate little memory");
+  await tid("splash-advice").waitFor({ timeout: 15000 });
+  expect(((await tid("splash-advice").textContent()) ?? "").includes("64-bit browser"), "running out of memory with little memory advises a 64-bit browser");
+  expect((await page.evaluate(() => window.__pyrpApp.useApp.getState().error?.message ?? "")).includes("64-bit browser"), "the startup error advises a 64-bit browser");
+  const lowRetries = await page.evaluate(() => window.__pyrpApp.useApp.getState().logs.filter((r) => r.message.includes("retrying with a new worker")).length);
+  expect(lowRetries === 0, `a tab with little memory is not retried (${lowRetries})`);
+  await shot("oom-low-memory");
 
   if (problems.length) throw new Error(`browser reported problems:\n${problems.join("\n")}`);
   console.log("menus e2e passed");

@@ -12,6 +12,7 @@ import type { BackendEvent, WireRequest, WireResponse } from "../protocol";
 import type { BootStatus } from "../backend";
 import type { MainToWorker, WorkerConfig, WorkerToMain } from "./messages";
 import glueSource from "./glue.py?raw";
+import { OOM_FAILED_MESSAGE, isLibraryLoadFailure, isOutOfMemory } from "./outOfMemory";
 
 interface WorkerScope {
   postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -56,7 +57,40 @@ let dispatchFn: ((req: string, buffers: Uint8Array[], emit: (json: string) => vo
 let interrupt: Int32Array | null = null;
 /** The loaded runtime (wasm memory size requests). */
 let runtime: PyodideAPI | null = null;
+
+interface PyodideModule {
+  HEAPU8?: Uint8Array;
+  LDSO?: { loadedLibsByName: Record<string, unknown> };
+  FS: { stat(path: string): { size: number } };
+}
+
+const librarySizes = new Map<string, number>();
+
+/** Native libraries (side modules) loaded so far and the size of their WebAssembly. */
+function nativeLibraries(module: PyodideModule): { count: number; bytes: number } | null {
+  if (!module.LDSO) return null;
+  const names = Object.keys(module.LDSO.loadedLibsByName);
+  let bytes = 0;
+  for (const name of names) {
+    if (!librarySizes.has(name)) {
+      let size = 0;
+      try {
+        size = module.FS.stat(name).size;
+      } catch {
+        // not a file path (the main module)
+      }
+      librarySizes.set(name, size);
+    }
+    bytes += librarySizes.get(name)!;
+  }
+  return { count: names.length, bytes };
+}
 let booting: Promise<void> | null = null;
+/**
+ * Whether the boot reported running out of memory. A library that fails to load only logs a
+ * warning; the import that needs it fails later with an unrelated-looking error.
+ */
+let sawOutOfMemory = false;
 const queue: WireRequest[] = [];
 let running = false;
 
@@ -80,6 +114,7 @@ async function loadBootstrap(): Promise<BootstrapModule> {
 
 async function initialize(config: WorkerConfig): Promise<void> {
   progress("Loading Python runtime…", 0.02);
+  if (config.simulateOutOfMemory) throw new RangeError("WebAssembly.Memory(): could not allocate memory (simulated)");
   const [bootstrap, manifest] = await Promise.all([
     loadBootstrap(),
     fetch(new URL("manifest.json", config.pyrpBaseUrl)).then((res) => {
@@ -94,7 +129,10 @@ async function initialize(config: WorkerConfig): Promise<void> {
     indexURL: config.indexURL,
     packageBaseUrl: config.packageBaseUrl,
     stdout: (text: string) => post({ type: "stdio", stream: "stdout", text }),
-    stderr: (text: string) => post({ type: "stdio", stream: "stderr", text }),
+    stderr: (text: string) => {
+      if (isOutOfMemory(text)) sawOutOfMemory = true;
+      post({ type: "stdio", stream: "stderr", text });
+    },
   }));
   if (config.interruptBuffer) {
     interrupt = new Int32Array(config.interruptBuffer);
@@ -173,15 +211,20 @@ scope.onmessage = (ev: MessageEvent<MainToWorker>) => {
   if (msg.type === "init") {
     booting = initialize(msg.config).catch((err: unknown) => {
       const e = err instanceof Error ? err : new Error(String(err));
-      boot({ phase: "failed", message: e.message, fraction: null });
-      post({ type: "stdio", stream: "stderr", text: e.stack ?? e.message });
+      const detail = e.stack?.includes(e.message) ? e.stack : `${e.name}: ${e.message}
+${e.stack ?? ""}`;
+      post({ type: "stdio", stream: "stderr", text: detail });
+      // The traceback of a failed package load is long; the splash shows a short explanation.
+      if (sawOutOfMemory || isOutOfMemory(detail) || isLibraryLoadFailure(detail)) boot({ phase: "failed", message: OOM_FAILED_MESSAGE, fraction: null, reason: "memory" });
+      else boot({ phase: "failed", message: e.message, fraction: null });
       throw e;
     });
     booting.catch(() => undefined);
   } else if (msg.type === "memory") {
     // Size of the wasm heap; it only grows, so this is the peak so far.
-    const heap = (runtime as unknown as { _module?: { HEAPU8?: Uint8Array } } | null)?._module?.HEAPU8;
-    post({ type: "memory", wasmBytes: heap ? heap.buffer.byteLength : null });
+    const module = (runtime as unknown as { _module?: PyodideModule } | null)?._module;
+    const heap = module?.HEAPU8;
+    post({ type: "memory", wasmBytes: heap ? heap.buffer.byteLength : null, libraries: module ? nativeLibraries(module) : null });
   } else if (msg.type === "request") {
     queue.push(msg.request);
     void pump();
