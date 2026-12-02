@@ -255,7 +255,7 @@ textarea {
   cursor: pointer;
 }
 
-/* Phone: one column of panels, workflow and viewer first. */
+/* Phone: one column of panels; workflow, plan and viewer first. */
 .main-window[data-layout="phone"] .columns {
   display: flex;
   flex-direction: column;
@@ -288,15 +288,15 @@ textarea {
 }
 
 .main-window[data-layout="phone"] .p-viewer {
-  order: 2;
+  order: 3;
   height: clamp(360px, calc(100vw + 100px), 80vh);
 }
 
-.main-window[data-layout="phone"] .p-visualization {
-  order: 3;
+.main-window[data-layout="phone"] .p-plan {
+  order: 2;
 }
 
-.main-window[data-layout="phone"] .p-plan {
+.main-window[data-layout="phone"] .p-visualization {
   order: 4;
 }
 
@@ -351,6 +351,12 @@ textarea {
 .main-window:is([data-layout="tablet"], [data-layout="phone"]) .pw-cell > .row > .spin:not(.beams, .small) {
   flex: 1 1 64px;
   min-width: 64px;
+}
+
+/* Labelled spin boxes (dose grid x/y/z) wrap instead of squeezing their numbers out of the field. */
+.main-window:is([data-layout="tablet"], [data-layout="phone"]) .pw-cell > .row > .row.fill {
+  flex: 1 1 76px;
+  min-width: 76px;
 }
 
 .main-window[data-layout="phone"] .wf-head {
@@ -856,7 +862,8 @@ table.qt td {
   min-width: 0;
   overflow: hidden;
   cursor: crosshair;
-  touch-action: none;
+  /* One finger scrolls the page; pinch zooms the image (SliceViewer touch listeners). */
+  touch-action: pan-x pan-y;
 }
 
 .viewer-canvas canvas {

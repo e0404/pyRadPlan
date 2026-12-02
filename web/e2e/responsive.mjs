@@ -91,6 +91,18 @@ async function checkViewport({ name, layout, viewport, touch }) {
     });
 
   try {
+    // A slow mock boot keeps the splash up long enough to measure it.
+    await page.goto(`${base}?backend=mock&speed=8`, { waitUntil: "commit" });
+    await tid("boot-splash").waitFor();
+    await page.locator(".splash-logo").evaluate((img) => img.decode());
+    const logoFits = await page.evaluate(() => {
+      const logo = document.querySelector(".splash-logo").getBoundingClientRect();
+      const card = document.querySelector(".qt-splash").getBoundingClientRect();
+      return logo.width > 0 && logo.left >= card.left && logo.right <= card.right && card.right <= window.innerWidth + 0.5;
+    });
+    expect(logoFits, "splash logo inside the splash card");
+    if (layout === "phone") await shot("splash");
+
     await page.goto(`${base}?backend=mock&speed=0`);
     await tid("boot-splash").waitFor({ state: "detached", timeout: 15000 });
     await page.waitForFunction(() => window.__pyrpApp?.useApp.getState().session);
@@ -126,9 +138,9 @@ async function checkViewport({ name, layout, viewport, touch }) {
         expect(await collapsed(id), `phone opens with ${id} collapsed`);
       }
       const order = await page.evaluate(() =>
-        ["panel-workflow", "panel-viewer", "panel-plan"].map((id) => document.querySelector(`[data-testid="${id}"]`).getBoundingClientRect().top),
+        ["panel-workflow", "panel-plan", "panel-viewer", "panel-visualization"].map((id) => document.querySelector(`[data-testid="${id}"]`).getBoundingClientRect().top),
       );
-      expect(order[0] < order[1] && order[1] < order[2], "phone stacks workflow, viewer, then plan");
+      expect(order[0] < order[1] && order[1] < order[2] && order[2] < order[3], "phone stacks workflow, plan, viewer, then visualization");
       await shot();
       await tid("panel-plan-toggle").click();
       expect(!(await collapsed("panel-plan")) && (await tid("plan-apply").isVisible()), "plan panel expands on tap");
@@ -142,6 +154,13 @@ async function checkViewport({ name, layout, viewport, touch }) {
       const besideItsField = (lbl, fld) => lbl && lbl.right <= fld.left && Math.abs(lbl.top + lbl.height / 2 - (fld.top + fld.height / 2)) < fld.height / 2;
       expect(besideItsField(angles.gantryLabel, angles.gantry), "gantry angle label sits beside its field");
       expect(besideItsField(angles.couchLabel, angles.couch) && angles.couch.top >= angles.gantry.bottom, "couch angle label sits beside its field below the gantry angles");
+      const squeezed = await page.evaluate(() =>
+        ["x", "y", "z"].filter((axis) => {
+          const input = document.querySelector(`[data-testid="plan-res-${axis}"]`);
+          return input.clientWidth < 28 || input.scrollWidth > input.clientWidth + 1;
+        }),
+      );
+      expect(squeezed.length === 0, `dose grid resolution numbers fit their fields${squeezed.length ? ` (squeezed: ${squeezed.join(", ")})` : ""}`);
       await tid("panel-plan").scrollIntoViewIfNeeded();
       await shot("plan-open");
       for (const id of ["panel-objectives", "panel-visualization", "panel-viewer-options", "panel-structures", "panel-info"]) {
@@ -150,6 +169,84 @@ async function checkViewport({ name, layout, viewport, touch }) {
       expect(await noHorizontalOverflow(), "no horizontal overflow with every panel open");
       await tid("panel-viewer-options").scrollIntoViewIfNeeded();
       await shot("all-open");
+
+      // Touch on the viewer: one finger scrolls the page without panning, a pinch zooms without scrolling.
+      const cdp = await context.newCDPSession(page);
+      const touch = async (type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+      const gesture = async (from, to, steps = 8) => {
+        await touch("touchStart", from);
+        for (let i = 1; i <= steps; i++) await touch("touchMove", from.map(([x, y], k) => [x + ((to[k][0] - x) * i) / steps, y + ((to[k][1] - y) * i) / steps]));
+        // Resting before the lift ends the gesture without a fling.
+        await page.waitForTimeout(150);
+        await touch("touchMove", to);
+        await touch("touchEnd", []);
+        await page.waitForTimeout(300);
+      };
+      const viewState = () =>
+        page.evaluate(() => ({ view: window.__pyrpApp.useApp.getState().viewer.view, scroll: document.querySelector('[data-testid="main-columns"]').scrollTop }));
+      await tid("viewer-canvas").evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await page.waitForTimeout(200);
+      const vb = await tid("viewer-canvas").boundingBox();
+      const [cx, cy] = [vb.x + vb.width / 2, vb.y + vb.height / 2];
+      const beforeSwipe = await viewState();
+      await gesture([[cx, cy + 80]], [[cx, cy - 80]]);
+      const afterSwipe = await viewState();
+      expect(afterSwipe.scroll > beforeSwipe.scroll + 40, `a finger swipe on the viewer scrolls the page (${beforeSwipe.scroll} -> ${afterSwipe.scroll})`);
+      expect(JSON.stringify(afterSwipe.view) === JSON.stringify(beforeSwipe.view), "a finger swipe does not pan the image");
+      await tid("viewer-canvas").evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await page.waitForTimeout(200);
+      const vb2 = await tid("viewer-canvas").boundingBox();
+      const [px, py] = [vb2.x + vb2.width / 2, vb2.y + vb2.height / 2];
+      const beforePinch = await viewState();
+      await gesture(
+        [
+          [px - 30, py],
+          [px + 30, py],
+        ],
+        [
+          [px - 100, py],
+          [px + 100, py],
+        ],
+      );
+      const afterPinch = await viewState();
+      expect(afterPinch.view.zoom > 2, `a pinch zooms the image (zoom ${afterPinch.view.zoom.toFixed(2)})`);
+      expect(Math.abs(afterPinch.scroll - beforePinch.scroll) < 2, "a pinch does not scroll the page");
+      await shot("pinch-zoom");
+
+      for (let i = 0; i < 2; i++) {
+        await touch("touchStart", [[px, py]]);
+        await touch("touchEnd", []);
+        await page.waitForTimeout(60);
+      }
+      await page.waitForTimeout(300);
+      expect((await viewState()).view.zoom === 1, "a double tap resets the view");
+
+      // A finger on a beam source marker drags the beam instead of scrolling the page.
+      await tid("toggle-beams").check();
+      await page.waitForFunction(() => window.__pyrpRenderer?.renderer.projectedBeams().length > 0);
+      await tid("viewer-canvas").evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await page.waitForTimeout(200);
+      const vb3 = await tid("viewer-canvas").boundingBox();
+      const marker = await page.evaluate(() => {
+        const r = window.__pyrpRenderer.renderer;
+        const b = r.projectedBeams()[0];
+        const [layout, t] = [r.layout(), r.transform()];
+        const at = (q) => [t.offsetX + (q.h / layout.sh) * t.scaleU, t.offsetY + (q.v / layout.sv) * t.scaleV];
+        return { source: at(b.source), iso: at(b.iso), gantry: window.__pyrpApp.useApp.getState().state.plan.gantry_angles[0] };
+      });
+      const beforeBeam = await viewState();
+      const [sx, sy] = [vb3.x + marker.source[0], vb3.y + marker.source[1]];
+      const [ix, iy] = [vb3.x + marker.iso[0], vb3.y + marker.iso[1]];
+      const radius = Math.hypot(sx - ix, sy - iy);
+      await gesture([[sx, sy]], [[ix + radius * Math.SQRT1_2, iy - radius * Math.SQRT1_2]]);
+      const afterBeam = await viewState();
+      const gantry = await page.evaluate(() => {
+        const s = window.__pyrpApp.useApp.getState();
+        return (s.draftBeams?.gantry_angles ?? s.state.plan.gantry_angles)[0];
+      });
+      expect(gantry !== marker.gantry, `a finger drag on the beam marker rotates the beam (${marker.gantry} -> ${gantry})`);
+      expect(Math.abs(afterBeam.scroll - beforeBeam.scroll) < 2, "a beam drag does not scroll the page");
+      await tid("plan-discard").click();
     }
 
     await tid("menu-help").click();
