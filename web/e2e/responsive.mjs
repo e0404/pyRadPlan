@@ -1,6 +1,6 @@
 // Layout check of the main window at desktop, tablet and phone widths against the mock backend:
 // layout mode, default collapsed panels, no horizontal overflow, a usable viewer, dialogs and menus
-// inside the viewport. Screenshots go to e2e/screenshots/responsive-*.png.
+// inside the viewport, a DVH / QI window whose controls, plot and table can all be reached. Screenshots go to e2e/screenshots/responsive-*.png.
 // Usage: npm run e2e:responsive [-- --headed] [-- --chromium]
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -22,7 +22,11 @@ const VIEWPORTS = [
   { name: "tablet-landscape", layout: "tablet", viewport: { width: 1024, height: 768 }, touch: true },
   { name: "tablet-portrait", layout: "tablet", viewport: { width: 820, height: 1180 }, touch: true },
   { name: "phone", layout: "phone", viewport: { width: 390, height: 844 }, touch: true },
+  { name: "phone-landscape", layout: "tablet", viewport: { width: 844, height: 390 }, touch: true },
 ];
+
+// Floating tool windows fill the screen below these sizes (common.tsx useCompactWindow).
+const compactWindow = (viewport) => viewport.width < 720 || viewport.height < 600;
 
 const server = await createServer({ root, server: { port: 5199, strictPort: false }, logLevel: "warn" });
 await server.listen();
@@ -129,6 +133,15 @@ async function checkViewport({ name, layout, viewport, touch }) {
       await tid("panel-plan-toggle").click();
       expect(!(await collapsed("panel-plan")) && (await tid("plan-apply").isVisible()), "plan panel expands on tap");
       expect(await noHorizontalOverflow(), "no horizontal overflow with the plan panel open");
+      const angles = await page.evaluate(() => {
+        const rect = (el) => el?.getBoundingClientRect().toJSON();
+        const label = (text) => rect([...document.querySelectorAll(".pw-grid > label")].find((l) => l.textContent.startsWith(text)));
+        const field = (id) => rect(document.querySelector(`[data-testid="${id}"]`));
+        return { gantryLabel: label("Gantry angles"), couchLabel: label("Couch angles"), gantry: field("plan-gantry"), couch: field("plan-couch") };
+      });
+      const besideItsField = (lbl, fld) => lbl && lbl.right <= fld.left && Math.abs(lbl.top + lbl.height / 2 - (fld.top + fld.height / 2)) < fld.height / 2;
+      expect(besideItsField(angles.gantryLabel, angles.gantry), "gantry angle label sits beside its field");
+      expect(besideItsField(angles.couchLabel, angles.couch) && angles.couch.top >= angles.gantry.bottom, "couch angle label sits beside its field below the gantry angles");
       await tid("panel-plan").scrollIntoViewIfNeeded();
       await shot("plan-open");
       for (const id of ["panel-objectives", "panel-visualization", "panel-viewer-options", "panel-structures", "panel-info"]) {
@@ -148,6 +161,41 @@ async function checkViewport({ name, layout, viewport, touch }) {
     await page.keyboard.press("Escape");
 
     if (layout === "desktop") await shot();
+
+    await tid("btn-dij").click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="btn-stop"]')?.disabled);
+    await tid("btn-optimize").click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="btn-stop"]')?.disabled);
+    if (await tid("opt-close").count()) await tid("opt-close").click();
+    await tid("btn-dvh").click();
+    const analysis = tid("analysis-window");
+    await analysis.locator("canvas").waitFor({ state: "visible" });
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="qi-table"] tbody tr').length > 0);
+    expect(await insideViewport(analysis), "analysis window inside the viewport");
+    const compact = compactWindow(viewport);
+    expect((await analysis.evaluate((el) => el.classList.contains("compact"))) === compact, `analysis window ${compact ? "fills the screen" : "floats"}`);
+    const clippedGroups = await analysis.evaluate((el) => {
+      const right = el.querySelector(".analysis-body").getBoundingClientRect().right + 0.5;
+      return [...el.querySelectorAll(".analysis-controls > fieldset")].filter((f) => f.getBoundingClientRect().right > right).map((f) => f.querySelector("legend")?.textContent);
+    });
+    expect(clippedGroups.length === 0, `analysis control groups fit the window width${clippedGroups.length ? ` (clipped: ${clippedGroups.join(", ")})` : ""}`);
+    const plot = await analysis.locator(".analysis-plot").boundingBox();
+    expect(plot.height >= 200 && plot.width >= Math.min(300, viewport.width - 40), `DVH plot is usable (${Math.round(plot.width)}x${Math.round(plot.height)})`);
+    await shot("dvh");
+    const lastRowShown = await analysis.evaluate((el) => {
+      const body = el.querySelector(".analysis-body");
+      const wrap = el.querySelector(".analysis-table .table-wrap");
+      wrap.scrollTop = wrap.scrollHeight;
+      body.scrollTop = body.scrollHeight;
+      const rows = el.querySelectorAll('[data-testid="qi-table"] tbody tr');
+      const row = rows[rows.length - 1].getBoundingClientRect();
+      const visible = [body, wrap].map((b) => b.getBoundingClientRect());
+      return visible.every((b) => row.top >= b.top - 0.5 && row.bottom <= b.bottom + 0.5) && row.height > 0;
+    });
+    expect(lastRowShown, "the last QI table row can be scrolled into view");
+    await shot("dvh-table");
+    await tid("analysis-close").click();
+
     if (problems.length) throw new Error(`browser reported problems:\n${problems.join("\n")}`);
   } catch (err) {
     await shot("failure").catch(() => {});

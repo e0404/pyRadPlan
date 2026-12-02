@@ -224,6 +224,19 @@ textarea {
   height: clamp(480px, calc(100dvh - 80px), 1000px);
 }
 
+/* Short viewports (landscape phones; 600 px = COMPACT_WINDOW_HEIGHT in common.tsx): the viewer takes the
+   visible height on its own, the logo and visualization panel scroll past it. */
+@media (max-height: 599.98px) {
+  .main-window[data-layout="tablet"] .column.view {
+    height: auto;
+  }
+
+  .main-window[data-layout="tablet"] .column.view > .p-viewer {
+    flex: none;
+    height: max(320px, calc(100dvh - 56px));
+  }
+}
+
 .main-window[data-layout="tablet"] .column.side {
   grid-area: side;
 }
@@ -311,9 +324,10 @@ textarea {
   order: 9;
 }
 
-/* The plan form's label/field pairs reflow from four columns to two. */
+/* The plan form's label/field pairs reflow from four columns to two; long labels wrap so the fields keep
+   more than half of the width. */
 .main-window[data-layout="phone"] .pw-grid {
-  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  grid-template-columns: fit-content(45%) minmax(0, 1fr);
 }
 
 .main-window[data-layout="phone"] .pw-grid > label {
