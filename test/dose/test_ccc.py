@@ -72,7 +72,9 @@ def test_calc_terma_matches_numpy(xp, device):
         1e-3,
     )
     assert np.all(ref[:3] == 0) and np.any(ref > 0)
-    np.testing.assert_allclose(to_numpy(terma), ref, rtol=1e-13, atol=1e-300)
+    # The far penumbra tail is a difference of two erf values close to 1, which the native erf
+    # of each backend resolves differently below about 1e-16 of the maximum
+    np.testing.assert_allclose(to_numpy(terma), ref, rtol=1e-13, atol=1e-14 * ref.max())
 
 
 def test_hardening_fit():
@@ -327,6 +329,20 @@ def test_kernel_energy_mismatch_raises(tmp_path, water_box):
     machine = load_from_name("photons", "Generic")
     available, msg = PhotonCollapsedConeEngine.is_available(pln, machine)
     assert not available and "does not match" in msg
+
+
+def test_is_available_checks_the_plan_energy():
+    """Only the machine energy closest to the plan energy has to match the kernel."""
+    machine = load_from_name("photons", "Generic")
+    kernel_6mv = next(iter(machine.pb_kernels.values()))
+    machine.pb_kernels[18.0] = kernel_6mv.model_copy(update={"energy": 18.0})
+    pln = PhotonPlan(machine="Generic")
+    assert PhotonCollapsedConeEngine.is_available(pln, machine)[0]
+    pln.prop_stf = {"energy": 6.0}
+    assert PhotonCollapsedConeEngine.is_available(pln, machine)[0]
+    pln.prop_stf = {"energy": 15.0}
+    available, msg = PhotonCollapsedConeEngine.is_available(pln, machine)
+    assert not available and "18 MV" in msg
 
 
 def _engine_dose(monkeypatch, backend_name, ct, cst, **dose_calc):

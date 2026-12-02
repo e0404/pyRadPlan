@@ -199,15 +199,19 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
         if not isinstance(machine, PhotonLINAC) or not machine.pb_kernels:
             return False, "Machine has no photon pencil beam data."
 
-        # The kernel is computed for one nominal energy, which every beam energy has to match
-        msgs = []
-        for kernel in machine.pb_kernels.values():
-            ok, energy_msg = stored.check_energy(kernel.energy)
-            if not ok:
-                return False, energy_msg
-            if energy_msg:
-                msgs.append(energy_msg)
-        return True, " ".join(msgs)
+        # The kernel is computed for one nominal energy. Only the machine energy the plan asks
+        # for (the closest one, as the steering generators pick it) has to match; without a
+        # plan energy, one matching machine energy suffices
+        energies = [float(kernel.energy) for kernel in machine.pb_kernels.values()]
+        prop_stf = getattr(pln, "prop_stf", None)
+        plan_energy = prop_stf.get("energy") if isinstance(prop_stf, dict) else None
+        if plan_energy is not None:
+            energies = [energies[int(np.argmin(np.abs(np.asarray(energies) - plan_energy)))]]
+        checks = [stored.check_energy(energy) for energy in energies]
+        matching = [msg for ok, msg in checks if ok]
+        if not matching:
+            return False, checks[0][1]
+        return True, " ".join(dict.fromkeys(msg for msg in matching if msg))
 
     def _init_dose_calc(
         self, ct: CT, cst: StructureSet, stf: SteeringInformation
