@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import json
 from importlib import resources
+from typing import Any
 
-_TEXTS: dict[str, str] = json.loads(
+_TEXTS: dict[str, Any] = json.loads(
     resources.files(__package__).joinpath("about.json").read_text(encoding="utf-8")
 )
 
@@ -20,3 +21,5 @@ DISCLAIMER_TITLE: str = _TEXTS["disclaimer_title"]
 DISCLAIMER: str = _TEXTS["disclaimer"]
 IMPRINT_URL: str = _TEXTS["imprint_url"]
 PRIVACY_URL: str = _TEXTS["privacy_url"]
+QUICKSTART_INTRO: str = _TEXTS["quickstart_intro"]
+QUICKSTART_STEPS: list[str] = list(_TEXTS["quickstart_steps"])

@@ -31,7 +31,14 @@ from PySide6.QtGui import QAction, QIcon
 
 from pyRadPlan._settings import get_settings
 from pyRadPlan.gui.assets import asset_path
-from pyRadPlan.gui.menus import BaseDataMenu, FileMenu, HelpMenu, SettingsMenu, ViewMenu
+from pyRadPlan.gui.menus import (
+    BaseDataMenu,
+    FileMenu,
+    HelpMenu,
+    SettingsMenu,
+    StartHintMenuBar,
+    ViewMenu,
+)
 from pyRadPlan.gui.workspace import WorkspaceManager
 from pyRadPlan.gui.widgets import (
     WorkflowWidget,
@@ -105,6 +112,9 @@ class MainWindow(QMainWindow):
 
         # Lock the input widgets while a workflow computation is running.
         self.workflow_widget.busy_changed.connect(self._on_busy_changed)
+
+        # Running sequencing is an explicit request to see the delivery sequence.
+        self.workflow_widget.sequencing_finished.connect(self._viewer._on_show_sequence)
 
         # Surface widget refresh failures (otherwise only logged) to the user.
         for widget in (
@@ -190,6 +200,13 @@ class MainWindow(QMainWindow):
         self._settings_menu = SettingsMenu(self)
         self._settings_menu.settings_applied.connect(self.apply_ui_mode_setting)
         self._help_menu = HelpMenu(self)
+        menu_bar = StartHintMenuBar(self)
+        self.setMenuBar(menu_bar)
+
+        def show_start_hint(on: bool) -> None:
+            menu_bar.set_hint_action(self._file_menu.menuAction() if on else None)
+
+        self._file_menu.start_hint_changed.connect(show_start_hint)
         for menu in (
             self._file_menu,
             self._view_menu,
@@ -197,7 +214,8 @@ class MainWindow(QMainWindow):
             self._settings_menu,
             self._help_menu,
         ):
-            self.menuBar().addMenu(menu)
+            menu_bar.addMenu(menu)
+        show_start_hint(self._file_menu.start_hint)
 
     # ------------------------------------------------------------------
     # Layout

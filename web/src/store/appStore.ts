@@ -4,6 +4,7 @@
  * its widgets and the `WorkspaceManager`.
  */
 import { create } from "zustand";
+import { outOfMemoryAdvice, useMemory } from "./memoryStore";
 import {
   BackendError,
   type AppInfo,
@@ -21,6 +22,7 @@ import {
 import { ndarray } from "../api/codec";
 import { viewerSliceInitial, type ViewerSlice } from "./viewerSlice";
 import { scheduleViewSync, syncViews } from "./revisions";
+import { beamOfQuantity } from "../components/sequence/sequenceModel";
 import { DEFAULT_VIEW, voxelToWorld, type Plane, type PlaneConvention, type ViewState } from "../renderer/geometry";
 
 export interface LogEntry {
@@ -222,6 +224,8 @@ export async function connect(backend: Backend): Promise<void> {
     set({ state, statusMessage: `Connected to ${info.backend} backend (pyRadPlan ${info.version})` });
     log("info", `Session ${session} on ${info.backend} backend · pyRadPlan ${info.version} · Python ${info.python}`);
   } catch (err) {
+    // Running out of memory: what to do depends on how much the tab could allocate.
+    if (get().boot.reason === "memory" && err instanceof Error) err.message = `${err.message} ${outOfMemoryAdvice(useMemory.getState().probeBytes)}`;
     reportError("Startup", err);
   }
 }
@@ -317,6 +321,13 @@ export function targetCenter(masks: StructureMasks | null, state: SessionState |
 // Actions
 // ---------------------------------------------------------------------------
 
+/** Qt `_on_show_sequence`: open the sequence window on the beam of the shown per-beam quantity. */
+export function showSequence(): void {
+  const { state, viewer, info } = get();
+  if (!state?.sequencing?.sequenced || (info?.methods && !info.methods.includes("view.sequence"))) return;
+  set({ sequenceOpen: true, sequenceBeam: { beam: beamOfQuantity(viewer.activeQuantity), revision: state.revisions?.workspace.result } });
+}
+
 export const actions = {
   loadPhantom: (name: string) => run(`Loading ${name}`, "data.load_phantom", { name }, "data"),
 
@@ -331,6 +342,12 @@ export const actions = {
   calcDoseInfluence: () => run("Dose influence calculation", "workflow.calc_dose_influence", {}, "none"),
   optimize: (params: ParamsOf<"workflow.optimize"> = {}) => run("Optimization", "workflow.optimize", params, "result"),
   recalc: () => run("Dose recalculation", "workflow.recalc", {}, "result"),
+  /** As Qt: running sequencing is a request to see the delivery sequence. */
+  async sequence(): Promise<boolean> {
+    const done = await run("Sequencing", "workflow.sequence", {}, "result");
+    if (done) showSequence();
+    return done;
+  },
   runAll: () => run("Running all steps", "workflow.run_all", {}, "result"),
 
   async refresh(): Promise<void> {

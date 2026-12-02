@@ -1,8 +1,9 @@
 // Build and test the GitHub Pages site in one command, as the CI does: the newest release tag as
 // /latest/ (a placeholder while releases have no web/), this checkout as /develop/, assembled into
-// <repo>/_site, served the way Pages does below a sub-path, then the landing page, the placeholder
-// and the notice file are fetched and web/e2e/pages.mjs runs against /develop/ (fresh profile,
-// real Pyodide backend, TG119, Stop, allowed hosts).
+// <repo>/_site, served the way Pages does below a sub-path, then the landing page, the placeholder,
+// the logos and the notice file are fetched, web/e2e/landing.mjs checks the landing page and
+// web/e2e/pages.mjs runs against /develop/ (fresh profile, real Pyodide backend, TG119, Stop,
+// allowed hosts).
 //
 //   node web/scripts/test_pages.mjs [--skip-wheels] [--install] [--latest <dir>] [--develop <dir>]
 //        [--out <dir>] [--prefix /pyRadPlan/] [--port 8080] [--no-smoke]
@@ -80,7 +81,7 @@ try {
       await new Promise((r) => setTimeout(r, 200));
     }
   }
-  for (const path of ["", "latest/", "develop/", "develop/THIRD_PARTY_NOTICES.txt", "develop/LICENSE.txt"]) {
+  for (const path of ["", "latest/", "develop/", "develop/THIRD_PARTY_NOTICES.txt", "develop/LICENSE.txt", "assets/pyradplan_logo_full_landscape.svg", "assets/dkfz_logo_blue.svg", "assets/dkfz_logo_white.svg"]) {
     const res = await fetch(base + path);
     console.log(`${res.ok ? "ok" : "FAIL"}: ${res.status} ${prefix}${path}`);
     failed ||= !res.ok;
@@ -89,11 +90,16 @@ try {
   for (const [what, needle] of [
     ["imprint link", "/legal/imprint.html"],
     ["privacy policy link", "/legal/privacy.html"],
+    ["launch button", 'id="launch"'],
     ["redirect countdown", 'id="redirect"'],
   ]) {
     const ok = landing.includes(needle);
     console.log(`${ok ? "ok" : "FAIL"}: landing page has the ${what}`);
     failed ||= !ok;
+  }
+  if (!args["no-smoke"]) {
+    const check = spawnSync(process.execPath, [join(web, "e2e", "landing.mjs"), base], { cwd: web, stdio: "inherit" });
+    failed ||= check.status !== 0;
   }
   if (!args["no-smoke"] && existsSync(join(out, "develop", "index.html"))) {
     const smoke = spawnSync(process.execPath, [join(web, "e2e", "pages.mjs"), `${base}develop/`, "--stop"], { cwd: web, stdio: "inherit" });
