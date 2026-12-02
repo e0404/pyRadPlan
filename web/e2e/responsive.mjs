@@ -1,6 +1,6 @@
 // Layout check of the main window at desktop, tablet and phone widths against the mock backend:
 // layout mode, default collapsed panels, no horizontal overflow, a usable viewer, dialogs and menus
-// inside the viewport, a DVH / QI window whose controls, plot and table can all be reached. Screenshots go to e2e/screenshots/responsive-*.png.
+// inside the viewport, an optimization status window with its plot and Stop button on screen, a DVH / QI window whose controls, plot and table can all be reached. Screenshots go to e2e/screenshots/responsive-*.png.
 // Usage: npm run e2e:responsive [-- --headed] [-- --chromium]
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -263,7 +263,14 @@ async function checkViewport({ name, layout, viewport, touch }) {
     await page.waitForFunction(() => document.querySelector('[data-testid="btn-stop"]')?.disabled);
     await tid("btn-optimize").click();
     await page.waitForFunction(() => document.querySelector('[data-testid="btn-stop"]')?.disabled);
-    if (await tid("opt-close").count()) await tid("opt-close").click();
+    const status = tid("opt-status-window");
+    await status.waitFor();
+    expect(await insideViewport(status), "optimization status window inside the viewport");
+    expect(await insideViewport(tid("opt-stop")), "optimization Stop button inside the viewport");
+    const objectivePlot = await tid("opt-plot").boundingBox();
+    expect(objectivePlot.height >= 150, `objective plot is usable (${Math.round(objectivePlot.width)}x${Math.round(objectivePlot.height)})`);
+    if (compactWindow(viewport)) await shot("opt-status");
+    await tid("opt-close").click();
     await tid("btn-dvh").click();
     const analysis = tid("analysis-window");
     await analysis.locator("canvas").waitFor({ state: "visible" });
