@@ -37,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A jaw with descending positions (upper edge first) is refused, and field-based photon beamlets refuse a beam limiting device with a collimator angle (`device_angle`), which they would have ignored
 - `plot_slice` labels its axes with the LPS coordinate plotted on each
 
+### Fixed
+
+- matRad machine files with several focus settings but no emittance data (e.g. HIT base data) can be loaded; before, the focus data were validated as one 2-D array and loading failed
+- Empty MATLAB strings in machine metadata (`description`, `created_by`, `last_modified_by`, `data_type`, `created_on`, `last_modified`) are read as an empty string or no date instead of failing validation
+
 ### Security
 
 - Downloaded model code (in the local models folder, a `local_dir` or the HuggingFace cache) runs only once trusted with `trust_model(...)` or `settings.ai.modelhub_trust_remote_code = True`, which now also records the code it loads, so it keeps running after the setting is switched off. Models you downloaded before need to be trusted once. Before, a downloaded folder passed as `local_dir` ran without asking. When the code of a trusted model changes, e.g. after an update from the Hub, loading is refused until it is trusted again
