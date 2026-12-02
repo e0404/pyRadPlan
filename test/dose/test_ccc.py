@@ -6,10 +6,11 @@ import pytest
 from pymatreader import read_mat
 import scipy.io
 import SimpleITK as sitk
+from scipy import sparse
 
 from pyRadPlan import PhotonPlan, generate_stf, settings
 from pyRadPlan.core.xp_utils import cupy_available, to_numpy
-from pyRadPlan.ct import create_ct
+from pyRadPlan.ct import CT, create_ct
 from pyRadPlan.cst import create_cst
 from pyRadPlan.dose import calc_dose_forward, calc_dose_influence
 from pyRadPlan.dose.engines import PhotonCollapsedConeEngine, get_available_engines, get_engine
@@ -23,6 +24,7 @@ from pyRadPlan.dose.engines._collapsed_cone import (
 from pyRadPlan.machines import load_from_name
 from pyRadPlan.machines.photons._collapsed_cone_fit import load_kernel
 from pyRadPlan.machines.photons._collapsed_cone_kernel import DEFAULT_KERNEL_FILE
+from pyRadPlan.scenarios import CTPhaseUncertainty, RangeUncertainty, ScenarioSet, SetupUncertainty
 
 
 def _skip_unavailable(name):
@@ -377,3 +379,94 @@ def test_engine_backend_matches_numpy(
     assert ref.max() > 0
     assert np.all(np.isfinite(dose)) and np.all(dose >= 0)
     np.testing.assert_allclose(dose, ref, rtol=0, atol=1e-5 * ref.max())
+
+
+def _scenario_set(*, setup=None, range_=None, ct_phase=None, phases=(0,)):
+    """Scenario set of the given setup shifts, range shifts and CT phases."""
+    dims = (
+        CTPhaseUncertainty(phases=list(phases), probabilities=[1.0 / len(phases)] * len(phases)),
+        SetupUncertainty(),
+        RangeUncertainty(),
+    )
+    points = {}
+    if setup is not None:
+        points["setup"] = np.asarray(setup, dtype=float)
+    if range_ is not None:
+        points["range"] = np.asarray(range_, dtype=float)
+    if ct_phase is not None:
+        points["ct_phase"] = np.asarray(ct_phase, dtype=float)
+    return ScenarioSet.from_points(dims, points)
+
+
+def _dij_slots(ct, cst, pln, scenarios=None):
+    """Dose influence matrices of all scenario slots, as dense arrays."""
+    stf = generate_stf(ct, cst, pln)
+    dij = calc_dose_influence(ct, cst, stf, pln, scenarios=scenarios)
+    return stf, dij, [sparse.csc_array(d).toarray() for d in dij.physical_dose]
+
+
+def test_dij_small_box(water_box):
+    """The dose influence matrix is non-negative, finite and non-empty for every bixel."""
+    ct, cst = water_box
+    pln = _plan(6.0, 12.0, [0.0])
+    stf = generate_stf(ct, cst, pln)
+    dij = calc_dose_influence(ct, cst, stf, pln)
+    d = sparse.csc_array(dij.physical_dose.flat[0])
+    assert d.shape == (np.prod(ct.size), stf.total_number_of_bixels)
+    assert d.nnz > 0 and np.all(np.isfinite(d.data)) and np.all(d.data >= 0)
+    assert np.all(np.asarray(d.sum(axis=0)).ravel() > 0)
+
+
+def test_hardening_correction_disabled(water_box):
+    """Without the hardening correction the TERMA uses the machine attenuation and no beta."""
+    ct, cst = water_box
+    pln = _plan(6.0, 12.0, [0.0], hardening_correction=False)
+    stf = generate_stf(ct, cst, pln)
+    engine = get_engine(pln)
+    engine.calc_dose_influence(ct, cst, stf)
+    machine = load_from_name("photons", "Generic")
+    params = next(iter(engine._energy_params.values()))
+    assert params["beta"] == 0
+    assert params["mu0"] == machine.get_kernel_by_energy(6.0).m
+
+    enabled = get_engine(_plan(6.0, 12.0, [0.0]))
+    enabled.calc_dose_influence(ct, cst, stf)
+    assert next(iter(enabled._energy_params.values()))["beta"] > 0
+
+
+def test_multi_scenario_dij_matches_single_scenarios(heterogeneous_water_box):
+    """Each setup and range scenario of a dij equals the same scenario computed alone."""
+    ct, cst = heterogeneous_water_box
+    pln = _plan(6.0, 24.0, [0.0])
+    setup = [(0.0, 0.0, 0.0), (6.0, 0.0, 6.0), (0.0, 0.0, 0.0)]
+    range_ = [(0.0, 0.0), (0.0, 0.0), (3.0, 5.0)]
+    _, _, slots = _dij_slots(ct, cst, pln, _scenario_set(setup=setup, range_=range_))
+    assert len(slots) == 3
+
+    for s, (shift, rng) in enumerate(zip(setup, range_)):
+        _, _, ref = _dij_slots(ct, cst, pln, _scenario_set(setup=[shift], range_=[rng]))
+        assert slots[s].max() > 0
+        np.testing.assert_allclose(slots[s], ref[0], rtol=0, atol=1e-6 * ref[0].max())
+        if s > 0:
+            assert np.abs(slots[s] - slots[0]).max() > 1e-3 * slots[0].max()
+
+
+@pytest.mark.parametrize("beam_forward", [True, False])
+def test_multi_ct_scenario_forward(beam_forward):
+    """Forward doses of a two-phase CT follow each phase and equal the single-phase calculation."""
+    ct0, cst = _water_box(16, 6.0, 4)
+    ct1, _ = _water_box(16, 6.0, 4, low_density_rows=slice(6, 9))
+    ct2 = CT(cube_hu=sitk.JoinSeries([ct0.cube_hu, ct1.cube_hu]))
+    assert ct2.num_of_ct_scen == 2
+    pln = _plan(6.0, 24.0, [0.0], beam_forward=beam_forward)
+    stf = generate_stf(ct0, cst, pln)
+    w = np.linspace(0.5, 1.5, stf.total_number_of_bixels)
+    scen_set = _scenario_set(ct_phase=[0, 1], phases=(0, 1))
+
+    result = calc_dose_forward(ct2, cst, stf, pln, w, scenarios=scen_set)
+    doses = [sitk.GetArrayFromImage(q.values) for q in result.scenario.physical_dose]
+    assert len(doses) == 2
+    for phase, ct in enumerate((ct0, ct1)):
+        ref = sitk.GetArrayFromImage(calc_dose_forward(ct, cst, stf, pln, w).physical_dose.values)
+        np.testing.assert_allclose(doses[phase], ref, rtol=0, atol=1e-6 * ref.max())
+    assert np.abs(doses[1] - doses[0]).max() > 1e-3 * doses[0].max()
