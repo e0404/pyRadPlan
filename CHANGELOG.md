@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Packaging: license declared as SPDX `BSD-3-Clause` instead of the deprecated classifier (removes the setuptools warning on install); requires setuptools >= 77
 - Web version on phones: the Plan panel comes before the slice viewer, right after the workflow
 - Web version on touch screens: a finger dragged over the slice viewer scrolls the page instead of moving the image, and a pinch zooms the image around the pinch position (the page itself is not zoomed). Dragging a beam source marker still rotates the beam, and a double tap resets the view
 
