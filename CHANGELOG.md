@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Packaging: license declared as SPDX `BSD-3-Clause` instead of the deprecated classifier (removes the setuptools warning on install); requires setuptools >= 77
+
 ## [0.10.1] - 2026-12-01
 
 ### Added
