@@ -11,10 +11,12 @@ References
 .. [2] Bortfeld, Schlegel, Rhein, Med. Phys. 20, 311 (1993)
 """
 
+from typing import Callable, Optional
+
 import array_api_compat
 import numpy as np
 
-from pyRadPlan.core.xp_utils import erf, interp1d, scatter
+from pyRadPlan.core.xp_utils import ArrayBackendGridInterpolator, erf, interp1d, scatter
 from pyRadPlan.core.xp_utils.typing import Array
 from pyRadPlan.machines import PhotonCollapsedConeKernel
 from pyRadPlan.machines.photons._collapsed_cone_fit import _fminbnd
@@ -90,9 +92,11 @@ def calc_terma(
     geo_dists: Array,
     iso_lat_dists: Array,
     beta: float = 0.0,
+    lateral_fluence: Optional[Callable[[Array, Array], Array]] = None,
+    lateral_reach: Optional[float] = None,
 ) -> Array:
     """
-    TERMA of a bixel per unit bixel weight.
+    TERMA of a bixel or field per unit weight.
 
     The depths and distances are arrays of one namespace and device; the TERMA is computed
     there in double precision.
@@ -117,11 +121,18 @@ def calc_terma(
         Lateral distances ``(n, 2)`` (x, z) to the ray in the isocenter plane [mm].
     beta : float
         Hardening coefficient [1/mm] of the attenuation ``mu / (1 + beta d)``.
+    lateral_fluence : Callable, optional
+        Lateral fluence of a field (see :func:`field_fluence`), evaluated at the lateral
+        distances ``(lat_x, lat_z)`` to the ray in the isocenter plane instead of the
+        bixel square; ``bixel_width`` is then not used.
+    lateral_reach : float, optional
+        Half extent [mm] of the support of ``lateral_fluence``; voxels beyond it get no
+        TERMA. Required with ``lateral_fluence``.
 
     Returns
     -------
     Array
-        TERMA per unit bixel weight on the voxels.
+        TERMA per unit weight on the voxels.
     """
     xp = array_api_compat.array_namespace(rad_depths, geo_dists, iso_lat_dists)
     device = array_api_compat.device(rad_depths)
@@ -140,13 +151,18 @@ def calc_terma(
 
     # Beyond 10 sigma from the bixel edge the penumbra factor is below 1e-23: the expensive
     # erf terms are only evaluated on the voxels within that range
-    reach = half_width + 10 * float(sigma)
+    if lateral_fluence is None:
+        reach = half_width + 10 * float(sigma)
+    elif lateral_reach is None:
+        raise ValueError("lateral_reach is required with lateral_fluence.")
+    else:
+        reach = float(lateral_reach)
     lat_x = iso_lat_dists[:, 0]
     lat_z = iso_lat_dists[:, 1]
     sel = xp.nonzero((xp.abs(lat_x) < reach) & (xp.abs(lat_z) < reach))[0]
     lat_x = xp.take(lat_x, sel)
     lat_z = xp.take(lat_z, sel)
-    psi = edge(lat_x) * edge(lat_z)
+    psi = edge(lat_x) * edge(lat_z) if lateral_fluence is None else lateral_fluence(lat_x, lat_z)
     r = xp.sqrt((float(ray_pos[0]) + lat_x) ** 2 + (float(ray_pos[2]) + lat_z) ** 2)
     # Radial primary fluence of the machine at the voxel's position in the isocenter plane
     psi = psi * interp1d(r, fluence[:, 0], fluence[:, 1], left=0.0, right=0.0)
@@ -162,6 +178,62 @@ def calc_terma(
     values = xp.where(valid & xp.isfinite(values), values, 0.0)
     terma = xp.zeros(rad_depths.shape, dtype=dtype, device=device)
     return scatter(terma, sel, values)
+
+
+def field_fluence(
+    mask: np.ndarray, grid: np.ndarray, sigma: float, xp, device=None
+) -> tuple[Callable[[Array, Array], Array], float]:
+    """
+    Lateral fluence of a field: its mask convolved with the Gaussian penumbra.
+
+    The separable convolution is done on a grid padded by 5 sigma with normalized Gaussian
+    kernels, so that the interior of a uniform field stays 1. The fluence is evaluated by
+    bilinear interpolation and is zero outside of the padded grid.
+
+    Parameters
+    ----------
+    mask : np.ndarray
+        Field mask ``(n, n)`` with the axes (x, z) of the beam's eye view.
+    grid : np.ndarray
+        Uniformly spaced coordinates [mm] of the mask samples along both axes.
+    sigma : float
+        Penumbra sigma [mm].
+    xp : module
+        Array namespace of the result.
+    device : optional
+        Device of the result.
+
+    Returns
+    -------
+    tuple[Callable, float]
+        Function of the lateral distances ``(lat_x, lat_z)`` returning the fluence, and the
+        half extent [mm] of the padded grid.
+    """
+    mask = np.asarray(mask, dtype=np.float64)
+    grid = np.asarray(grid, dtype=np.float64)
+    res = float(grid[1] - grid[0])
+    pad = int(np.ceil(5 * float(sigma) / res)) if sigma > 0 else 0
+    n = grid.shape[0] + 2 * pad
+    coords = grid[0] + res * np.arange(-pad, grid.shape[0] + pad)
+
+    kernel = np.exp(-0.5 * (res * np.arange(-pad, pad + 1) / max(float(sigma), 1e-12)) ** 2)
+    kernel = kernel / kernel.sum()
+    offset = np.arange(n)[:, None] - np.arange(n)[None, :]
+    smoothing = np.where(np.abs(offset) <= pad, kernel[np.clip(offset + pad, 0, 2 * pad)], 0.0)
+
+    padded = np.zeros((n, n))
+    padded[pad : n - pad, pad : n - pad] = mask
+    smoothing = xp.asarray(smoothing, device=device)
+    fluence = xp.matmul(
+        smoothing, xp.matmul(xp.asarray(padded, device=device), xp.matrix_transpose(smoothing))
+    )
+    axis = xp.asarray(coords, device=device)
+    interpolator = ArrayBackendGridInterpolator((axis, axis), fluence)
+
+    def evaluate(lat_x: Array, lat_z: Array) -> Array:
+        return xp.astype(interpolator(xp.stack([lat_x, lat_z], axis=-1)), xp.float64, copy=False)
+
+    return evaluate, float(np.max(np.abs(coords)))
 
 
 def terma_depth_factor(mu: float, beta: float, depths: Array) -> Array:

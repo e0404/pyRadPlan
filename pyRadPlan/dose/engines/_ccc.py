@@ -27,6 +27,7 @@ from ._collapsed_cone import (
     analytical_depth_dose,
     broad_field_depth_dose,
     calc_terma,
+    field_fluence,
     cone_directions,
     fit_hardening,
     tilt_directions,
@@ -56,6 +57,8 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
     tilted along the beam axis or the bixel's ray. The absolute dose is normalized to the
     analytical SVD pencil beam depth dose [2]_ of the machine at a reference depth in water.
 
+    Field shape beamlets (e.g. of sequenced plans) are supported: the lateral fluence of a
+    field ray is its mask convolved with the Gaussian penumbra instead of the bixel square.
     TERMA and transport use Array API operations only and run in the engine's array
     namespace and device (NumPy, CuPy, PyTorch), see ``settings.xp``.
 
@@ -213,6 +216,11 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
             return False, checks[0][1]
         return True, " ".join(dict.fromkeys(msg for msg in matching if msg))
 
+    @staticmethod
+    def _is_field_beam(beam: Any) -> bool:
+        """Whether a beam of the stf has a field shape beamlet."""
+        return any(isinstance(b, FieldShape) for ray in beam.rays for b in ray.beamlets)
+
     def _init_dose_calc(
         self, ct: CT, cst: StructureSet, stf: SteeringInformation
     ) -> dict[str, Any]:
@@ -236,13 +244,7 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
         dict
             The dose influence matrix dictionary.
         """
-        for beam in stf.beams:
-            for ray in beam.rays:
-                if any(isinstance(b, FieldShape) for b in ray.beamlets):
-                    raise ValueError(
-                        f"Field based dose calculation is not supported by the {self.name} engine."
-                    )
-        if len({beam.bixel_width for beam in stf.beams}) > 1:
+        if len({beam.bixel_width for beam in stf.beams if not self._is_field_beam(beam)}) > 1:
             raise ValueError("Different bixel widths per beam are not supported!")
 
         dij = super()._init_dose_calc(ct, cst, stf)
@@ -404,11 +406,23 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
             and the cone directions tilted along the beam axis in ``beam_info["ccc"]``.
         """
         # The rays select the voxels within the scatter cut-off, since dose is transported
-        # there; the half-diagonal of the bixel is added as in the SVD pencil beam engine
-        bixel_width = stf.beams[i].bixel_width
+        # there; the half-diagonal of the bixel or field is added as in the SVD pencil beam
+        # engine
+        field_shapes = {
+            (j, k): beamlet
+            for j, ray in enumerate(stf.beams[i].rays)
+            for k, beamlet in enumerate(ray.beamlets)
+            if isinstance(beamlet, FieldShape)
+        }
+        if field_shapes:
+            extent = max(
+                PhotonPencilBeamSVDEngine._open_field_extent(b) for b in field_shapes.values()
+            )
+        else:
+            extent = stf.beams[i].bixel_width
         self._effective_lateral_cutoff = max(
             self.geometric_lateral_cutoff, self.scatter_cutoff
-        ) + bixel_width / np.sqrt(2)
+        ) + extent / np.sqrt(2)
 
         beam_info = super()._init_beam(beam_info, ct, cst, stf, i)
         beam_info["effective_lateral_cut_off"] = self._effective_lateral_cutoff
@@ -425,8 +439,30 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
             **self._get_energy_params(kernel),
             "rot_mat_t": rot_mat_t,
             "beam_dirs": self._tilted_directions(rot_mat_t, np.array([0.0, 1.0, 0.0])),
+            "field_extent": extent if field_shapes else None,
+            "field_masks": self._common_field_masks(field_shapes, extent),
         }
         return beam_info
+
+    @staticmethod
+    def _common_field_masks(
+        field_shapes: dict[tuple[int, int], FieldShape], extent: float
+    ) -> dict[tuple[int, int], tuple[np.ndarray, np.ndarray]]:
+        """
+        Masks of the field shapes of a beam on a common symmetric grid.
+
+        The grid has the finest resolution of the shapes and spans their open extent. The
+        masks are transposed to the axes (BEV x, BEV z), as in the SVD pencil beam engine.
+        """
+        if not field_shapes:
+            return {}
+        res = min(float(b.resolution) for b in field_shapes.values())
+        limit = max(int(np.ceil(extent / (2 * res))), 1)
+        grid = res * np.arange(-limit, limit + 1)
+        return {
+            key: (grid, np.ascontiguousarray(b.resample(new_grid=grid).mask.T))
+            for key, b in field_shapes.items()
+        }
 
     def _init_ray(self, beam_info: dict, j: int) -> dict:
         """
@@ -454,6 +490,15 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
         else:
             ray_dir = to_numpy(ray["target_point_bev"]) - to_numpy(ray["source_point_bev"])
             ray["ccc_dirs"] = self._tilted_directions(params["rot_mat_t"], ray_dir)
+
+        masks = [params["field_masks"].get((j, k)) for k in range(len(ray["beamlets"]))]
+        masks = [m for m in masks if m is not None]
+        if masks:
+            # Beamlets on one ray share one field, the product of their masks as in the SVD
+            # pencil beam engine
+            grid = masks[0][0]
+            mask = np.prod([m[1] for m in masks], axis=0)
+            ray["ccc_field"] = field_fluence(mask, grid, params["sigma"], self.xp, self.device)
         return ray
 
     def _apply_scenario_to_ray(self, ray: dict, scenario: Scenario) -> dict:
@@ -496,6 +541,7 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
             self._as_xp(ray["geo_depths"]),
             self._as_xp(ray["iso_lat_dists"]),
             params["beta"],
+            *ray.get("ccc_field", (None, None)),
         )
 
     def _subscripts(self, ix: Array) -> tuple[Array, Array, Array]:
@@ -623,7 +669,7 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
                 dose,
                 curr_ray["rad_depths"],
                 curr_ray["radial_dist_sq"],
-                bixel_width=curr_ray["bixel_width"],
+                bixel_width=curr_ray["ccc"]["field_extent"] or curr_ray["bixel_width"],
             )
         return bixel
 

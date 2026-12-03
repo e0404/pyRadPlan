@@ -176,7 +176,9 @@ one line:
        density, so it models heterogeneities better than the pencil beam. The absolute dose is
        normalized to the SVD pencil beam depth dose of the machine. TERMA and transport use
        Array API operations only and run on the configured array backend (NumPy, CuPy,
-       PyTorch); forward calculations transport each beam once (``beam_forward``).
+       PyTorch); forward calculations transport each beam once (``beam_forward``). Field shape
+       beamlets (e.g. sequenced plans) are supported: the mask convolved with the penumbra
+       gives the lateral TERMA fluence.
    * - ``"HongPB"``
      - Hong's particle pencil-beam model. Reference implementation for protons/ions.
    * - ``"FRED"``
