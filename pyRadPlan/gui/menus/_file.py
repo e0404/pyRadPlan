@@ -11,9 +11,9 @@ from __future__ import annotations
 import os
 from typing import Optional, get_args
 
-from PySide6.QtCore import Signal
-from PySide6.QtGui import QAction, QActionGroup
-from PySide6.QtWidgets import QMenu, QWidget
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import QMenu, QMenuBar, QWidget
 
 from pyRadPlan._settings import GuiSettings, GuiUiMode, get_settings
 from pyRadPlan.core import user_base_data_dir
@@ -23,12 +23,81 @@ from pyRadPlan.io import list_phantoms
 
 from ._base_data import open_folder_in_browser
 from ._settings import apply_settings_values
+from ._view import _palette_dark
 
 #: Tooltip per GUI presentation mode (``settings.gui.ui_mode``).
 _UI_MODE_TIPS = {
     "default": "Show every control",
     "educational": "Reduce the widgets to the basic operations (e.g. beam angles) for teaching",
 }
+
+#: While nothing is loaded, File > Open Example Phantom > TG119 is highlighted as the place to
+#: start (as in the web version's ``menuModel.ts``).
+START_HINT_PHANTOM = "TG119"
+START_HINT_TIP = "Start here: open an example phantom, e.g. TG119"
+
+
+def _hint_color(widget: QWidget) -> QColor:
+    # The web version's --accent (light / dark); the palette's highlight is the system
+    # accent color, which can be anything.
+    return QColor("#2a82da" if _palette_dark(widget.palette()) else "#005fb8")
+
+
+def _hint_icon(widget: QWidget) -> QIcon:
+    pixmap = QPixmap(12, 12)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(_hint_color(widget))
+    painter.drawEllipse(2, 2, 8, 8)
+    painter.end()
+    return QIcon(pixmap)
+
+
+def _mark_start_hint(action: QAction, on: bool, widget: QWidget) -> None:
+    font = action.font()
+    font.setBold(on)
+    action.setFont(font)
+    action.setIcon(_hint_icon(widget) if on else QIcon())
+
+
+class StartHintMenuBar(QMenuBar):
+    """Menu bar that tints one entry (the *File* menu while nothing is loaded).
+
+    Style sheets can only style all menu bar entries at once, so the tint is painted over
+    the entry, which works with every style.
+    """
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._hint_action: Optional[QAction] = None
+
+    @property
+    def hint_action(self) -> Optional[QAction]:
+        """The highlighted entry, or None."""
+        return self._hint_action
+
+    def set_hint_action(self, action: Optional[QAction]) -> None:
+        """Highlight *action* (an entry of this menu bar), or nothing for None."""
+        self._hint_action = action
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().paintEvent(event)
+        action = self._hint_action
+        if action is None or not action.isVisible():
+            return
+        rect = self.actionGeometry(action)
+        if rect.isEmpty():
+            return
+        color = _hint_color(self)
+        tint = QColor(color)
+        tint.setAlpha(70)
+        painter = QPainter(self)
+        painter.fillRect(rect, tint)
+        painter.fillRect(rect.left(), rect.bottom() - 1, rect.width(), 2, color)
+        painter.end()
 
 
 class FileMenu(QMenu):
@@ -52,6 +121,8 @@ class FileMenu(QMenu):
 
     #: Emitted with the new mode name after a UI mode was picked in this menu.
     ui_mode_changed = Signal(str)
+    #: Emitted when the start hint (nothing loaded yet) appears or disappears.
+    start_hint_changed = Signal(bool)
 
     def __init__(
         self,
@@ -62,6 +133,7 @@ class FileMenu(QMenu):
         super().__init__("&File", parent)
         self._ws = workspace
         self._wf = workflow_widget
+        self._start_hint = not self._ws.has("ct")
 
         self._act_load_file = self.addAction("Load File…")
         self._act_load_file.triggered.connect(self._wf.load_file)
@@ -118,8 +190,25 @@ class FileMenu(QMenu):
 
         self._ws.workspace_changed.connect(self._refresh)
         self._refresh([])
+        self._show_start_hint()
+
+    @property
+    def start_hint(self) -> bool:
+        """Whether Open Example Phantom is highlighted as the place to start (nothing loaded)."""
+        return self._start_hint
+
+    def _show_start_hint(self) -> None:
+        _mark_start_hint(self._phantom_menu.menuAction(), self._start_hint, self)
+        for action in (self.menuAction(), self._phantom_menu.menuAction()):
+            action.setToolTip(START_HINT_TIP if self._start_hint else "")
+        self._rebuild_phantom_menu()
 
     def _refresh(self, _changed_keys: list) -> None:
+        start_hint = not self._ws.has("ct")
+        if start_hint != self._start_hint:
+            self._start_hint = start_hint
+            self._show_start_hint()
+            self.start_hint_changed.emit(start_hint)
         # Each save action needs its object present; Save Workspace anchors on the CT.
         self._act_save_plan.setEnabled(self._ws.has("pln"))
         self._act_save_dij.setEnabled(self._ws.has("dij"))
@@ -141,6 +230,8 @@ class FileMenu(QMenu):
             action.setData(name)
             if entry.source == "bundled":
                 action.setToolTip("Shipped with pyRadPlan")
+                if self._start_hint and name == START_HINT_PHANTOM:
+                    _mark_start_hint(action, True, self)
             else:
                 action.setToolTip(str(entry.path))
             action.triggered.connect(lambda checked=False, n=name: self._wf.load_phantom(n))

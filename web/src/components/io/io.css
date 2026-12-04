@@ -401,9 +401,12 @@ table.qt.selectable tbody tr.problem.selected {
   gap: 8px;
 }
 
+/* Scales down with the card on narrow screens, at most 96 px high as in the Qt splash. */
 .qt-splash .splash-logo {
-  height: 96px;
-  align-self: center;
+  width: 100%;
+  height: auto;
+  max-height: 96px;
+  object-fit: contain;
   margin-bottom: 12px;
 }
 
@@ -425,6 +428,11 @@ table.qt.selectable tbody tr.problem.selected {
   color: var(--danger);
 }
 
+.splash-warning {
+  color: var(--warn-text);
+  font-size: 12px;
+}
+
 .dialog.wide .body {
   flex: 1;
   min-height: 0;
@@ -432,4 +440,27 @@ table.qt.selectable tbody tr.problem.selected {
 
 .main-window .splash {
   background: var(--window);
+}
+
+.dialog.quickstart-dialog {
+  font-size: 1.15em;
+  line-height: 1.5;
+}
+
+.quickstart-note {
+  border-left: 3px solid var(--accent);
+  padding-left: 10px;
+}
+
+.splash-memory.warn,
+.status-memory.warn {
+  color: var(--warn-text);
+}
+
+/* Where to start while nothing is loaded: File > Open Example Phantom > TG119. */
+.menubar .menu > button.start-hint,
+.menu-popup .item.start-hint {
+  background: var(--accent-soft);
+  box-shadow: inset 0 -2px 0 var(--accent);
+  font-weight: 600;
 }

@@ -15,6 +15,7 @@ import { registerPendingSource } from "../../store/pendingChanges";
 import { setDraftBeams } from "../../store/revisions";
 import { registerBeamEditor } from "../../store/viewerSlice";
 import { useUiMode } from "../../store/uiMode";
+import { useLayoutMode } from "../common";
 import {
   applyPlanChanges,
   errorText,
@@ -102,6 +103,7 @@ export function PlanWidget() {
   const profileGrid = useApp((s) => s.state?.options?.default_plan.dose_grid_resolution ?? null);
   const detail = usePlanStore((s) => s.detail);
   const educational = useUiMode((s) => s.uiMode === "educational");
+  const phone = useLayoutMode() === "phone";
 
   const appliedKey = JSON.stringify([plan, detail, profileGrid]);
   // Rebuilt only when the applied plan (not just the state object) changes.
@@ -492,6 +494,84 @@ export function PlanWidget() {
     </button>
   );
 
+  // Phones give each angle list its own row: wrapping the single row separates the couch label from its field.
+  const gantryInput = (
+    <input
+      type="text"
+      className={`fill ${mod("gantry")}`}
+      value={draft.gantry}
+      onChange={(e) => setGantryText(e.currentTarget.value)}
+      onBlur={commitGantry}
+      onKeyDown={(e) => e.key === "Enter" && commitGantry()}
+      title={"Gantry angles in the matRad coordinate system.\nEvery gantry angle defines a beam; separate angles by blanks."}
+      data-testid="plan-gantry"
+    />
+  );
+  const couchInput = (
+    <input
+      type="text"
+      className={`fill ${mod("couch")}`}
+      value={draft.couch}
+      onChange={(e) => update({ couch: e.currentTarget.value })}
+      title={
+        "Couch angles in the matRad coordinate system.\nEvery couch angle belongs to a gantry angle; separate angles by blanks.\nThe field follows the gantry angles: a single couch angle is repeated for\nadded beams, otherwise an added beam gets a couch angle of 0."
+      }
+      data-testid="plan-couch"
+    />
+  );
+  const beamsSpin = (
+    <span className={`spin beams${beamCount === null ? " disabled" : ""}`} title={beamCount === null ? "Gantry angles are not a valid list of numbers." : NUM_BEAMS_TOOLTIP}>
+      <input
+        type="text"
+        inputMode="numeric"
+        value={beamsText ?? String(beamCount ?? "")}
+        disabled={beamCount === null || disabled}
+        data-testid="plan-num-beams"
+        onChange={(e) => setBeamsText(e.currentTarget.value)}
+        onBlur={() => {
+          if (beamsText !== null && Number(beamsText) > 0 && Number(beamsText) !== beamCount) setBeamCount(Number(beamsText));
+          else setBeamsText(null);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+          if ((e.key === "ArrowUp" || e.key === "ArrowDown") && beamCount) {
+            e.preventDefault();
+            setBeamCount(beamCount + (e.key === "ArrowUp" ? 1 : -1));
+          }
+        }}
+      />
+      <span className="suffix">beams</span>
+      <span className="spin-btns">
+        <button type="button" tabIndex={-1} disabled={!beamCount || disabled} onClick={() => beamCount && setBeamCount(beamCount + 1)} aria-label="More beams">
+          ▴
+        </button>
+        <button type="button" tabIndex={-1} disabled={!beamCount || disabled} onClick={() => beamCount && setBeamCount(beamCount - 1)} aria-label="Fewer beams">
+          ▾
+        </button>
+      </span>
+    </span>
+  );
+  const presetButton = (
+    <MenuButton
+      label="Choose preset…"
+      items={presetItems}
+      disabled={disabled || !presetItems.length}
+      title={"Set gantry and couch angles from a preset;\npresets typical for the radiation mode are listed first."}
+      testId="plan-presets"
+      onPick={(name) => {
+        const p = options?.beam_presets.find((x) => x.name === name);
+        if (p) update({ gantry: formatNumberList(p.gantry_angles), couch: formatNumberList(p.couch_angles) });
+      }}
+    />
+  );
+  const aiButton = (
+    <span className="tip-wrap" title={aiStatus.available ? "Suggest gantry/couch angles using an LLM" : (aiStatus.reason ?? "")}>
+      <button type="button" className="btn" disabled={!aiStatus.available || disabled} data-testid="plan-ai-beams">
+        ✨ AI
+      </button>
+    </span>
+  );
+
   const problemProps: ProblemProps = draft.problemProps[draft.problem] ?? { values: {}, solver: null };
 
   return (
@@ -585,78 +665,32 @@ export function PlanWidget() {
             { adv: "fractions" },
           )}
 
-          {row(
-            "Gantry angles [deg]:",
-            <div className="row">
-              <input
-                type="text"
-                className={`fill ${mod("gantry")}`}
-                value={draft.gantry}
-                onChange={(e) => setGantryText(e.currentTarget.value)}
-                onBlur={commitGantry}
-                onKeyDown={(e) => e.key === "Enter" && commitGantry()}
-                title={"Gantry angles in the matRad coordinate system.\nEvery gantry angle defines a beam; separate angles by blanks."}
-                data-testid="plan-gantry"
-              />
-              <span className="nowrap">Couch angles [deg]:</span>
-              <input
-                type="text"
-                className={`fill ${mod("couch")}`}
-                value={draft.couch}
-                onChange={(e) => update({ couch: e.currentTarget.value })}
-                title={
-                  "Couch angles in the matRad coordinate system.\nEvery couch angle belongs to a gantry angle; separate angles by blanks.\nThe field follows the gantry angles: a single couch angle is repeated for\nadded beams, otherwise an added beam gets a couch angle of 0."
-                }
-                data-testid="plan-couch"
-              />
-              <span className={`spin beams${beamCount === null ? " disabled" : ""}`} title={beamCount === null ? "Gantry angles are not a valid list of numbers." : NUM_BEAMS_TOOLTIP}>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={beamsText ?? String(beamCount ?? "")}
-                  disabled={beamCount === null || disabled}
-                  data-testid="plan-num-beams"
-                  onChange={(e) => setBeamsText(e.currentTarget.value)}
-                  onBlur={() => {
-                    if (beamsText !== null && Number(beamsText) > 0 && Number(beamsText) !== beamCount) setBeamCount(Number(beamsText));
-                    else setBeamsText(null);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") e.currentTarget.blur();
-                    if ((e.key === "ArrowUp" || e.key === "ArrowDown") && beamCount) {
-                      e.preventDefault();
-                      setBeamCount(beamCount + (e.key === "ArrowUp" ? 1 : -1));
-                    }
-                  }}
-                />
-                <span className="suffix">beams</span>
-                <span className="spin-btns">
-                  <button type="button" tabIndex={-1} disabled={!beamCount || disabled} onClick={() => beamCount && setBeamCount(beamCount + 1)} aria-label="More beams">
-                    ▴
-                  </button>
-                  <button type="button" tabIndex={-1} disabled={!beamCount || disabled} onClick={() => beamCount && setBeamCount(beamCount - 1)} aria-label="Fewer beams">
-                    ▾
-                  </button>
-                </span>
-              </span>
-              <MenuButton
-                label="Choose preset…"
-                items={presetItems}
-                disabled={disabled || !presetItems.length}
-                title={"Set gantry and couch angles from a preset;\npresets typical for the radiation mode are listed first."}
-                testId="plan-presets"
-                onPick={(name) => {
-                  const p = options?.beam_presets.find((x) => x.name === name);
-                  if (p) update({ gantry: formatNumberList(p.gantry_angles), couch: formatNumberList(p.couch_angles) });
-                }}
-              />
-              <span className="tip-wrap" title={aiStatus.available ? "Suggest gantry/couch angles using an LLM" : (aiStatus.reason ?? "")}>
-                <button type="button" className="btn" disabled={!aiStatus.available || disabled} data-testid="plan-ai-beams">
-                  ✨ AI
-                </button>
-              </span>
-            </div>,
-            { span: true },
+          {phone ? (
+            <>
+              {row("Gantry angles [deg]:", <div className="row">{gantryInput}</div>)}
+              {row("Couch angles [deg]:", <div className="row">{couchInput}</div>)}
+              {row(
+                "",
+                <div className="row">
+                  {beamsSpin}
+                  {presetButton}
+                  {aiButton}
+                </div>,
+              )}
+            </>
+          ) : (
+            row(
+              "Gantry angles [deg]:",
+              <div className="row">
+                {gantryInput}
+                <span className="nowrap">Couch angles [deg]:</span>
+                {couchInput}
+                {beamsSpin}
+                {presetButton}
+                {aiButton}
+              </div>,
+              { span: true },
+            )
           )}
 
           {row(

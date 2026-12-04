@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `photonSingleBixel` steering generator accepts `beam_sequences` (one `BeamSequence` per beam), so a sequenced plan or a field defined by hand can be recomputed with the field-based forward dose calculation. Segments with moving leaves or jaws are sampled at intermediate states
 - `pyRadPlan.plot_aperture_info` plots the MLC segments of a sequenced plan per beam, shaded by their weight, optionally with the optimized and the delivered fluence and dose next to each other. `pyRadPlan.plot_dose_comparison` plots two dose distributions and their difference on one slice
 - GUI: photon plans can be sequenced. The plan panel has "Run sequencing" with a sequencer selection and its settings, the workflow panel a "Run Sequencing" button that sequences the current result, and "Show Sequence" in the Visualization panel opens the sequence viewer: per beam the MLC segments with playback, the delivered and the optimized fluence and their difference, and overlays of the leaf boundaries, the bixel grid and the target outline. The sequenced doses can be selected like any other quantity. `pyRadPlan.gui.launch_sequence_viewer` opens the viewer from a script. A saved workspace keeps the sequence of a result; Save Result does not export it yet
-- Web version: sequencing as in the desktop GUI, with the same settings, the "Run Sequencing" button and the sequence viewer
+- Web version: sequencing as in the desktop GUI, with the same settings, the "Run Sequencing" button and the sequence viewer, which fills the screen on phones and in short browser windows
 
 ### Changed
 
@@ -41,10 +41,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Steering generators warn about and ignore `prop_stf` entries they do not have; before, the warning never appeared and the value was stored unused
 - A jaw with descending positions (upper edge first) is refused, and field-based photon beamlets refuse a beam limiting device with a collimator angle (`device_angle`), which they would have ignored
 - `plot_slice` labels its axes with the LPS coordinate plotted on each
+- Packaging: license declared as SPDX `BSD-3-Clause` instead of the deprecated classifier (removes the setuptools warning on install); requires setuptools >= 77
+- Web version on phones: the Plan panel comes before the slice viewer, right after the workflow
+- Web version on touch screens: a finger dragged over the slice viewer scrolls the page instead of moving the image, and a pinch zooms the image around the pinch position (the page itself is not zoomed). Dragging a beam source marker still rotates the beam, and a double tap resets the view
+
+### Fixed
+
+- Web version on phones: the gantry and couch angles of the plan form each have their own labelled row; before, the couch angle label could end up in the field column between the two fields ([#81](https://github.com/e0404/pyRadPlan/issues/81))
+- Web version on phones and in short browser windows (below 720 px wide or 600 px high, e.g. a phone in landscape): the DVH / QI window fills the screen and scrolls, so the controls, the DVH plot and the QI table can all be reached; before, the controls were cut off at the right and the plot and table were squeezed or hidden ([#81](https://github.com/e0404/pyRadPlan/issues/81))
+- Web version on phones and in short browser windows: the Optimization Status window is pinned to the top and its objective plot shrinks to the screen height, so Pause and Stop stay reachable; before, they were cut off below the screen on a phone in landscape
+- Web version on a phone in landscape: the slice viewer takes the visible height instead of sharing it with the logo and the visualization panel
+- Web version on phones: the dose grid resolution fields wrap onto a second line instead of being squeezed until their numbers no longer fit
+- Web version on phones: the logo on the loading screen is scaled to fit the loading screen box
 
 ### Security
 
 - Downloaded model code (in the local models folder, a `local_dir` or the HuggingFace cache) runs only once trusted with `trust_model(...)` or `settings.ai.modelhub_trust_remote_code = True`, which now also records the code it loads, so it keeps running after the setting is switched off. Models you downloaded before need to be trusted once. Before, a downloaded folder passed as `local_dir` ran without asking. When the code of a trusted model changes, e.g. after an update from the Hub, loading is refused until it is trusted again
+
+## [0.10.1] - 2026-12-01
+
+### Added
+
+- GUI and web version: Help > Quickstart, a short guide to the first plan (open the TG119 phantom, choose radiation mode and beam preset, Calc. Dose Influence, Optimize, inspect the results); the web version notes that DICOM import is not available there, only native formats such as matRad `.mat` files
+- GUI and web version: while nothing is loaded, File > Open Example Phantom > TG119 is highlighted as the place to start
+- Web version: memory figures on the splash screen and in the status bar (WebAssembly memory the tab can allocate, Python memory, loaded native libraries and, where the browser reports it, the memory of the tab), and a warning when the browser can allocate less than 2 GB of WebAssembly memory, typically a 32-bit browser
+- Web version landing page: the pyRadPlan and DKFZ logos, the colors of the documentation and a "Launch pyRadPlan (latest: vX.Y.Z)" button; the other channels follow in one line
+
+### Changed
+
+- Web version: the landing page opens the app after the countdown only in a suitable browser (WebAssembly, workers and at least 2 GB of WebAssembly memory); otherwise it shows a warning recommending a 64-bit browser
+- Web version: the Pyodide packages are loaded in groups (numpy, scipy, then the rest) instead of in one call
+
+### Fixed
+
+- Web version: in the Edit VOI dialog, a tissue parameter edited just before Apply, Match base data, Relabel or Derive from model could come back after the operation and replace its result
+- TOPAS: helium beams above 125 MeV/u had ranges that were too short, because TOPAS 4.0 builds its EM tables only up to 500 MeV total kinetic energy by default. `ParticleTOPASMCEngine` now writes `EMRangeMin`, `EMRangeMax` (9500 MeV) and `EMBinsPerDecade` into the physics settings, configurable through the new `em_range_min`, `em_range_max` and `em_bins_per_decade` attributes (`None` keeps the TOPAS default)
+- TOPAS: the physics modules line of the beam setup file ended with a stray quote (`... "g4radioactivedecay""`)
+- Web version: running out of memory during startup shows a short explanation with advice (close other tabs, or use a 64-bit browser) instead of a long traceback, and the start is retried once unless the tab can allocate little memory. A native library that failed to load ("dynamic module does not define module export function") counts as running out of memory. The failures seen in Firefox come from 32-bit builds, which can hold only 140 MiB of compiled code, less than loading scipy needs
 
 ## [0.10.0] - 2026-11-25
 
@@ -121,8 +154,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Photon machines: the penumbra (`penumbraFWHMatIso`) was read under a misspelled key, so every machine used the default of 5 mm. This did not change the generic photon machine, whose penumbra is 5 mm
 - GUI: the Edit VOI dialog now shows the predefined tissue (base data class or cell line preset) a structure already has in its tissue picker, also after Apply and Match base data. Pressing OK with a tissue selected in the picker but not applied now asks whether to apply it, discard the selection or keep editing, instead of silently dropping it
 - Web version: the Edit VOI dialog now offers the tissue picker with Apply, Match base data, Relabel and Derive from model, with the same preselection and the same warning for an unapplied selection as the desktop GUI. The tissue editor of that dialog had no picker before
-- TOPAS: helium beams above 125 MeV/u had ranges that were too short, because TOPAS 4.0 builds its EM tables only up to 500 MeV total kinetic energy by default. `ParticleTOPASMCEngine` now writes `EMRangeMin`, `EMRangeMax` (9500 MeV) and `EMBinsPerDecade` into the physics settings, configurable through the new `em_range_min`, `em_range_max` and `em_bins_per_decade` attributes (`None` keeps the TOPAS default)
-- TOPAS: the physics modules line of the beam setup file ended with a stray quote (`... "g4radioactivedecay""`)
 - `IonSpot` and `PhotonBixel` beamlets stay `IonSpot` and `PhotonBixel` after dict, JSON and HDF5 round trips (the type follows the radiation mode of the beam), so a loaded `SteeringInformation` equals the saved one; `model_dump()` and `to_matrad()` are unchanged
 - DICOM RTSTRUCT import combines contours on the same slice even-odd, so an inner contour is a hole; ring structures stored as an outer and an inner contour (e.g. PTV minus CTV) were imported filled
 - `Jaw` derived the device type `JawX`/`JawY` from the orientation, so validating a dumped jaw again failed; field-based photon beamlets keep their `MLC`/`Jaw` and beamlet subclasses when validated from a dump
@@ -905,7 +936,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.0.1] - 2025-01-10
 
-[Unreleased]: https://github.com/e0404/pyRadPlan/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/e0404/pyRadPlan/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/e0404/pyRadPlan/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/e0404/pyRadPlan/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/e0404/pyRadPlan/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/e0404/pyRadPlan/compare/v0.7.0...v0.8.0

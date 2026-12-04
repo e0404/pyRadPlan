@@ -6,6 +6,8 @@ declare const __PYRADPLAN_ABOUT__: {
   disclaimer: string;
   imprint_url: string;
   privacy_url: string;
+  quickstart_intro: string;
+  quickstart_steps: string[];
 };
 
 interface ImportMetaEnv {

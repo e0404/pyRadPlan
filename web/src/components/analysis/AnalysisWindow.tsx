@@ -5,7 +5,7 @@ import { formatNumbers } from "../../results/numbers";
 import { keyLabel, locateKey } from "../../results/resultGroups";
 import { useApp } from "../../store/appStore";
 import { hasMethod, resultGroups } from "../../store/revisions";
-import { Dialog } from "../common";
+import { Dialog, useCompactWindow } from "../common";
 import { QuantitySelector } from "../QuantitySelector";
 import { groupByType, truncateName } from "../StructureVisibility";
 import { DvhPlot, type LegendEntry } from "./DvhPlot";
@@ -219,6 +219,7 @@ export function AnalysisWindow(props: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [plotMenu, setPlotMenu] = useState<{ x: number; y: number } | null>(null);
   const [pos, setPos] = useState({ x: Math.max(16, window.innerWidth / 2 - 500), y: 40 });
+  const compact = useCompactWindow();
   const plotCanvas = useRef<HTMLCanvasElement | null>(null);
 
   const selectedVois = structures.map((s) => s.index).filter((i) => checked[i]);
@@ -348,6 +349,7 @@ export function AnalysisWindow(props: { onClose: () => void }) {
 
   // Drag the window by its title bar.
   const onTitleDown = (e: React.PointerEvent) => {
+    if (compact) return;
     const start = { x: e.clientX - pos.x, y: e.clientY - pos.y };
     const move = (ev: PointerEvent) => setPos({ x: Math.max(0, ev.clientX - start.x), y: Math.max(0, ev.clientY - start.y) });
     const up = () => {
@@ -359,7 +361,13 @@ export function AnalysisWindow(props: { onClose: () => void }) {
   };
 
   return (
-    <div className="analysis-window" style={{ left: pos.x, top: pos.y }} data-testid="analysis-window" role="dialog" aria-label="Plan Analysis">
+    <div
+      className={`analysis-window${compact ? " compact" : ""}`}
+      style={compact ? undefined : { left: pos.x, top: pos.y }}
+      data-testid="analysis-window"
+      role="dialog"
+      aria-label="Plan Analysis"
+    >
       <div className="analysis-title" onPointerDown={onTitleDown}>
         <span>Plan Analysis</span>
         <button className="btn small" onClick={props.onClose} onPointerDown={(e) => e.stopPropagation()} data-testid="analysis-close">
@@ -383,7 +391,7 @@ export function AnalysisWindow(props: { onClose: () => void }) {
       {tab === "gamma" ? null : (
         <div className="analysis-body">
           <div className="analysis-controls">
-            <fieldset className="qt-group" style={{ flex: 1.5, minWidth: 300 }}>
+            <fieldset className="qt-group ac-quantities">
               <legend>Quantities</legend>
               <div className="form-grid" style={{ gridTemplateColumns: "auto minmax(0, 1fr)" }}>
                 <label>Primary:</label>
@@ -411,7 +419,7 @@ export function AnalysisWindow(props: { onClose: () => void }) {
                 </label>
               )}
             </fieldset>
-            <fieldset className="qt-group" style={{ flex: 2, minWidth: 320 }}>
+            <fieldset className="qt-group ac-structures">
               <legend>Structures</legend>
               <StructureList
                 structures={structures}
@@ -422,7 +430,7 @@ export function AnalysisWindow(props: { onClose: () => void }) {
                 onAll={(v) => setChecked(Object.fromEntries(structures.map((s) => [s.index, v])))}
               />
             </fieldset>
-            <fieldset className="qt-group" style={{ flex: 1 }}>
+            <fieldset className="qt-group ac-qi">
               <legend>QI parameters</legend>
               <div className="form-grid" style={{ gridTemplateColumns: "auto minmax(0, 1fr) auto" }}>
                 <label>D_x [%]:</label>
