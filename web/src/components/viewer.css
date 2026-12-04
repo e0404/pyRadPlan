@@ -243,6 +243,15 @@
   border: 1px solid var(--border, #c9c9c9);
 }
 
+.analysis-window.compact .sequence-overlays {
+  flex-wrap: wrap;
+}
+
+.analysis-window.compact .sequence-plot {
+  flex: none;
+  height: clamp(240px, 70vh, 480px);
+}
+
 .sequence-speed {
   width: 56px;
   margin-right: 2px;

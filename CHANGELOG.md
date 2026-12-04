@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `photonSingleBixel` steering generator accepts `beam_sequences` (one `BeamSequence` per beam), so a sequenced plan or a field defined by hand can be recomputed with the field-based forward dose calculation. Segments with moving leaves or jaws are sampled at intermediate states
 - `pyRadPlan.plot_aperture_info` plots the MLC segments of a sequenced plan per beam, shaded by their weight, optionally with the optimized and the delivered fluence and dose next to each other. `pyRadPlan.plot_dose_comparison` plots two dose distributions and their difference on one slice
 - GUI: photon plans can be sequenced. The plan panel has "Run sequencing" with a sequencer selection and its settings, the workflow panel a "Run Sequencing" button that sequences the current result, and "Show Sequence" in the Visualization panel opens the sequence viewer: per beam the MLC segments with playback, the delivered and the optimized fluence and their difference, and overlays of the leaf boundaries, the bixel grid and the target outline. The sequenced doses can be selected like any other quantity. `pyRadPlan.gui.launch_sequence_viewer` opens the viewer from a script. A saved workspace keeps the sequence of a result; Save Result does not export it yet
-- Web version: sequencing as in the desktop GUI, with the same settings, the "Run Sequencing" button and the sequence viewer
+- Web version: sequencing as in the desktop GUI, with the same settings, the "Run Sequencing" button and the sequence viewer, which fills the screen on phones and in short browser windows
 
 ### Changed
 

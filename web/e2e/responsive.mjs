@@ -1,6 +1,6 @@
 // Layout check of the main window at desktop, tablet and phone widths against the mock backend:
 // layout mode, default collapsed panels, no horizontal overflow, a usable viewer, dialogs and menus
-// inside the viewport, an optimization status window with its plot and Stop button on screen, a DVH / QI window whose controls, plot and table can all be reached. Screenshots go to e2e/screenshots/responsive-*.png.
+// inside the viewport, an optimization status window with its plot and Stop button on screen, a DVH / QI window whose controls, plot and table can all be reached, and a sequence window whose plot and player can be reached. Screenshots go to e2e/screenshots/responsive-*.png.
 // Usage: npm run e2e:responsive [-- --headed] [-- --chromium]
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -299,6 +299,30 @@ async function checkViewport({ name, layout, viewport, touch }) {
     expect(lastRowShown, "the last QI table row can be scrolled into view");
     await shot("dvh-table");
     await tid("analysis-close").click();
+
+    await tid("plan-sequencing").check();
+    await tid("plan-apply").click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="btn-sequence"]')?.disabled === false);
+    await tid("btn-sequence").click();
+    const sequence = tid("sequence-window");
+    await page.waitForFunction(() => Number(document.querySelector('[data-testid="sequence-window"]')?.dataset.beams) > 0);
+    expect(await insideViewport(sequence), "sequence window inside the viewport");
+    expect((await sequence.evaluate((el) => el.classList.contains("compact"))) === compact, `sequence window ${compact ? "fills the screen" : "floats"}`);
+    const sequencePlot = await tid("sequence-beam-0").locator(".sequence-plot").boundingBox();
+    expect(sequencePlot.height >= 200 && sequencePlot.width >= Math.min(300, viewport.width - 40), `sequence plot is usable (${Math.round(sequencePlot.width)}x${Math.round(sequencePlot.height)})`);
+    const playerReachable = await sequence.evaluate((el) => {
+      const body = el.querySelector(".analysis-body");
+      const loop = el.querySelector('[data-testid="sequence-beam-0-loop"]');
+      loop.scrollIntoView({ block: "nearest" });
+      const r = loop.getBoundingClientRect();
+      const b = body.getBoundingClientRect();
+      return r.height > 0 && r.top >= b.top - 0.5 && r.bottom <= b.bottom + 0.5;
+    });
+    expect(playerReachable, "the sequence player controls can be scrolled into view");
+    const fluenceWidth = (await tid("sequence-fluence").boundingBox()).width;
+    expect(fluenceWidth >= 75, `the fluence mode combo box is not squeezed (${Math.round(fluenceWidth)} px)`);
+    await shot("sequence");
+    await tid("sequence-close").click();
 
     if (problems.length) throw new Error(`browser reported problems:\n${problems.join("\n")}`);
   } catch (err) {
