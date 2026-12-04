@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web version on a phone in landscape: the slice viewer takes the visible height instead of sharing it with the logo and the visualization panel
 - Web version on phones: the dose grid resolution fields wrap onto a second line instead of being squeezed until their numbers no longer fit
 - Web version on phones: the logo on the loading screen is scaled to fit the loading screen box
+- matRad machine files with several focus settings but no emittance data (e.g. HIT base data) can be loaded; before, the focus data were validated as one 2-D array and loading failed
+- Empty MATLAB strings in machine metadata (`description`, `created_by`, `last_modified_by`, `data_type`, `created_on`, `last_modified`) are read as an empty string or no date instead of failing validation
 
 ## [0.10.1] - 2026-12-01
 
