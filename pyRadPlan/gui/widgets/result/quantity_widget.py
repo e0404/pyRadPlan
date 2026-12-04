@@ -1687,8 +1687,8 @@ class QuantityWidget(QWidget):
             return self._quantity_window
         return self._ct_window
 
-    def get_colormap(self, mode: Optional[str] = None) -> str:
-        """Get current colormap name for the specified mode."""
+    def get_colormap(self, mode: Optional[str] = None) -> str | pg.ColorMap:
+        """Get the current colormap of the specified mode: a name or a ``pg.ColorMap``."""
         target_mode = mode if mode else self._active_mode
         if target_mode == "quantity":
             return self._quantity_colormap

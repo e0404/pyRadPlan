@@ -17,8 +17,8 @@ import {
   gammaColor,
   referenceMaxLabel,
   regionCells,
+  sortRegions,
   requestParams,
-  settingsOf,
   statusLines,
   symmetricWindow,
   type GammaSettings,
@@ -129,6 +129,17 @@ describe("mock backend, analysis.gamma", () => {
     return { backend, session };
   }
 
+  it("lists the structures alphabetically ignoring case after all voxels", () => {
+    const regions = [
+      { index: 0, name: "ptv" },
+      { index: null, name: "All evaluated voxels" },
+      { index: 1, name: "Bladder" },
+      { index: 2, name: "body" },
+      { index: 3, name: "Aorta" },
+    ];
+    expect(sortRegions(regions).map((r) => r.name)).toEqual(["All evaluated voxels", "Aorta", "Bladder", "body", "ptv"]);
+  });
+
   it("compares two quantities and reports each structure", async () => {
     const { backend, session } = await optimized();
     expect((await backend.request("app.info", {})).methods).toContain("analysis.gamma");
@@ -139,7 +150,6 @@ describe("mock backend, analysis.gamma", () => {
     expect(same.regions.slice(1).map((r) => r.index)).toEqual(same.regions.slice(1).map((_, i) => i));
     expect(same.histogram_edges).toHaveLength(41);
     expect(same.regions[0].histogram[0]).toBeCloseTo(100);
-    expect(settingsOf(same, SETTINGS)).toMatchObject({ reference: "physical_dose", interpFraction: 3, normMode: "max" });
 
     const beam = (await backend.request("analysis.gamma", { reference: "physical_dose", evaluated: "physical_dose_beam 0", local: true, normalization_dose: 1 }, session)) as GammaAnalysis;
     expect(beam.regions[0].pass_rate!).toBeLessThan(100);

@@ -10,6 +10,7 @@ import array_api_compat
 import numpy as np
 import SimpleITK as sitk
 
+from pyRadPlan.core import ComputeCancelledError, checkpoint
 from pyRadPlan.core.xp_utils import scatter, to_numpy
 
 #: Default criteria: 3 % / 3 mm, evaluated above 10 % of the reference maximum.
@@ -49,6 +50,8 @@ class GammaResult:
     max_gamma:
         Gamma values up to this one are exact; above it they are upper bounds,
         as the search stops at ``max_gamma * dta``.
+    interp_fraction:
+        The search step was ``dta / interp_fraction``.
     normalization_dose:
         Dose the global dose difference and the threshold are relative to; the
         reference maximum unless given.
@@ -66,6 +69,7 @@ class GammaResult:
     threshold: float
     local: bool = False
     max_gamma: float = DEFAULT_MAX_GAMMA
+    interp_fraction: float = DEFAULT_INTERP_FRACTION
     normalization_dose: Optional[float] = None
     voi_masks: dict[str, np.ndarray] = field(default_factory=dict)
     geometry: Optional[dict[str, tuple]] = None
@@ -209,6 +213,12 @@ def _chunk_tolerance(state: _SearchState, chunk_points: Any) -> Any:
     return state.xp.take(state.tolerance, chunk_points)[:, None]
 
 
+def _stop_if_requested() -> None:
+    """Pause or stop at a cooperative checkpoint, see :func:`~pyRadPlan.core.checkpoint`."""
+    if not checkpoint():
+        raise ComputeCancelledError("The gamma index computation was stopped on request.")
+
+
 def _lower_gamma(
     state: _SearchState, chunk_points: Any, dose_term: Any, distance_term: float
 ) -> None:
@@ -279,6 +289,7 @@ def _search_cells(
     chunk = max(1, _CHUNK_ELEMENTS // (n_cells * max(width, 8)))
     count = int(points.shape[0])
     for first in range(0, count, chunk):
+        _stop_if_requested()
         chunk_points = points[first : min(first + chunk, count)]
         index = xp.take(state.padded_index, chunk_points)[:, None]
         ref = xp.take(state.ref_values, chunk_points)[:, None]
@@ -332,6 +343,7 @@ def _search_points(
     chunk = max(1, _CHUNK_ELEMENTS // (4 * offsets.shape[0]))
     count = int(points.shape[0])
     for first in range(0, count, chunk):
+        _stop_if_requested()
         chunk_points = points[first : min(first + chunk, count)]
         fractions = _axis_lookup(state, chunk_points, state.fraction_tables)
         lin = xp.take(state.padded_index, chunk_points)[:, None]
@@ -555,6 +567,13 @@ def gamma_index(  # noqa: PLR0913
     GammaResult
         The gamma distribution on the reference grid (NaN where not evaluated)
         and the criteria.
+
+    Raises
+    ------
+    ComputeCancelledError
+        If a stop was requested through the active
+        :class:`~pyRadPlan.core.ComputeControl` (see
+        :func:`~pyRadPlan.core.observe_control`), checked between the chunks of the search.
     """
     reference, evaluated, resolution, evaluated_resolution, evaluated_offset, geometry = (
         _image_inputs(reference, evaluated, resolution, evaluated_resolution, evaluated_offset)
@@ -598,7 +617,16 @@ def gamma_index(  # noqa: PLR0913
     norm = float(xp.max(ref)) if normalization_dose is None else float(normalization_dose)
     gamma = xp.full(shape, float("nan"), dtype=xp.float64, device=device)
     result = GammaResult(
-        gamma, dta, dose_diff, threshold, local, max_gamma, norm, voi_masks, geometry
+        gamma=gamma,
+        dta=dta,
+        dose_diff=dose_diff,
+        threshold=threshold,
+        local=local,
+        max_gamma=max_gamma,
+        interp_fraction=interp_fraction,
+        normalization_dose=norm,
+        voi_masks=voi_masks,
+        geometry=geometry,
     )
     if norm <= 0:
         return result
@@ -684,6 +712,7 @@ def gamma_index(  # noqa: PLR0913
 
     active = xp.arange(points.shape[0], device=device)
     for distance, shifts in _sphere_shells(radius, dta / interp_fraction):
+        _stop_if_requested()
         active = active[xp.take(state.gamma2, active) > (distance / dta) ** 2]
         if active.shape[0] == 0:
             break

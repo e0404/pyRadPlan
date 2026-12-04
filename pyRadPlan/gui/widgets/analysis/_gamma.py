@@ -9,7 +9,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QThread, Qt, Slot
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -44,8 +44,9 @@ from pyRadPlan.app._analysis import (
     gamma_histogram_edges,
     gamma_region_stats,
 )
+from pyRadPlan.core import ComputeCancelledError, ComputeControl
 from pyRadPlan.core.xp_utils import to_numpy
-from pyRadPlan.gui.widgets._base import set_field_modified
+from pyRadPlan.gui.widgets._base import Worker, set_field_modified
 from pyRadPlan.gui.widgets._plot_theme import apply_pyqtgraph_colors, plot_colors
 from pyRadPlan.gui.widgets._quantity_selector import QuantitySelector
 from pyRadPlan.gui.widgets.result.quantity_widget import QuantityWidget
@@ -94,7 +95,8 @@ class GammaWidget(QWidget):
     The reference and evaluated quantities and the criteria (distance to
     agreement, dose difference, dose threshold, global or local normalization)
     are chosen at the top; *Compute* runs
-    :func:`~pyRadPlan.analysis.gamma_index`.  The gamma map is shown on the CT
+    :func:`~pyRadPlan.analysis.gamma_index` in a background thread and turns
+    into *Stop* meanwhile.  The gamma map is shown on the CT
     with structure contours in the same slice viewer as the main GUI (scroll
     to change slices), next to a histogram and a table of pass rates for all
     evaluated voxels and per structure.  Selecting a table row restricts the
@@ -120,6 +122,10 @@ class GammaWidget(QWidget):
         self._result_keys: tuple[str, str] = ("", "")
         self._region = _ALL_REGION
         self._slice_initialized = False
+        self._thread: Optional[QThread] = None
+        self._worker: Optional[Worker] = None
+        self._control: Optional[ComputeControl] = None
+        self._pending: Optional[tuple[tuple[str, str], list]] = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
@@ -170,9 +176,9 @@ class GammaWidget(QWidget):
 
         crit_group = QGroupBox("Criteria")
         crit = QFormLayout(crit_group)
-        self.dta_spin = self._spin(0.1, 50.0, DEFAULT_DTA, " mm", "Distance to agreement")
+        self.dta_spin = self._spin(0.5, 50.0, DEFAULT_DTA, " mm", "Distance to agreement")
         self.dose_diff_spin = self._spin(
-            0.1, 100.0, DEFAULT_DOSE_DIFF, " %", "Dose difference criterion"
+            0.5, 100.0, DEFAULT_DOSE_DIFF, " %", "Dose difference criterion"
         )
         self.threshold_spin = self._spin(
             0.0,
@@ -224,7 +230,7 @@ class GammaWidget(QWidget):
         res_group = QGroupBox("Result")
         res = QVBoxLayout(res_group)
         self.compute_btn = QPushButton("Compute")
-        self.compute_btn.clicked.connect(self.compute)
+        self.compute_btn.clicked.connect(self._on_compute_clicked)
         res.addWidget(self.compute_btn)
         self.pass_rate_label = QLabel()
         font = QFont(self.pass_rate_label.font())
@@ -385,6 +391,7 @@ class GammaWidget(QWidget):
         self._overlay_units = dict(overlay_units or {})
         self._overlay_labels = dict(overlay_labels or {})
         self._shown_vois = set(self._masks)
+        self.shutdown()
         self.result = None
         self._region = _ALL_REGION
         self._slice_initialized = False
@@ -448,33 +455,154 @@ class GammaWidget(QWidget):
         }
 
     def compute(self) -> Optional[GammaResult]:
-        """Compute the gamma index for the selected quantities and criteria."""
-        reference = self.reference_selector.current_key()
-        evaluated = self.evaluated_selector.current_key()
-        if reference not in self._quantities or evaluated not in self._quantities:
-            self.status_label.setText("Select a reference and an evaluated quantity.")
-            return None
+        """Compute the gamma index for the selected quantities and criteria.
 
+        Blocks until the result is shown and returns it. The computation runs
+        in the calling thread, so the GUI is unresponsive meanwhile; the
+        *Compute* button uses :meth:`start_compute` instead. Returns ``None``
+        if the selection is incomplete, the criteria are invalid or a
+        background computation is running.
+        """
+        if self.is_busy:
+            return None
+        job = self._prepare_job()
+        if job is None:
+            return None
+        fn, keys, settings = job
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        to_compute = [_VIEWER_AXES.index(a) for a in _COMPUTE_AXES]
-        to_viewer = [_COMPUTE_AXES.index(a) for a in _VIEWER_AXES]
-        resolution = self._resolution or (1.0, 1.0, 1.0)
         try:
-            result = gamma_index(
-                np.transpose(self._quantities[reference], to_compute),
-                np.transpose(self._quantities[evaluated], to_compute),
-                tuple(resolution[i] for i in to_compute),
-                **self.parameters(),
-            )
-            self.result = dataclasses.replace(result, gamma=np.transpose(result.gamma, to_viewer))
+            result = fn()
         except ValueError as exc:
             self.status_label.setText(str(exc))
             return None
         finally:
             QApplication.restoreOverrideCursor()
-        self._result_keys = (reference, evaluated)
-        self._show_result()
+        self._apply_result(result, keys, settings)
         return self.result
+
+    def start_compute(self) -> bool:
+        """Compute the gamma index in a background thread.
+
+        The result is shown when it arrives; :meth:`stop_compute` or new data
+        discard it. Returns whether a computation was started.
+        """
+        if self.is_busy:
+            return False
+        job = self._prepare_job()
+        if job is None:
+            return False
+        fn, keys, settings = job
+        self._pending = (keys, settings)
+        self._control = ComputeControl()
+        self._worker = Worker(fn, control=self._control)
+        self._thread = QThread(self)
+        self._worker.moveToThread(self._thread)
+        self._worker.finished.connect(self._on_worker_finished)
+        self._worker.error.connect(self._on_worker_error)
+        self._thread.started.connect(self._worker.run)
+        self.compute_btn.setText("Stop")
+        self.compute_btn.setStyleSheet("")
+        self.compute_btn.setEnabled(True)
+        self.status_label.setText("Computing…")
+        self._thread.start()
+        return True
+
+    def stop_compute(self) -> None:
+        """Request a cooperative stop of the running computation."""
+        if self._control is None:
+            return
+        self._control.request_stop()
+        self.compute_btn.setEnabled(False)
+        self.status_label.setText("Stopping…")
+
+    @property
+    def is_busy(self) -> bool:
+        """Whether a background computation is running."""
+        return self._thread is not None
+
+    def shutdown(self, timeout_ms: int = 5000) -> None:
+        """Stop a running background computation and discard its result.
+
+        Waits up to *timeout_ms* for the thread to end and terminates it as a
+        last resort, since a QThread destroyed while running aborts the process.
+        """
+        if self._thread is None:
+            return
+        self._control.request_stop()
+        self._worker.finished.disconnect(self._on_worker_finished)
+        self._worker.error.disconnect(self._on_worker_error)
+        self._thread.quit()
+        if not self._thread.wait(timeout_ms):
+            self._thread.terminate()
+            self._thread.wait()
+        self._release_thread()
+        self.compute_btn.setEnabled(True)
+        self._mark_stale()
+
+    def _release_thread(self) -> None:
+        self._worker.deleteLater()
+        self._thread.deleteLater()
+        self._worker = self._thread = self._control = self._pending = None
+
+    def _on_compute_clicked(self) -> None:
+        if self.is_busy:
+            self.stop_compute()
+        else:
+            self.start_compute()
+
+    def _prepare_job(self) -> Optional[tuple[Any, tuple[str, str], list]]:
+        """Snapshot the selection and criteria into a callable computing the result."""
+        reference = self.reference_selector.current_key()
+        evaluated = self.evaluated_selector.current_key()
+        if reference not in self._quantities or evaluated not in self._quantities:
+            self.status_label.setText("Select a reference and an evaluated quantity.")
+            return None
+        to_compute = [_VIEWER_AXES.index(a) for a in _COMPUTE_AXES]
+        to_viewer = [_COMPUTE_AXES.index(a) for a in _VIEWER_AXES]
+        resolution = self._resolution or (1.0, 1.0, 1.0)
+        ref = np.transpose(self._quantities[reference], to_compute)
+        ev = np.transpose(self._quantities[evaluated], to_compute)
+        spacing = tuple(resolution[i] for i in to_compute)
+        parameters = self.parameters()
+
+        def job() -> GammaResult:
+            result = gamma_index(ref, ev, spacing, **parameters)
+            return dataclasses.replace(result, gamma=np.transpose(result.gamma, to_viewer))
+
+        return job, (reference, evaluated), [value for _, value in self._tracked_fields()]
+
+    def _apply_result(self, result: GammaResult, keys: tuple[str, str], settings: list) -> None:
+        self.result = result
+        self._result_keys = keys
+        self._show_result(settings)
+
+    def _end_run(self) -> None:
+        self._thread.quit()
+        self._thread.wait()
+        self._release_thread()
+        self.compute_btn.setEnabled(True)
+
+    @Slot(object)
+    def _on_worker_finished(self, result: object) -> None:
+        if self.sender() is not self._worker:
+            return
+        keys, settings = self._pending
+        self._end_run()
+        self._apply_result(result, keys, settings)
+
+    @Slot(object)
+    def _on_worker_error(self, exc: object) -> None:
+        if self.sender() is not self._worker:
+            return
+        self._end_run()
+        self._mark_stale()
+        if isinstance(exc, ComputeCancelledError):
+            self.status_label.setText("Stopped.")
+        elif isinstance(exc, ValueError):
+            self.status_label.setText(str(exc))
+        else:
+            logger.error("Gamma computation failed", exc_info=exc)
+            self.status_label.setText(f"{type(exc).__name__}: {exc}")
 
     def show_result(self, result: GammaResult, reference: str, evaluated: str) -> None:
         """Show a gamma *result* computed elsewhere, e.g. with :func:`gamma_index`.
@@ -496,11 +624,16 @@ class GammaWidget(QWidget):
                 f"Gamma result of shape {gamma.shape} (viewer order) does not match the "
                 f"quantities of shape {self._quantities[reference].shape}."
             )
+        self.shutdown()
         self.reference_selector.set_current_key(reference)
         self.evaluated_selector.set_current_key(evaluated)
         self.dta_spin.setValue(result.dta)
         self.dose_diff_spin.setValue(result.dose_diff)
         self.threshold_spin.setValue(result.threshold)
+        steps = round(result.interp_fraction)
+        self.interp_spin.setValue(
+            min(max(steps, self.interp_spin.minimum()), self.interp_spin.maximum())
+        )
         self.normalization_combo.setCurrentText("Local" if result.local else "Global")
         norm = result.normalization_dose
         reference_max = self._reference_max()
@@ -594,13 +727,19 @@ class GammaWidget(QWidget):
         ]
 
     def _mark_stale(self, *_) -> None:
-        """Frame the controls changed since the shown result was computed, as in the plan."""
+        """Frame the controls changed since the shown result was computed, as in the plan.
+
+        While a computation runs, only the framing is updated; the button and
+        the status belong to the run.
+        """
         snapshot = self._computed_settings if self.result is not None else None
         changed = False
         for i, (widget, value) in enumerate(self._tracked_fields()):
             modified = snapshot is not None and value != snapshot[i]
             set_field_modified(widget, modified)
             changed = changed or modified
+        if self.is_busy:
+            return
         self.compute_btn.setText("Compute *" if changed else "Compute")
         self.compute_btn.setStyleSheet("font-weight: bold;" if changed else "")
         if changed:
@@ -608,14 +747,17 @@ class GammaWidget(QWidget):
         elif self.result is not None:
             self._update_status()
 
-    def _show_result(self) -> None:
+    def _show_result(self, settings: Optional[list] = None) -> None:
         self._fill_table()
         self._update_viewer()
         self._update_histogram()
         result = self.result
-        self._computed_settings = (
-            None if result is None else [value for _, value in self._tracked_fields()]
-        )
+        if result is None:
+            self._computed_settings = None
+        else:
+            self._computed_settings = (
+                settings if settings is not None else [v for _, v in self._tracked_fields()]
+            )
         self._mark_stale()
         if result is None:
             self.pass_rate_label.setText("–")
@@ -783,7 +925,9 @@ class GammaWidget(QWidget):
         top = edges[-1]
         percent = gamma_histogram(self.result, mask)
         centers = 0.5 * (edges[:-1] + edges[1:])
-        brushes = [pg.mkBrush(c) for c in GAMMA_COLORMAP.map(centers / top, mode="qcolor")]
+        lo, hi = _COLORBAR_RANGE
+        shades = GAMMA_COLORMAP.map(np.clip((centers - lo) / (hi - lo), 0.0, 1.0), mode="qcolor")
+        brushes = [pg.mkBrush(c) for c in shades]
         bars = pg.BarGraphItem(
             x=centers,
             height=percent,

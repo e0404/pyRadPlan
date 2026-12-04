@@ -563,6 +563,10 @@ class AnalysisWidget(QWidget):
         row_layout.addWidget(cb, 1)
         return row
 
+    def shutdown(self, timeout_ms: int = 5000) -> None:
+        """Stop a running gamma computation before the widget is destroyed."""
+        self.gamma_widget.shutdown(timeout_ms)
+
     def show_gamma(self, result: GammaResult, reference: str, evaluated: str) -> None:
         """Switch to the gamma tab and show a precomputed gamma *result*.
 

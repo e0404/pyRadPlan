@@ -28,6 +28,7 @@ import {
   regionCells,
   regionId,
   requestParams,
+  sortRegions,
   statusLines,
   symmetricWindow,
   type GammaSettings,
@@ -199,6 +200,7 @@ export function GammaTab(props: { groups: ResultGroup[]; structures: readonly St
   const maskSet = useApp((s) => s.maskSet);
   const convention = useApp((s) => s.viewer.convention);
   const resultRevision = useApp((s) => s.state?.revisions?.workspace.result);
+  const cstRevision = useApp((s) => s.state?.revisions?.workspace.cst ?? s.state?.structures.length ?? 0);
 
   const keys = useMemo(() => fullKeys(groups), [groups]);
   const [settings, setSettings] = useState<GammaSettings>(() => {
@@ -213,12 +215,18 @@ export function GammaTab(props: { groups: ResultGroup[]; structures: readonly St
   const [region, setRegion] = useState("all");
   const [shown, setShown] = useState<Set<number>>(() => new Set(structures.map((s) => s.index)));
   const [volumes, setVolumes] = useState<Record<string, Volume>>({});
+  const [generation, setGeneration] = useState(0);
   const [plane, setPlane] = useState<Plane>("axial");
   const [slices, setSlices] = useState<Record<Plane, number | null>>({ axial: null, sagittal: null, coronal: null });
   const [view, setView] = useState<ViewState>(DEFAULT_VIEW);
   const [readout, setReadout] = useState<string[] | null>(null);
   const [glError, setGlError] = useState<string | null>(null);
   const centred = useRef(false);
+  const epoch = useRef(0);
+  const stamp = useRef<string | null>(null);
+  const requested = useRef(new Set<string>());
+  const customEdited = useRef(false);
+  const knownStructures = useRef(new Set(structures.map((s) => s.index)));
 
   const glRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
@@ -230,13 +238,44 @@ export function GammaTab(props: { groups: ResultGroup[]; structures: readonly St
   const stale = changed.size > 0;
   const label = (key: string | null) => (key ? keyLabel(groups, key) : "");
 
-  // A new result in the workspace outdates the shown gamma map and the cached volumes.
+  // Late responses must not touch the state of a closed tab.
+  useEffect(
+    () => () => {
+      epoch.current++;
+      requested.current.clear();
+    },
+    [],
+  );
+
+  // A new result or new structures in the workspace outdate the shown gamma map, its statistics
+  // and the cached volumes.
   useEffect(() => {
+    const next = `${resultRevision}|${cstRevision}`;
+    const first = stamp.current === null;
+    if (stamp.current === next) return;
+    stamp.current = next;
+    if (first) return;
+    epoch.current++;
+    requested.current.clear();
     setResult(null);
     setComputed(null);
     setVolumes({});
+    setBusy(false);
+    setGeneration(epoch.current);
     centred.current = false;
-  }, [resultRevision]);
+  }, [resultRevision, cstRevision]);
+
+  const structureKey = structures.map((s) => s.index).join(",");
+  useEffect(() => {
+    const before = knownStructures.current;
+    const now = new Set(structures.map((s) => s.index));
+    knownStructures.current = now;
+    setShown((prev) => {
+      const next = new Set<number>();
+      for (const i of now) if (prev.has(i) || !before.has(i)) next.add(i);
+      return next.size === prev.size && [...next].every((i) => prev.has(i)) ? prev : next;
+    });
+  }, [structureKey]);
 
   // Keep the selection valid when quantities appear or vanish.
   useEffect(() => {
@@ -247,20 +286,39 @@ export function GammaTab(props: { groups: ResultGroup[]; structures: readonly St
     });
   }, [keys.join("|")]);
 
-  // Volumes of the selected quantities: dose difference, readout and the reference maximum.
+  // While a result is shown its computed pair is displayed; the volumes of that pair are kept next
+  // to those of the selection (at most four cubes) and every other cube is dropped.
+  const shownReference = result ? result.reference : settings.reference;
+  const shownEvaluated = result ? result.evaluated : settings.evaluated;
+  const wantedKey = JSON.stringify([...new Set([settings.reference, settings.evaluated, shownReference, shownEvaluated].filter(Boolean))]);
+
   useEffect(() => {
-    for (const key of [settings.reference, settings.evaluated]) {
-      if (!key || volumes[key]) continue;
+    const wanted = new Set<string>(JSON.parse(wantedKey));
+    for (const key of requested.current) if (!wanted.has(key)) requested.current.delete(key);
+    setVolumes((m) => (Object.keys(m).every((k) => wanted.has(k)) ? m : Object.fromEntries(Object.entries(m).filter(([k]) => wanted.has(k)))));
+    const mine = epoch.current;
+    for (const key of wanted) {
+      if (requested.current.has(key)) continue;
+      requested.current.add(key);
       request<Volume>("view.volume", { name: key })
-        .then((v) => setVolumes((m) => ({ ...m, [key]: v })))
-        .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
+        .then((v) => {
+          if (epoch.current !== mine || !requested.current.has(key)) return;
+          setVolumes((m) => ({ ...m, [key]: v }));
+        })
+        .catch((err: unknown) => {
+          if (epoch.current !== mine) return;
+          requested.current.delete(key);
+          setError(err instanceof Error ? err.message : String(err));
+        });
     }
-  }, [settings.reference, settings.evaluated, volumes]);
+  }, [wantedKey, generation]);
 
   const refVolume = settings.reference ? volumes[settings.reference] : undefined;
-  const evVolume = settings.evaluated ? volumes[settings.evaluated] : undefined;
   const peak = refVolume?.range[1] ?? null;
   const unit = refVolume?.unit ?? "";
+  const shownRefVolume = shownReference ? volumes[shownReference] : undefined;
+  const shownEvVolume = shownEvaluated ? volumes[shownEvaluated] : undefined;
+  const shownUnit = shownRefVolume?.unit ?? "";
 
   // Renderer.
   useEffect(() => {
@@ -295,8 +353,11 @@ export function GammaTab(props: { groups: ResultGroup[]; structures: readonly St
 
   const gammaDisplay = useMemo(() => (result ? displayGamma(result.gamma.data.data as Float32Array) : null), [result]);
   const difference = useMemo(
-    () => (refVolume && evVolume && refVolume.data.data.length === evVolume.data.data.length ? doseDifference(refVolume.data.data, evVolume.data.data) : null),
-    [refVolume, evVolume],
+    () =>
+      shownRefVolume && shownEvVolume && shownRefVolume.data.data.length === shownEvVolume.data.data.length
+        ? doseDifference(shownRefVolume.data.data, shownEvVolume.data.data)
+        : null,
+    [shownRefVolume, shownEvVolume],
   );
   const differenceDisplay = useMemo(() => (difference ? displayGamma(difference) : null), [difference]);
   const overlay = mode === "gamma" ? gammaDisplay : differenceDisplay;
@@ -349,8 +410,10 @@ export function GammaTab(props: { groups: ResultGroup[]; structures: readonly St
     setBusy(true);
     setError(null);
     const snapshot = { ...settings };
+    const mine = epoch.current;
     try {
       const r = await request<GammaAnalysis>("analysis.gamma", params as unknown as Record<string, unknown>);
+      if (epoch.current !== mine) return;
       setResult(r);
       setComputed(snapshot);
       if (!centred.current && ct) {
@@ -360,9 +423,9 @@ export function GammaTab(props: { groups: ResultGroup[]; structures: readonly St
         setSlices(next);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (epoch.current === mine) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      if (epoch.current === mine) setBusy(false);
     }
   };
 
@@ -431,23 +494,23 @@ export function GammaTab(props: { groups: ResultGroup[]; structures: readonly St
     };
     const lines = [
       ...(result ? [{ label: "γ", unit: "", value: at(result.gamma.data.data) }] : []),
-      ...(difference ? [{ label: "Δ (eval − ref)", unit, value: at(difference) }] : []),
-      ...(refVolume ? [{ label: `${label(settings.reference)} (ref)`, unit: refVolume.unit, value: at(refVolume.data.data) }] : []),
-      ...(evVolume ? [{ label: `${label(settings.evaluated)} (eval)`, unit: evVolume.unit, value: at(evVolume.data.data) }] : []),
+      ...(difference ? [{ label: "Δ (eval − ref)", unit: shownUnit, value: at(difference) }] : []),
+      ...(shownRefVolume ? [{ label: `${label(shownReference)} (ref)`, unit: shownRefVolume.unit, value: at(shownRefVolume.data.data) }] : []),
+      ...(shownEvVolume ? [{ label: `${label(shownEvaluated)} (eval)`, unit: shownEvVolume.unit, value: at(shownEvVolume.data.data) }] : []),
     ];
     setReadout(formatPick(pick.index, pick.position, pick.ct, lines));
   };
 
-  const regions = result
-    ? result.regions
-    : [{ index: null, name: ALL_REGION, color: null }, ...structures.map((s) => ({ index: s.index, name: s.name, color: s.color }))];
+  const regions = sortRegions<{ index: number | null; name: string; color: readonly number[] | null }>(
+    result ? result.regions : [{ index: null, name: ALL_REGION, color: null }, ...structures.map((s) => ({ index: s.index, name: s.name, color: s.color }))],
+  );
   const selected = result?.regions.find((r) => regionId(r.index) === region) ?? result?.regions[0];
   const histogramTitle = !result
     ? ""
     : !selected?.voxels
       ? `${selected?.name ?? ALL_REGION}: no evaluated voxels`
       : `${selected.name}: pass rate ${regionCells(selected)[0]} (last bin ≥ ${+result.histogram_edges[result.histogram_edges.length - 2].toFixed(2)})`;
-  const colorbarLabel = mode === "gamma" ? "passed voxels < 1" : `Δ ${label(settings.reference)} (eval − ref)${unit ? ` [${unit}]` : ""}`;
+  const colorbarLabel = mode === "gamma" ? "passed voxels < 1" : `Δ ${label(shownReference)} (eval − ref)${shownUnit ? ` [${shownUnit}]` : ""}`;
   const mod = (key: keyof GammaSettings) => changed.has(key);
   const available = hasMethod("analysis.gamma");
 
@@ -484,9 +547,9 @@ export function GammaTab(props: { groups: ResultGroup[]; structures: readonly St
           <legend>Criteria</legend>
           <div className="form-grid" style={{ gridTemplateColumns: "auto minmax(0, 1fr)" }}>
             <label>DTA:</label>
-            <NumberField value={settings.dta} onChange={(v) => set({ dta: v })} min={0.1} max={50} step={0.5} suffix="mm" modified={mod("dta")} title="Distance to agreement" testId="gamma-dta" />
+            <NumberField value={settings.dta} onChange={(v) => set({ dta: v })} min={0.5} max={50} step={0.5} suffix="mm" modified={mod("dta")} title="Distance to agreement" testId="gamma-dta" />
             <label>Dose difference:</label>
-            <NumberField value={settings.doseDiff} onChange={(v) => set({ doseDiff: v })} min={0.1} max={100} step={0.5} suffix="%" modified={mod("doseDiff")} title="Dose difference criterion" testId="gamma-dose-diff" />
+            <NumberField value={settings.doseDiff} onChange={(v) => set({ doseDiff: v })} min={0.5} max={100} step={0.5} suffix="%" modified={mod("doseDiff")} title="Dose difference criterion" testId="gamma-dose-diff" />
             <label>Dose threshold:</label>
             <NumberField
               value={settings.threshold}
@@ -517,7 +580,7 @@ export function GammaTab(props: { groups: ResultGroup[]; structures: readonly St
                 value={settings.normMode}
                 onChange={(e) => {
                   const normMode = e.target.value as GammaSettings["normMode"];
-                  set(normMode === "custom" && settings.normDose === DEFAULT_SETTINGS.normDose && peak ? { normMode, normDose: +peak.toPrecision(4) } : { normMode });
+                  set(normMode === "custom" && !customEdited.current && peak ? { normMode, normDose: +peak.toFixed(3) } : { normMode });
                 }}
                 data-testid="gamma-norm-mode"
               >
@@ -526,8 +589,11 @@ export function GammaTab(props: { groups: ResultGroup[]; structures: readonly St
               </select>
               <NumberField
                 value={settings.normDose}
-                onChange={(v) => set({ normDose: v })}
-                min={0.001}
+                onChange={(v) => {
+                  customEdited.current = true;
+                  set({ normDose: v });
+                }}
+                min={normDoseStep(peak)}
                 max={1e6}
                 step={normDoseStep(peak)}
                 suffix={unit}

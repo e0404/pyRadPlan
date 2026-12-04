@@ -306,7 +306,7 @@ def gamma_analysis(  # noqa: PLR0913
             "threshold": float(gamma.threshold),
             "local": bool(gamma.local),
             "max_gamma": float(gamma.max_gamma),
-            "interp_fraction": interp_fraction or DEFAULT_INTERP_FRACTION,
+            "interp_fraction": float(gamma.interp_fraction),
             "normalization_dose": _finite_or_none(gamma.normalization_dose),
             "custom_normalization": normalization_dose is not None,
         },

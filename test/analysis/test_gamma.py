@@ -1,11 +1,15 @@
+import importlib
 from types import SimpleNamespace
 
+import array_api_compat
 import numpy as np
 import pytest
 import SimpleITK as sitk
 
 import pyRadPlan.analysis._gamma as gamma_module
 from pyRadPlan.analysis import GammaResult, gamma_index
+from pyRadPlan.core import ComputeCancelledError, ComputeControl, observe_control
+from pyRadPlan.core.xp_utils import to_numpy
 
 
 @pytest.fixture
@@ -252,3 +256,63 @@ def test_image_input_errors():
     assert from_arrays.image(image).GetSpacing() == image.GetSpacing()
     # A reference image with an evaluated array on the same grid works.
     assert gamma_index(image, array).pass_rate() == 100.0
+
+
+def test_result_keeps_interp_fraction(gaussian):
+    assert gamma_index(gaussian, gaussian, (2, 2, 2)).interp_fraction == 10
+    assert gamma_index(gaussian, gaussian, (2, 2, 2), interp_fraction=5).interp_fraction == 5
+
+
+def test_stop_request_cancels_the_search(gaussian):
+    shifted = np.roll(gaussian, 1, axis=2)
+    control = ComputeControl()
+    control.request_stop()
+    with observe_control(control), pytest.raises(ComputeCancelledError):
+        gamma_index(gaussian, shifted, (2, 2, 2))
+    assert gamma_index(gaussian, shifted, (2, 2, 2)).pass_rate() > 0
+
+
+@pytest.fixture(params=["numpy", "array_api_strict", "torch", "jax.numpy"])
+def backend(request):
+    """Load optional backends only for their own cases."""
+    module = pytest.importorskip(request.param)
+    if request.param == "jax.numpy":
+        jax = importlib.import_module("jax")
+        previous = jax.config.jax_enable_x64
+        jax.config.update("jax_enable_x64", True)
+        try:
+            yield array_api_compat.array_namespace(module.asarray([0.0]))
+        finally:
+            jax.config.update("jax_enable_x64", previous)
+    else:
+        yield array_api_compat.array_namespace(module.asarray([0.0]))
+
+
+def _backend_case(name, gaussian):
+    shifted = np.roll(gaussian, 1, axis=2) * 1.01
+    if name == "global":
+        return gaussian, shifted, {}
+    if name == "local":
+        return gaussian, shifted, {"local": True}
+    if name == "threshold":
+        return gaussian, shifted, {"threshold": 60.0}
+    return (
+        gaussian[::2, ::2, ::2],
+        shifted[:, 1:],
+        {"evaluated_resolution": (1.0, 1.5, 1.0), "evaluated_offset": (0.3, -0.4, 0.2)},
+    )
+
+
+@pytest.mark.parametrize("case", ["global", "local", "threshold", "other_grid"])
+def test_array_backends_match_numpy(backend, gaussian, case):
+    reference, evaluated, options = _backend_case(case, gaussian)
+    # Few search shells: eager jax compiles every operation per array shape, new in each shell.
+    options["interp_fraction"] = 3
+    expected = gamma_index(reference, evaluated, (2, 2, 2), **options)
+    result = gamma_index(
+        backend.asarray(reference), backend.asarray(evaluated), (2, 2, 2), **options
+    )
+    assert array_api_compat.array_namespace(result.gamma) == backend
+    np.testing.assert_allclose(to_numpy(result.gamma), expected.gamma, rtol=1e-12, atol=1e-12)
+    assert np.array_equal(np.isnan(to_numpy(result.gamma)), np.isnan(expected.gamma))
+    assert result.pass_rate() == expected.pass_rate()

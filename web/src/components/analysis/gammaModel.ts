@@ -100,22 +100,6 @@ export function changedSettings(current: GammaSettings, computed: GammaSettings 
   return changed;
 }
 
-/** Settings of a received result, so that a result computed elsewhere sets the controls. */
-export function settingsOf(result: GammaAnalysis, previous: GammaSettings): GammaSettings {
-  const c = result.criteria;
-  return {
-    reference: result.reference,
-    evaluated: result.evaluated,
-    dta: c.dta,
-    doseDiff: c.dose_diff,
-    threshold: c.threshold,
-    normalization: c.local ? "local" : "global",
-    normMode: c.custom_normalization ? "custom" : "max",
-    normDose: c.custom_normalization && c.normalization_dose !== null ? c.normalization_dose : previous.normDose,
-    interpFraction: c.interp_fraction,
-  };
-}
-
 /** Evaluated minus reference, NaN (transparent) where both are zero. */
 export function doseDifference(reference: ArrayLike<number>, evaluated: ArrayLike<number>): Float32Array {
   const out = new Float32Array(reference.length);
@@ -186,6 +170,16 @@ export function regionCells(region: GammaAnalysis["regions"][number] | undefined
   if (!region.voxels || region.mean === null || region.max === null) return ["–", "–", "–", "0"];
   const prefix = region.capped ? "≥ " : "";
   return [formatRate(region.pass_rate), `${prefix}${region.mean.toFixed(3)}`, `${prefix}${region.max.toFixed(3)}`, String(region.voxels)];
+}
+
+/** "All evaluated voxels" first, then the structures alphabetically ignoring case (Qt `_regions`). */
+export function sortRegions<T extends { index: number | null; name: string }>(regions: readonly T[]): T[] {
+  const byName = (a: T, b: T) => {
+    const x = a.name.toLowerCase();
+    const y = b.name.toLowerCase();
+    return x < y ? -1 : x > y ? 1 : 0;
+  };
+  return [...regions.filter((r) => r.index === null), ...regions.filter((r) => r.index !== null).sort(byName)];
 }
 
 /** Region identifier of the table: `"all"` or the structure's position. */

@@ -74,7 +74,8 @@ class AnalysisWindow(QMainWindow):
         _OPEN_WINDOWS.add(self)
 
     def closeEvent(self, event) -> None:  # noqa: N802  (Qt override)
-        """Drop the self-reference so the closed window can be collected."""
+        """Stop a running gamma computation and drop the self-reference."""
+        self.widget.shutdown()
         _OPEN_WINDOWS.discard(self)
         super().closeEvent(event)
 

@@ -1,5 +1,10 @@
+import threading
+import time
+
 from PySide6.QtCore import Qt
 from pyRadPlan.gui.widgets._analysis_widget import _NONE_LABEL, AnalysisWidget
+from pyRadPlan.core import ComputeCancelledError, checkpoint
+from pyRadPlan.gui.widgets._base import is_field_modified
 import numpy as np
 import pytest
 import SimpleITK as sitk
@@ -732,7 +737,6 @@ def test_gamma_widget_normalizes_to_given_dose(qapp):
 
 
 def test_gamma_widget_frames_settings_changed_since_compute(qapp):
-    from pyRadPlan.gui.widgets._base import is_field_modified  # noqa: PLC0415
 
     dose = np.ones((6, 6, 6))
     widget = AnalysisWidget()
@@ -786,7 +790,9 @@ def test_analysis_widget_shows_precomputed_gamma(qapp):
         ct_geometry={"spacing": (2.0, 3.0, 4.0)},
     )
     # Computed outside on the (z, y, x) arrays, with criteria differing from the controls.
-    result = gamma_index(dose, dose * 1.02, (4.0, 3.0, 2.0), dta=2.0, dose_diff=2.5, local=True)
+    result = gamma_index(
+        dose, dose * 1.02, (4.0, 3.0, 2.0), dta=2.0, dose_diff=2.5, local=True, interp_fraction=4
+    )
 
     widget.show_gamma(result, reference, evaluated)
 
@@ -798,6 +804,8 @@ def test_analysis_widget_shows_precomputed_gamma(qapp):
     assert gamma.pass_rate_label.text() == f"{result.pass_rate():.1f} %"
     assert (gamma.dta_spin.value(), gamma.dose_diff_spin.value()) == (2.0, 2.5)
     assert gamma.normalization_combo.currentText() == "Local"
+    assert gamma.interp_spin.value() == 4
+    assert gamma.compute_btn.text() == "Compute"
     assert gamma.norm_mode_combo.currentText().startswith("Reference max")
     # The controls match the result, so recomputing reproduces it.
     np.testing.assert_allclose(gamma.compute().gamma, np.transpose(result.gamma, (0, 2, 1)))
@@ -816,6 +824,181 @@ def test_analysis_widget_shows_precomputed_gamma(qapp):
         widget.show_gamma(result, reference, "other")
     with pytest.raises(ValueError, match="shape"):
         widget.show_gamma(gamma_index(dose[1:], dose[1:], (4, 3, 2)), reference, evaluated)
+
+
+def _pump(qapp, predicate, timeout=10.0):
+    deadline = time.time() + timeout
+    while not predicate() and time.time() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert predicate()
+
+
+def _stop_at_checkpoint():
+    if not checkpoint():
+        raise ComputeCancelledError("stopped")
+
+
+def _gamma_widget(shape=(6, 5, 4)):
+    widget = AnalysisWidget()
+    dose = np.ones(shape)
+    widget.set_data(
+        quantities={"Reference": dose, "Evaluated": dose * 1.02},
+        masks={},
+        ct_geometry={"spacing": (2.0, 2.0, 2.0)},
+    )
+    return widget, widget.gamma_widget
+
+
+def test_gamma_widget_computes_in_background(qapp):
+    widget, gamma = _gamma_widget()
+    gamma.dta_spin.setValue(3.0)
+    assert gamma.start_compute()
+    assert gamma.is_busy
+    assert not gamma.start_compute()
+    assert gamma.compute() is None
+    gamma.dta_spin.setValue(2.5)
+    assert gamma.compute_btn.text() == "Stop"
+    _pump(qapp, lambda: not gamma.is_busy)
+
+    assert gamma.result is not None
+    assert gamma.result.dta == 3.0
+    assert gamma.compute_btn.isEnabled()
+    assert gamma.compute_btn.text() == "Compute *"
+    assert is_field_modified(gamma.dta_spin)
+    assert "Compute to update" in gamma.status_label.text()
+    assert gamma.pass_rate_label.text().endswith("%")
+    widget.shutdown()
+
+
+def test_gamma_widget_stop_keeps_previous_result(qapp, monkeypatch):
+    import pyRadPlan.gui.widgets.analysis._gamma as gamma_module  # noqa: PLC0415
+
+    widget, gamma = _gamma_widget()
+    previous = gamma.compute()
+    started = threading.Event()
+
+    def blocking(*args, **kwargs):
+        started.set()
+        while True:
+            _stop_at_checkpoint()
+            time.sleep(0.005)
+
+    monkeypatch.setattr(gamma_module, "gamma_index", blocking)
+    gamma.dta_spin.setValue(2.0)
+    gamma.compute_btn.click()
+    assert gamma.compute_btn.text() == "Stop"
+    assert gamma.status_label.text() == "Computing…"
+    assert started.wait(5.0)
+
+    gamma.compute_btn.click()
+    assert not gamma.compute_btn.isEnabled()
+    assert gamma.status_label.text() == "Stopping…"
+    _pump(qapp, lambda: not gamma.is_busy)
+
+    assert gamma.status_label.text() == "Stopped."
+    assert gamma.result is previous
+    assert gamma.compute_btn.isEnabled()
+    assert gamma.compute_btn.text() == "Compute *"
+    assert is_field_modified(gamma.dta_spin)
+    widget.shutdown()
+
+
+def test_gamma_widget_set_data_discards_running_computation(qapp, monkeypatch):
+    import pyRadPlan.gui.widgets.analysis._gamma as gamma_module  # noqa: PLC0415
+
+    widget, gamma = _gamma_widget()
+    started = threading.Event()
+    finished = threading.Event()
+
+    def blocking(*args, **kwargs):
+        started.set()
+        try:
+            while True:
+                _stop_at_checkpoint()
+                time.sleep(0.005)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(gamma_module, "gamma_index", blocking)
+    assert gamma.start_compute()
+    assert started.wait(5.0)
+
+    widget.set_data(
+        quantities={"A": np.ones((3, 3, 3)), "B": np.ones((3, 3, 3))},
+        masks={},
+        ct_geometry={"spacing": (1.0, 1.0, 1.0)},
+    )
+    assert finished.is_set()
+    assert not gamma.is_busy
+    assert gamma.result is None
+    assert gamma.compute_btn.text() == "Compute"
+    assert gamma.compute_btn.isEnabled()
+    for _ in range(20):
+        qapp.processEvents()
+        time.sleep(0.005)
+    assert gamma.result is None
+    assert "Stopped" not in gamma.status_label.text()
+
+
+def test_analysis_window_close_stops_gamma_computation(qapp, monkeypatch):
+    import pyRadPlan.gui.widgets.analysis._gamma as gamma_module  # noqa: PLC0415
+    from pyRadPlan.gui.windows._analysis_win import AnalysisWindow  # noqa: PLC0415
+
+    dose = np.ones((6, 5, 4))
+    window = AnalysisWindow(
+        {"Reference": dose, "Evaluated": dose * 1.02},
+        {},
+        ct_geometry={"spacing": (2.0, 2.0, 2.0)},
+    )
+    gamma = window.widget.gamma_widget
+    started = threading.Event()
+
+    def blocking(*args, **kwargs):
+        started.set()
+        while True:
+            _stop_at_checkpoint()
+            time.sleep(0.005)
+
+    monkeypatch.setattr(gamma_module, "gamma_index", blocking)
+    assert gamma.start_compute()
+    assert started.wait(5.0)
+    window.close()
+    assert not gamma.is_busy
+    assert gamma.result is None
+
+
+def test_gamma_widget_shows_error_of_background_computation(qapp, monkeypatch):
+    import pyRadPlan.gui.widgets.analysis._gamma as gamma_module  # noqa: PLC0415
+
+    widget, gamma = _gamma_widget()
+
+    def failing(*args, **kwargs):
+        raise ValueError("bad criteria")
+
+    monkeypatch.setattr(gamma_module, "gamma_index", failing)
+    assert gamma.start_compute()
+    _pump(qapp, lambda: not gamma.is_busy)
+    assert gamma.status_label.text() == "bad criteria"
+    assert gamma.result is None
+    assert gamma.compute_btn.text() == "Compute"
+    widget.shutdown()
+
+
+def test_gamma_histogram_colors_follow_gamma_value(qapp):
+    from pyRadPlan.analysis import gamma_index  # noqa: PLC0415
+    from pyRadPlan.gui.widgets.analysis._gamma import GAMMA_COLORMAP  # noqa: PLC0415
+
+    dose = np.ones((6, 5, 4))
+    widget, gamma = _gamma_widget()
+    result = gamma_index(dose, dose * 1.5, (2.0, 2.0, 2.0), dose_diff=1.0)
+    assert np.nanmax(result.gamma) > 2.0
+    widget.show_gamma(result, "Reference", "Evaluated")
+    bars = next(i for i in gamma.hist_plot.items if hasattr(i, "opts") and "brushes" in i.opts)
+    x = np.asarray(bars.opts["x"])
+    colors = [b.color().getRgb()[:3] for b in bars.opts["brushes"]]
+    expected = GAMMA_COLORMAP.map(np.clip(x / 2.0, 0, 1), mode="qcolor")
+    assert colors == [c.getRgb()[:3] for c in expected]
 
 
 def test_gamma_widget_computes_in_the_zyx_order_of_the_app(qapp):
