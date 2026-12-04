@@ -59,6 +59,10 @@ function NumberField(props: {
   title: string;
   testId: string;
 }) {
+  // The text being typed: only values in range are passed on, the rest is clamped on blur
+  // (as Qt's spin box), so clearing the field to type a new number does not clamp it.
+  const [draft, setDraft] = useState<string | null>(null);
+  const parse = (text: string) => (text.trim() === "" ? NaN : Number(text));
   return (
     <span className="row" style={{ gap: 4, alignItems: "center" }} title={props.title}>
       {props.prefix && <span>{props.prefix}</span>}
@@ -66,15 +70,21 @@ function NumberField(props: {
         type="number"
         className={props.modified ? "gamma-modified" : ""}
         style={{ width: 72 }}
-        value={props.value}
+        value={draft ?? props.value}
         min={props.min}
         max={props.max}
         step={props.step}
         disabled={props.disabled}
         data-testid={props.testId}
         onChange={(e) => {
-          const v = Number(e.target.value);
+          setDraft(e.target.value);
+          const v = parse(e.target.value);
+          if (Number.isFinite(v) && v >= props.min && v <= props.max) props.onChange(v);
+        }}
+        onBlur={() => {
+          const v = parse(draft ?? "");
           if (Number.isFinite(v)) props.onChange(Math.min(props.max, Math.max(props.min, v)));
+          setDraft(null);
         }}
       />
       {props.suffix && <span>{props.suffix}</span>}
@@ -204,7 +214,7 @@ export function GammaTab(props: { groups: ResultGroup[]; structures: readonly St
   const [shown, setShown] = useState<Set<number>>(() => new Set(structures.map((s) => s.index)));
   const [volumes, setVolumes] = useState<Record<string, Volume>>({});
   const [plane, setPlane] = useState<Plane>("axial");
-  const [slices, setSlices] = useState<Record<Plane, number>>({ axial: 0, sagittal: 0, coronal: 0 });
+  const [slices, setSlices] = useState<Record<Plane, number | null>>({ axial: null, sagittal: null, coronal: null });
   const [view, setView] = useState<ViewState>(DEFAULT_VIEW);
   const [readout, setReadout] = useState<string[] | null>(null);
   const [glError, setGlError] = useState<string | null>(null);
@@ -297,7 +307,7 @@ export function GammaTab(props: { groups: ResultGroup[]; structures: readonly St
   }, [overlay, ct]);
 
   const layout = ct ? sliceLayout(ct.grid, plane, convention) : null;
-  const slice = layout ? Math.min(layout.count - 1, Math.max(0, slices[plane] || Math.floor(layout.count / 2))) : 0;
+  const slice = layout ? Math.min(layout.count - 1, Math.max(0, slices[plane] ?? Math.floor(layout.count / 2))) : 0;
 
   useEffect(() => {
     rendererRef.current?.update({
@@ -345,7 +355,7 @@ export function GammaTab(props: { groups: ResultGroup[]; structures: readonly St
       setComputed(snapshot);
       if (!centred.current && ct) {
         centred.current = true;
-        const next: Record<Plane, number> = { ...slices };
+        const next: Record<Plane, number | null> = { ...slices };
         for (const p of PLANES) next[p] = busiestSlice(r.gamma.data.data, ct.grid, p, convention) ?? next[p];
         setSlices(next);
       }

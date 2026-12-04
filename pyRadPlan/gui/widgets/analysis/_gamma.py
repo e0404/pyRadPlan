@@ -56,6 +56,9 @@ _NONE_LABEL = "— None —"
 _ALL_REGION = GAMMA_ALL_REGION
 #: Axis order of the arrays shown by :class:`QuantityWidget`.
 _VIEWER_AXES = "zxy"
+#: Axis order the gamma index is computed in, as by ``analysis.gamma`` for the web version:
+#: the search spheres are sampled along the array axes, so the order changes the result.
+_COMPUTE_AXES = "zyx"
 _GAMMA_KEY = "gamma"
 _DIFF_KEY = "difference"
 _VIEW_GAMMA = "Gamma index"
@@ -453,13 +456,17 @@ class GammaWidget(QWidget):
             return None
 
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        to_compute = [_VIEWER_AXES.index(a) for a in _COMPUTE_AXES]
+        to_viewer = [_COMPUTE_AXES.index(a) for a in _VIEWER_AXES]
+        resolution = self._resolution or (1.0, 1.0, 1.0)
         try:
-            self.result = gamma_index(
-                self._quantities[reference],
-                self._quantities[evaluated],
-                self._resolution or (1.0, 1.0, 1.0),
+            result = gamma_index(
+                np.transpose(self._quantities[reference], to_compute),
+                np.transpose(self._quantities[evaluated], to_compute),
+                tuple(resolution[i] for i in to_compute),
                 **self.parameters(),
             )
+            self.result = dataclasses.replace(result, gamma=np.transpose(result.gamma, to_viewer))
         except ValueError as exc:
             self.status_label.setText(str(exc))
             return None
@@ -498,7 +505,7 @@ class GammaWidget(QWidget):
         norm = result.normalization_dose
         reference_max = self._reference_max()
         if norm is None or (reference_max is not None and np.isclose(norm, reference_max)):
-            self.norm_mode_combo.setCurrentText(_NORM_MAX)
+            self.norm_mode_combo.setCurrentIndex(0)  # its text carries the maximum
         else:
             self.norm_dose_spin.setValue(norm)
             self.norm_mode_combo.setCurrentText(_NORM_CUSTOM)
@@ -620,7 +627,7 @@ class GammaWidget(QWidget):
         result = self.result
         status = f"γ ≤ 1 for {result.criteria_label()}."
         if self._custom_norm():
-            status += f"\nRelative to {self.norm_dose_spin.text()}."
+            status += f"\nRelative to {result.normalization_dose:g}{self.norm_dose_spin.suffix()}."
         units = {self._overlay_units.get(k, "") for k in self._result_keys}
         if len(units) > 1:
             status += f"\nWarning: comparing different units ({' vs. '.join(sorted(units))})."

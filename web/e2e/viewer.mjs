@@ -288,8 +288,15 @@ try {
   const gammaRows = await tid("gamma-table").locator("tbody tr").count();
   console.log("Gamma pass rate:", passRate, `(${gammaRows} regions)`);
   expect(gammaRows > 1, "gamma table lists all evaluated voxels and the structures");
+  await tid("gamma-dta").fill("");
+  await tid("gamma-dta").pressSequentially("2.5");
+  expect((await tid("gamma-dta").inputValue()) === "2.5", `a cleared criterion takes the typed value (${await tid("gamma-dta").inputValue()})`);
   await tid("gamma-dta").fill("2");
+  await tid("gamma-dta").blur();
+  expect((await tid("gamma-dta").inputValue()) === "2", "the criterion keeps its value on blur");
   expect(/Compute \*/.test(await tid("gamma-compute").textContent()), "changed criteria mark the result stale");
+  await tid("gamma-slice").fill("0");
+  expect((await tid("gamma-slice").inputValue()) === "0", "the first gamma slice can be shown");
   await shot("analysis-gamma");
   await tid("gamma-view").selectOption("difference");
   await shot("analysis-gamma-difference");

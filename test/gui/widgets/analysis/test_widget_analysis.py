@@ -722,7 +722,7 @@ def test_gamma_widget_normalizes_to_given_dose(qapp):
     res = gamma.compute()
     assert res.normalization_dose == 2.0
     np.testing.assert_allclose(res.values(), 1.0 / 3.0)
-    assert "Relative to 2.000 Gy" in gamma.status_label.text()
+    assert "Relative to 2 Gy." in gamma.status_label.text()
 
     # Switching back keeps the entered dose for later.
     gamma.norm_mode_combo.setCurrentText(widget.gamma_widget.norm_mode_combo.itemText(0))
@@ -808,10 +808,45 @@ def test_analysis_widget_shows_precomputed_gamma(qapp):
     assert gamma.norm_dose_spin.value() == 2.5
     np.testing.assert_allclose(gamma.compute().gamma, np.transpose(prescribed.gamma, (0, 2, 1)))
 
+    widget.show_gamma(result, reference, evaluated)
+    assert gamma.norm_mode_combo.currentText().startswith("Reference max")
+    assert "Relative to" not in gamma.status_label.text()
+
     with pytest.raises(ValueError, match="Unknown"):
         widget.show_gamma(result, reference, "other")
     with pytest.raises(ValueError, match="shape"):
         widget.show_gamma(gamma_index(dose[1:], dose[1:], (4, 3, 2)), reference, evaluated)
+
+
+def test_gamma_widget_computes_in_the_zyx_order_of_the_app(qapp):
+    from scipy.ndimage import gaussian_filter  # noqa: PLC0415
+
+    from pyRadPlan.analysis import gamma_index  # noqa: PLC0415
+
+    # The search spheres are sampled along the array axes, so at a coarse step the result
+    # depends on the axis order; the Qt tab must match analysis.gamma, which uses (z, y, x).
+    rng = np.random.default_rng(0)
+    dose = gaussian_filter(rng.random((16, 14, 12)), 2.0) * 100
+    shifted = np.roll(dose, 1, axis=1) * 1.01
+    widget = AnalysisWidget()
+    widget.set_data(
+        quantities={"Reference": dose, "Evaluated": shifted},
+        masks={},
+        ct_geometry={"spacing": (1.0, 2.0, 3.0)},
+    )
+    gamma = widget.gamma_widget
+    gamma.reference_selector.set_current_key("Reference")
+    gamma.evaluated_selector.set_current_key("Evaluated")
+    gamma.dta_spin.setValue(2.0)
+    gamma.dose_diff_spin.setValue(2.0)
+    gamma.interp_spin.setValue(3)
+    expected = gamma_index(
+        dose, shifted, (3.0, 2.0, 1.0), dta=2.0, dose_diff=2.0, interp_fraction=3
+    )
+
+    result = gamma.compute()
+
+    np.testing.assert_allclose(result.gamma, np.transpose(expected.gamma, (0, 2, 1)))
 
 
 def test_gamma_widget_draws_contours_of_checked_structures(qapp, test_data_photons):

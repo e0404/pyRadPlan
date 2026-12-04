@@ -132,7 +132,7 @@ gamma = gamma_index(
     threshold=10.0,  # % of the maximum pencil-beam dose
     cst=cst,  # also report the gamma index per structure
 )
-print(f"Gamma pass rate {gamma.criteria_label()}")
+print(f"Gamma pass rate {gamma.pass_rate():.1f} % for {gamma.criteria_label()}")
 for name, rate in gamma.voi_pass_rates().items():
     print(f"  {name}: {rate:.1f} %")
 
