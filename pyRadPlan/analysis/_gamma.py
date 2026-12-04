@@ -196,6 +196,32 @@ class _SearchState:
     #: Dose tolerance: one value (global) or one per point (local).
     tolerance: Any
     gamma2: Any
+    #: Namespace of the lists of searched points (indices into ``points``): numpy for
+    #: jax, whose eager operations compile anew for every array shape, so the lists
+    #: shrinking from shell to shell stay on the host and reach jax as chunks of a few
+    #: sizes; else the namespace of the doses.
+    index_xp: Any
+
+
+def _bucket(count: int) -> int:
+    """*count* rounded up to one of four lengths per power of two (at most 25 % more)."""
+    step = 1 << max(0, count.bit_length() - 3)
+    return -(-count // step) * step
+
+
+def _device_chunk(state: _SearchState, points: Any, first: int, chunk: int) -> Any:
+    """Points ``first`` to ``first + chunk`` of *points* on the device of the doses.
+
+    Host lists are padded to *chunk* points by repeating their last point, which
+    leaves the minimum gamma unchanged, so that all chunks of a shell share a shape.
+    """
+    chunk_points = points[first : min(first + chunk, int(points.shape[0]))]
+    if state.index_xp is state.xp:
+        return chunk_points
+    count = int(chunk_points.shape[0])
+    if count < chunk:
+        chunk_points = np.pad(chunk_points, (0, chunk - count), mode="edge")
+    return state.xp.asarray(chunk_points, device=array_api_compat.device(state.ev_padded))
 
 
 def _axis_lookup(state: _SearchState, chunk_points: Any, tables: list[Any]) -> list[Any]:
@@ -273,6 +299,13 @@ def _search_cells(
     starts = np.cumsum(counts) - counts
     slots = np.arange(width)[None, :]
     source = order[starts[:, None] + np.where(slots < counts[:, None], slots, 0)]
+    if state.index_xp is not xp:
+        # Repeated cells and offsets, so that the shells share a few array shapes.
+        source = np.pad(
+            source, ((0, _bucket(n_cells) - n_cells), (0, _bucket(width) - width)), mode="edge"
+        )
+        cells = np.pad(cells, ((0, source.shape[0] - n_cells), (0, 0)), mode="edge")
+        n_cells, width = source.shape
     strides = np.asarray(state.padded_strides, dtype=np.int64)
     weights = np.empty((n_cells, 8, width))
     corner_shifts = []
@@ -290,7 +323,7 @@ def _search_cells(
     count = int(points.shape[0])
     for first in range(0, count, chunk):
         _stop_if_requested()
-        chunk_points = points[first : min(first + chunk, count)]
+        chunk_points = _device_chunk(state, points, first, chunk)
         index = xp.take(state.padded_index, chunk_points)[:, None]
         ref = xp.take(state.ref_values, chunk_points)[:, None]
         tol = _chunk_tolerance(state, chunk_points)
@@ -339,12 +372,14 @@ def _search_points(
     """
     xp = state.xp
     device = array_api_compat.device(state.ev_padded)
+    if state.index_xp is not xp:
+        offsets = np.pad(offsets, ((0, _bucket(len(offsets)) - len(offsets)), (0, 0)), mode="edge")
     shifts = [xp.asarray(offsets[None, :, a], device=device) for a in range(3)]
     chunk = max(1, _CHUNK_ELEMENTS // (4 * offsets.shape[0]))
     count = int(points.shape[0])
     for first in range(0, count, chunk):
         _stop_if_requested()
-        chunk_points = points[first : min(first + chunk, count)]
+        chunk_points = _device_chunk(state, points, first, chunk)
         fractions = _axis_lookup(state, chunk_points, state.fraction_tables)
         lin = xp.take(state.padded_index, chunk_points)[:, None]
         fracs = []
@@ -392,7 +427,7 @@ def _search_shell(
         subset = (
             points
             if state.group_of_point is None
-            else points[state.xp.take(state.group_of_point, points) == group]
+            else points[state.index_xp.take(state.group_of_point, points) == group]
         )
         if subset.shape[0]:
             _search_cells(state, subset, offsets + fraction, distance_term, check_bounds)
@@ -581,6 +616,7 @@ def gamma_index(  # noqa: PLR0913
     if resolution is None:
         raise ValueError("resolution is required for arrays; images carry their voxel size.")
     xp = array_api_compat.array_namespace(reference, evaluated)
+    is_jax = array_api_compat.is_jax_array(reference)
     if len(reference.shape) != 3 or len(evaluated.shape) != 3:
         raise ValueError(
             f"Gamma analysis needs two 3D cubes, got {reference.shape} and {evaluated.shape}."
@@ -653,10 +689,19 @@ def gamma_index(  # noqa: PLR0913
         ]
 
     ref_flat = xp.reshape(ref, (-1,))
-    points = xp.nonzero(ref_flat >= threshold / 100.0 * norm)[0]
-    on_grid = per_point(points, on_grid_tables)
-    points = points[on_grid[0] & on_grid[1] & on_grid[2]]
-    del on_grid
+    if is_jax:
+        # Built on the host and padded by repeating the last point, see _SearchState.index_xp.
+        host = np.nonzero(to_numpy(ref_flat) >= threshold / 100.0 * norm)[0]
+        index = np.unravel_index(host, shape)
+        host = host[np.logical_and.reduce([t[i] for t, i in zip(on_grid_tables, index)])]
+        if host.size:
+            host = np.pad(host, (0, _bucket(host.size) - host.size), mode="edge")
+        points = xp.asarray(host, device=device)
+    else:
+        points = xp.nonzero(ref_flat >= threshold / 100.0 * norm)[0]
+        on_grid = per_point(points, on_grid_tables)
+        points = points[on_grid[0] & on_grid[1] & on_grid[2]]
+        del on_grid
     if points.shape[0] == 0:
         return result
 
@@ -691,6 +736,13 @@ def gamma_index(  # noqa: PLR0913
             id0, id1, id2 = per_point(points, ids)
             group_of_point = (id0 * len(distinct[1]) + id1) * len(distinct[2]) + id2
 
+    index_xp = array_api_compat.array_namespace(np.empty(0)) if is_jax else xp
+    interior = per_point(points, interior_tables)
+    interior = interior[0] & interior[1] & interior[2]
+    if is_jax:
+        interior = to_numpy(interior)
+        group_of_point = None if group_of_point is None else to_numpy(group_of_point)
+
     state = _SearchState(
         xp,
         xp.reshape(ev_padded, (-1,)),
@@ -706,18 +758,18 @@ def gamma_index(  # noqa: PLR0913
         ref_values,
         tolerance,
         xp.full_like(ref_values, float("inf")),
+        index_xp,
     )
-    interior = per_point(points, interior_tables)
-    interior = interior[0] & interior[1] & interior[2]
 
-    active = xp.arange(points.shape[0], device=device)
+    active = index_xp.arange(points.shape[0], device=None if is_jax else device)
     for distance, shifts in _sphere_shells(radius, dta / interp_fraction):
         _stop_if_requested()
-        active = active[xp.take(state.gamma2, active) > (distance / dta) ** 2]
+        gamma2 = to_numpy(state.gamma2) if is_jax else state.gamma2
+        active = active[index_xp.take(gamma2, active) > (distance / dta) ** 2]
         if active.shape[0] == 0:
             break
         offsets = shifts / np.asarray(ev_resolution)
-        active_interior = xp.take(interior, active)
+        active_interior = index_xp.take(interior, active)
         for subset, check_bounds in (
             (active[active_interior], False),
             (active[~active_interior], True),
