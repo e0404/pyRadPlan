@@ -143,8 +143,8 @@ class VisualizationWidget(QWidget):
         btn_row.addWidget(self.recenter_btn)
         parent_layout.addLayout(btn_row)
 
-        self.dvh_btn = QPushButton("Show DVH / QI")
-        self.dvh_btn.setToolTip("Show DVH and QI analysis window")
+        self.dvh_btn = QPushButton("Analyze plan")
+        self.dvh_btn.setToolTip("Open the plan analysis: DVHs, quality indicators and gamma index")
         self.dvh_btn.setEnabled(True)
         self.dvh_btn.clicked.connect(self.show_analysis_requested)
         parent_layout.addWidget(self.dvh_btn)

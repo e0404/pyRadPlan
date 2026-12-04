@@ -7,8 +7,9 @@ their UI in ``__init__`` and override :meth:`_do_update`.
 
 The module also hosts small widgets/helpers shared across the GUI package:
 :class:`Worker` (run a callable in a ``QThread``), :func:`run_in_background` (a lookup
-in a plain thread), :class:`AdaptiveDoubleSpinBox`
-and the number-list parse/format helpers used by free-text angle/level fields.
+in a plain thread), :class:`AdaptiveDoubleSpinBox`, the number-list parse/format helpers
+used by free-text angle/level fields and the orange frame that marks a field changed
+since the last apply (:func:`set_field_modified`).
 """
 
 from __future__ import annotations
@@ -20,7 +21,8 @@ import threading
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator, Optional
 
-from PySide6.QtCore import QObject, QSize, Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QObject, QRect, QRectF, QSize, Qt, Signal, Slot
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QComboBox,
@@ -35,6 +37,66 @@ from pyRadPlan.core import ComputeControl, observe_control, observe_reports
 from pyRadPlan.gui.workspace import WorkspaceManager
 
 logger = logging.getLogger(__name__)
+
+
+#: Orange border marking a field whose value differs from what was applied or computed.
+_MODIFIED_COLOR = QColor("#e67e22")
+
+
+class _ModifiedFrame(QWidget):
+    """Orange frame painted over a field marked as modified.
+
+    A style sheet border would switch the field to style-sheet rendering, which
+    redraws sub-controls such as the spin box arrows in a different look and place.
+    """
+
+    def __init__(self, target: QWidget):
+        super().__init__(target)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setGeometry(target.rect())
+        target.installEventFilter(self)
+        self.hide()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 (Qt override)
+        if watched is self.parent() and event.type() == QEvent.Type.Resize:
+            self.setGeometry(watched.rect())
+        return False
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt override)
+        # Paint in device pixels: with fractional scaling (e.g. 150 %) a field can
+        # start mid-pixel, and a logical 1 px line on its edge is clipped away.
+        painter = QPainter(self)
+        to_device = painter.deviceTransform()
+        bounds = to_device.mapRect(QRectF(self.rect()))
+        eps = 1e-6
+        left, top = math.ceil(bounds.left() - eps), math.ceil(bounds.top() - eps)
+        right, bottom = math.floor(bounds.right() + eps), math.floor(bounds.bottom() + eps)
+        width = max(1, math.floor(self.devicePixelRatioF() + eps))
+        painter.setWorldTransform(to_device.inverted()[0])
+        rect = QRect(left, top, right - left, bottom - top)
+        painter.fillRect(rect.x(), rect.y(), rect.width(), width, _MODIFIED_COLOR)
+        painter.fillRect(rect.x(), rect.bottom() + 1 - width, rect.width(), width, _MODIFIED_COLOR)
+        painter.fillRect(rect.x(), rect.y(), width, rect.height(), _MODIFIED_COLOR)
+        painter.fillRect(rect.right() + 1 - width, rect.y(), width, rect.height(), _MODIFIED_COLOR)
+
+
+def set_field_modified(widget: QWidget, modified: bool) -> None:
+    """Show or hide the orange frame marking *widget* as changed since the last apply."""
+    frame = widget.findChild(_ModifiedFrame, options=Qt.FindChildOption.FindDirectChildrenOnly)
+    if frame is None:
+        if not modified:
+            return
+        frame = _ModifiedFrame(widget)
+    frame.setVisible(modified)
+    if modified:
+        frame.raise_()
+
+
+def is_field_modified(widget: QWidget) -> bool:
+    """Whether *widget* currently shows the orange modified frame."""
+    frame = widget.findChild(_ModifiedFrame, options=Qt.FindChildOption.FindDirectChildrenOnly)
+    return frame is not None and not frame.isHidden()
 
 
 def parse_number_list(text: str, item_type: type = float) -> list:

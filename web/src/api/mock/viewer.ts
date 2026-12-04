@@ -3,8 +3,8 @@
  * `results` in the SessionState, the collection of named results (the active one with its
  * components per beam / scenario and RBE for ions, snapshots and imported doses as further results),
  * `view.volume` encodings and component keys, compact mask encodings, `view.beams`,
- * `cst.get` / `cst.update_structure`, `analysis.dvh` v1, `analysis.qi`, `analysis.compare_units`
- * and `workflow.snapshot`.
+ * `cst.get` / `cst.update_structure`, `analysis.dvh` v1, `analysis.qi`, `analysis.compare_units`,
+ * `analysis.gamma` and `workflow.snapshot`.
  */
 import { ndarray } from "../codec";
 import { isoCenterPoint } from "../protocol";
@@ -25,6 +25,7 @@ import {
   splitSequenced,
 } from "../../results/resultGroups";
 import { MethodError, precondition, resolveStructure, type MockContext, type MockHandlers, type MockSession } from "./mockBackend";
+import { GAMMA_ALL_REGION, GAMMA_DEFAULTS, criteriaLabel, gammaHistogramEdges, gammaInput, gammaRegion, mockGammaMap } from "./gamma";
 import { fakeDose, type Phantom } from "./phantom";
 import { mockSequenceView, type MockSequence } from "./sequence";
 
@@ -817,5 +818,40 @@ export const viewerHandlers: MockHandlers = {
     const b = unitOf(String(params.b));
     const base = (u: string) => u.replace(/\s*\(RBE\)/, "");
     return base(a) === base(b) ? { shareable: true, scale: 1 } : { shareable: false, scale: null };
+  },
+
+  async "analysis.gamma"(params, ctx) {
+    const s = ctx.session();
+    const e = syncViewer(s);
+    const phantom = requirePhantom(s);
+    const reference = String(params.reference);
+    const evaluated = String(params.evaluated);
+    const ref = volumeOf(e, reference);
+    const ev = volumeOf(e, evaluated);
+    const input = gammaInput(params as Record<string, unknown>);
+    const { gamma, norm } = mockGammaMap(ref, ev, phantom.grid, input);
+    const maxGamma = GAMMA_DEFAULTS.max_gamma;
+    const edges = gammaHistogramEdges(maxGamma);
+    const wanted = selectedStructures(phantom, params.names);
+    const regions = [
+      { index: null, name: GAMMA_ALL_REGION, color: null, ...gammaRegion(gamma, null, maxGamma, edges) },
+      ...phantom.structures
+        .map((st, index) => ({ st, index }))
+        .filter(({ index }) => wanted.has(index))
+        .map(({ st, index }) => ({ index, name: st.name, color: st.color, ...gammaRegion(gamma, st.mask, maxGamma, edges) })),
+    ];
+    const units = [unitOf(reference), unitOf(evaluated)];
+    const criteria = { ...input, max_gamma: maxGamma, normalization_dose: norm > 0 ? norm : null, custom_normalization: input.normalization_dose !== null };
+    return {
+      reference,
+      evaluated,
+      unit: units[0],
+      criteria,
+      criteria_label: criteriaLabel(criteria),
+      gamma: { name: "gamma", unit: "", data: ndarray(gamma, phantom.grid.shape), grid: phantom.grid, range: range(gamma) },
+      histogram_edges: edges,
+      regions,
+      warnings: units[0] === units[1] ? [] : [`Comparing different units (${units.map((u) => u || "no unit").sort().join(" vs. ")}).`],
+    };
   },
 };

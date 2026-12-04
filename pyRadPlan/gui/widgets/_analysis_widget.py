@@ -36,7 +36,7 @@ from pyRadPlan.gui.widgets.analysis._qi import QITableWidget
 from pyRadPlan.gui.widgets.analysis._qi_point_dialog import PointKind, QIPointDialog
 from pyRadPlan.analysis._units import safe_unit
 from pyRadPlan.gui.widgets.result._labels import TruncatedCheckBox
-from pyRadPlan.analysis import DEFAULT_REF_VOLS, QICollection, format_unit_symbol
+from pyRadPlan.analysis import DEFAULT_REF_VOLS, GammaResult, QICollection, format_unit_symbol
 from pyRadPlan.analysis._dvh import DVH, ureg
 
 logger = logging.getLogger(__name__)
@@ -385,7 +385,7 @@ class AnalysisWidget(QWidget):
     # Public API
     # ------------------------------------------------------------------
 
-    def set_data(
+    def set_data(  # noqa: PLR0913
         self,
         quantities: dict[str, np.ndarray],
         masks: dict[str, np.ndarray],
@@ -396,6 +396,9 @@ class AnalysisWidget(QWidget):
         initial_vois: list[str] | None = None,
         voi_types: dict[str, str] | None = None,
         scenario_labels: list[str] | dict[str, list[str]] | None = None,
+        axes: str = "zyx",
+        ct: Optional[np.ndarray] = None,
+        ct_geometry: Optional[dict[str, Any]] = None,
     ) -> None:
         """Set all data, populate controls, and trigger the initial plot.
 
@@ -425,6 +428,14 @@ class AnalysisWidget(QWidget):
         scenario_labels:
             Labels of the uncertainty scenarios by flat index, shown for the
             ``"<quantity>_scenario <i>"`` entries of the quantity dropdowns.
+        axes:
+            Patient axis of each array axis: ``"zyx"`` for SimpleITK arrays,
+            ``"zxy"`` for the main viewer's.
+        ct:
+            Optional CT on the quantity grid, shown underneath the gamma map.
+        ct_geometry:
+            ``origin``, ``spacing`` and ``direction`` of the grid in SimpleITK's
+            (x, y, z) convention; the gamma analysis needs the spacing.
         """
         self._quantities = quantities or {}
         self._masks = masks or {}
@@ -446,6 +457,21 @@ class AnalysisWidget(QWidget):
 
         # ---- Populate VOI rows ----
         self._rebuild_voi_rows(initial_vois)
+
+        self.gamma_widget.set_data(
+            quantities=self._quantities,
+            masks=self._masks,
+            axes=axes,
+            ct=ct,
+            ct_geometry=ct_geometry,
+            voi_colors=self._voi_colors,
+            overlay_units=self._overlay_units,
+            overlay_labels=self._overlay_labels,
+            initial_quantity=initial_quantity,
+            scenario_labels=scenario_labels,
+        )
+        if initial_vois is not None:
+            self.gamma_widget.show_contours(initial_vois)
 
         self._replot()
 
@@ -537,6 +563,18 @@ class AnalysisWidget(QWidget):
         row_layout.addWidget(cb, 1)
         return row
 
+    def shutdown(self, timeout_ms: int = 5000) -> None:
+        """Stop a running gamma computation before the widget is destroyed."""
+        self.gamma_widget.shutdown(timeout_ms)
+
+    def show_gamma(self, result: GammaResult, reference: str, evaluated: str) -> None:
+        """Switch to the gamma tab and show a precomputed gamma *result*.
+
+        See :meth:`GammaWidget.show_result`.
+        """
+        self.gamma_widget.show_result(result, reference, evaluated)
+        self.tabs.setCurrentWidget(self.gamma_widget)
+
     def _pick_color(self, name: str) -> None:
         """Open a color dialog for *name* and apply the result."""
         current = self._voi_colors.get(name, (128, 128, 128))
@@ -549,6 +587,7 @@ class AnalysisWidget(QWidget):
                 f"background-color: rgb({rgb[0]},{rgb[1]},{rgb[2]}); border: 1px solid #555;"
             )
             self.color_changed.emit(name, rgb)
+            self.gamma_widget.set_voi_colors(self._voi_colors)
             self._replot()
 
     def _qi_params(self) -> tuple[list[float] | None, list[float] | None]:

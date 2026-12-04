@@ -298,6 +298,27 @@ async function checkViewport({ name, layout, viewport, touch }) {
     });
     expect(lastRowShown, "the last QI table row can be scrolled into view");
     await shot("dvh-table");
+    await tid("analysis-tab-gamma").click();
+    await tid("gamma-evaluated-group").selectOption("0");
+    await tid("gamma-compute").click();
+    await page.waitForFunction(() => /%/.test(document.querySelector('[data-testid="gamma-pass-rate"]')?.textContent ?? ""));
+    const gammaViewer = await analysis.locator(".gamma-viewer").boundingBox();
+    expect(gammaViewer.height >= 280 && gammaViewer.width >= Math.min(300, viewport.width - 40), `gamma viewer is usable (${Math.round(gammaViewer.width)}x${Math.round(gammaViewer.height)})`);
+    const gammaHist = await tid("gamma-histogram").boundingBox();
+    const gammaStacked = viewport.width <= 700;
+    expect(gammaHist.height >= (gammaStacked ? 200 : 150) &&gammaHist.width >= Math.min(300, viewport.width - 40) / 2, `gamma histogram is usable (${Math.round(gammaHist.width)}x${Math.round(gammaHist.height)})`);
+    const gammaRowShown = await analysis.evaluate((el) => {
+      const body = el.querySelector('[data-testid="gamma-tab"]');
+      const wrap = body.querySelector(".analysis-table .table-wrap");
+      wrap.scrollTop = wrap.scrollHeight;
+      body.scrollTop = body.scrollHeight;
+      const rows = body.querySelectorAll('[data-testid="gamma-table"] tbody tr');
+      const row = rows[rows.length - 1].getBoundingClientRect();
+      const visible = [body, wrap].map((b) => b.getBoundingClientRect());
+      return visible.every((b) => row.top >= b.top - 0.5 && row.bottom <= b.bottom + 0.5) && row.height > 0;
+    });
+    expect(gammaRowShown, "the last gamma table row can be scrolled into view");
+    await shot("gamma");
     await tid("analysis-close").click();
 
     await tid("plan-sequencing").check();

@@ -560,6 +560,7 @@ renderer maps LPS to voxels with the CT direction matrix.
 | `analysis.dvh` (extended) | read | v0 params (`names` may hold positions) + `{keys?: string[], range?: "shared" \| "per_structure"}` | without `keys`: v0 shape + `label`, `unit_info: {symbol, dimensionless}`. With `keys`: `{sets: [{key, label, unit, unit_info, curves: DvhCurve[]}]}` (one set per key; empty structures omitted); every curve carries `index`, the structure's position. `range: "per_structure"` bins each structure from 0 to 1.05 × its own maximum (`DVH.compute`, Qt); default `"shared"` (v0). The analysis window sends `num_points: 1000, range: "per_structure"`; "All scenarios" sends every scenario key of the primary group |
 | `analysis.qi` | read | `{quantity, names?: (string \| number)[], ref_vols?: number[], ref_doses?: number[]}` | `{quantity, label, unit, unit_symbol, ref_vols, ref_doses, metrics: [{id, label, kind: "mean" \| "std" \| "max" \| "min" \| "dx" \| "vx", parameter?, unit}], rows: [{name, index, color, values: Record<string, number \| null>}]}`. Defaults: `DEFAULT_REF_VOLS` (2, 5, 50, 95, 98); `ref_doses` from `QICollection.default_ref_doses` over the full quantity; invalid lists fall back to the defaults (Qt); metric labels from `format_metric_label` ("D98 [Gy]") |
 | `analysis.compare_units` | read | `{a, b}` (component keys) | `{shareable: boolean, scale: number \| null}` (`pyRadPlan/analysis/_units.compare_units`): shareable units share one axis scaled by `scale`, else a second x axis |
+| `analysis.gamma` (amendment 31) | read (seconds) | `GammaParams` (below) | `GammaAnalysis` (below): gamma index of two component keys on the CT grid (`pyRadPlan.analysis.gamma_index`), per region pass rate, mean / max gamma and histogram; `ValueError` for invalid criteria, `KeyError` for an unknown key |
 
 ## Not in v1 (stubs; see `web/docs/parity.md`)
 
@@ -867,3 +868,49 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
       the stack axis first. `fluence` needs the steering information, `target` also the CT and
       a target structure; they are `null` otherwise. The difference map of the Qt viewer is
       `delivered - optimized`.
+31. 2026-12-01 (gamma analysis): **added** the gamma tab of the analysis window (Qt: Plan
+    Analysis > Gamma Analysis).
+    - New method `analysis.gamma` (cost: read, but it takes seconds: the search runs over every
+      reference voxel above the threshold on the CT grid; the web frontend starts with the search
+      step `dta / 3` for that reason, the library and the Qt GUI default to `dta / 10`, about ten
+      times slower):
+
+      ```ts
+      GammaParams = {
+        reference: string;               // component keys, as view.volume
+        evaluated: string;
+        dta?: number;                    // mm, default 3
+        dose_diff?: number;              // %, default 3
+        threshold?: number;              // % of the normalization dose, default 10
+        local?: boolean;                 // default false (global)
+        normalization_dose?: number | null; // default: the reference maximum
+        interp_fraction?: number;        // search step dta / interp_fraction, default 10
+        names?: (number | string)[];     // structures reported, default all
+      }
+      GammaAnalysis = {
+        reference: string;
+        evaluated: string;
+        unit: string;                    // of the reference
+        criteria: {dta, dose_diff, threshold, local, max_gamma, interp_fraction,
+                   normalization_dose: number | null, custom_normalization: boolean};
+        criteria_label: string;          // "3 % / 3 mm (global, 10 % threshold)"
+        gamma: Volume;                   // float32 on the CT grid, NaN where not evaluated
+        histogram_edges: number[];       // 0 to max(max_gamma, 2) in steps of 0.05
+        regions: [{
+          index: number | null;          // null: all evaluated voxels, else the structure's position
+          name: string;
+          color: Vec3 | null;
+          pass_rate: number | null;      // % of evaluated voxels with gamma <= 1
+          mean: number | null;           // of the values capped at max_gamma
+          max: number | null;
+          capped: boolean;               // a value was above max_gamma (an upper bound)
+          voxels: number;
+          histogram: number[];           // % per bin; the last bin holds everything above
+        }];
+        warnings: string[];              // e.g. different units of the two quantities
+      }
+      ```
+
+      The numbers come from `pyRadPlan.app._analysis.gamma_region_stats` and
+      `gamma_histogram`, which the Qt gamma tab uses as well. The dose difference view needs no
+      method: the frontend computes `evaluated - reference` from `view.volume`.

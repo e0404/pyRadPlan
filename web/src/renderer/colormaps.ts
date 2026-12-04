@@ -30,6 +30,12 @@ function decodeBase64(text: string): Uint8Array {
   return out;
 }
 
+/** Add a 256 x RGB lookup table under `name`, for colormaps that are not from matplotlib. */
+export function registerColormap(name: string, rgb: Uint8Array): void {
+  if (rgb.length !== LUT_SIZE * 3) throw new Error(`colormap ${name}: bad table size ${rgb.length}`);
+  cache.set(name, rgb);
+}
+
 /** 256 x RGB lookup table (uint8), as sampled by pyqtgraph from matplotlib. */
 export function colormapRGB(name: string): Uint8Array {
   let lut = cache.get(name);
