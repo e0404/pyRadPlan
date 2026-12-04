@@ -365,6 +365,37 @@ label.check.invalid {
   font: 11px var(--font);
 }
 
+/* Compact screens (common.tsx useCompactWindow): pinned and capped to the screen; the plot
+   shrinks so the summary and Pause / Stop stay visible. */
+.opt-window.compact {
+  top: 4px;
+  left: 4px;
+  right: 4px;
+  width: auto;
+  max-width: none;
+  max-height: calc(100vh - 8px);
+  max-height: calc(100dvh - 8px);
+}
+
+.opt-window.compact .opt-titlebar {
+  cursor: default;
+}
+
+.opt-window.compact .opt-body {
+  flex: 0 1 auto;
+  min-height: 0;
+}
+
+.opt-window.compact .opt-body > * {
+  flex: none;
+}
+
+.opt-window.compact .opt-body > .opt-plot {
+  flex: 0 1 auto;
+  min-height: 0;
+  background: var(--base);
+}
+
 .opt-plot-bg {
   fill: var(--base);
 }

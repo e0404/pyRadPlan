@@ -92,6 +92,20 @@
   align-items: stretch;
 }
 
+.analysis-controls > .ac-quantities {
+  flex: 1.5;
+  min-width: 300px;
+}
+
+.analysis-controls > .ac-structures {
+  flex: 2;
+  min-width: 320px;
+}
+
+.analysis-controls > .ac-qi {
+  flex: 1;
+}
+
 .qt-group {
   border: 1px solid var(--border, #c9c9c9);
   border-radius: 4px;
@@ -128,6 +142,43 @@
   min-height: 90px;
   display: flex;
   flex-direction: column;
+}
+
+/* Phones and short viewports: the window fills the screen and its body scrolls instead of
+   squeezing the plot and the QI table into the remaining height. */
+.analysis-window.compact {
+  inset: 4px;
+  width: auto;
+  height: auto;
+}
+
+.analysis-window.compact .analysis-title {
+  cursor: default;
+}
+
+.analysis-window.compact .analysis-body {
+  overflow-y: auto;
+}
+
+.analysis-window.compact .analysis-body > * {
+  flex: none;
+}
+
+.analysis-window.compact .analysis-controls {
+  flex-wrap: wrap;
+}
+
+.analysis-window.compact .analysis-controls > .qt-group {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.analysis-window.compact .analysis-plot {
+  height: clamp(240px, 70vh, 480px);
+}
+
+.analysis-window.compact .analysis-table .table-wrap {
+  flex: none;
 }
 
 .qi-table td.num {
