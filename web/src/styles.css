@@ -224,6 +224,19 @@ textarea {
   height: clamp(480px, calc(100dvh - 80px), 1000px);
 }
 
+/* Short viewports (landscape phones; 600 px = COMPACT_WINDOW_HEIGHT in common.tsx): the viewer takes the
+   visible height on its own, the logo and visualization panel scroll past it. */
+@media (max-height: 599.98px) {
+  .main-window[data-layout="tablet"] .column.view {
+    height: auto;
+  }
+
+  .main-window[data-layout="tablet"] .column.view > .p-viewer {
+    flex: none;
+    height: max(320px, calc(100dvh - 56px));
+  }
+}
+
 .main-window[data-layout="tablet"] .column.side {
   grid-area: side;
 }
@@ -242,7 +255,7 @@ textarea {
   cursor: pointer;
 }
 
-/* Phone: one column of panels, workflow and viewer first. */
+/* Phone: one column of panels; workflow, plan and viewer first. */
 .main-window[data-layout="phone"] .columns {
   display: flex;
   flex-direction: column;
@@ -275,15 +288,15 @@ textarea {
 }
 
 .main-window[data-layout="phone"] .p-viewer {
-  order: 2;
+  order: 3;
   height: clamp(360px, calc(100vw + 100px), 80vh);
 }
 
-.main-window[data-layout="phone"] .p-visualization {
-  order: 3;
+.main-window[data-layout="phone"] .p-plan {
+  order: 2;
 }
 
-.main-window[data-layout="phone"] .p-plan {
+.main-window[data-layout="phone"] .p-visualization {
   order: 4;
 }
 
@@ -311,9 +324,10 @@ textarea {
   order: 9;
 }
 
-/* The plan form's label/field pairs reflow from four columns to two. */
+/* The plan form's label/field pairs reflow from four columns to two; long labels wrap so the fields keep
+   more than half of the width. */
 .main-window[data-layout="phone"] .pw-grid {
-  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  grid-template-columns: fit-content(45%) minmax(0, 1fr);
 }
 
 .main-window[data-layout="phone"] .pw-grid > label {
@@ -337,6 +351,12 @@ textarea {
 .main-window:is([data-layout="tablet"], [data-layout="phone"]) .pw-cell > .row > .spin:not(.beams, .small) {
   flex: 1 1 64px;
   min-width: 64px;
+}
+
+/* Labelled spin boxes (dose grid x/y/z) wrap instead of squeezing their numbers out of the field. */
+.main-window:is([data-layout="tablet"], [data-layout="phone"]) .pw-cell > .row > .row.fill {
+  flex: 1 1 76px;
+  min-width: 76px;
 }
 
 .main-window[data-layout="phone"] .wf-head {
@@ -842,7 +862,8 @@ table.qt td {
   min-width: 0;
   overflow: hidden;
   cursor: crosshair;
-  touch-action: none;
+  /* One finger scrolls the page; pinch zooms the image (SliceViewer touch listeners). */
+  touch-action: pan-x pan-y;
 }
 
 .viewer-canvas canvas {

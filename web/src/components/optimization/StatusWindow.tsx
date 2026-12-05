@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { useApp } from "../../store/appStore";
+import { useCompactWindow } from "../common";
 import { feature, statusActions, usePlanStore, type OptPoint } from "../../store/planSlice";
 import "../plan/plan.css";
 
@@ -156,6 +157,7 @@ export function StatusWindow() {
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const drag = useRef<{ dx: number; dy: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const compact = useCompactWindow();
   const pause = feature(info, "pause");
   const summary = useMemo(() => formatSummary(status.last, status.points), [status.last, status.points]);
 
@@ -168,7 +170,7 @@ export function StatusWindow() {
 
   if (!status.open) return null;
   const onDown = (e: ReactPointerEvent) => {
-    if (!pos) return;
+    if (!pos || compact) return;
     drag.current = { dx: e.clientX - pos.x, dy: e.clientY - pos.y };
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
   };
@@ -182,13 +184,13 @@ export function StatusWindow() {
   return createPortal(
     <div
       ref={ref}
-      className="opt-window"
+      className={`opt-window${compact ? " compact" : ""}`}
       role="dialog"
       aria-label="Optimization Status"
       data-testid="opt-status-window"
       data-running={running ? "true" : "false"}
       data-outcome={status.outcome ?? ""}
-      style={pos ? { left: pos.x, top: pos.y } : { visibility: "hidden" }}
+      style={compact ? undefined : pos ? { left: pos.x, top: pos.y } : { visibility: "hidden" }}
     >
       <div className="opt-titlebar" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={() => (drag.current = null)}>
         <span>Optimization Status</span>
