@@ -15,7 +15,7 @@ pyRadPlan = ["data/**/*", "gui/assets/**/*", "app/about.json"]
 license = "BSD-3-Clause"
 license-files = ["LICENSE"]
 name = "pyRadPlan"
-version = "0.10.1"
+version = "0.10.2"
 # dynamic = ["version"] # Will be used in the future
 authors = [
   { name="Niklas Wahl", email = "n.wahl@dkfz-heidelberg.de"},
