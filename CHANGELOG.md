@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web version on phones: the logo on the loading screen is scaled to fit the loading screen box
 - matRad machine files with several focus settings but no emittance data (e.g. HIT base data) can be loaded; before, the focus data were validated as one 2-D array and loading failed
 - Empty MATLAB strings in machine metadata (`description`, `created_by`, `last_modified_by`, `data_type`, `created_on`, `last_modified`) are read as an empty string or no date instead of failing validation
+- TOPAS: a machine without beam emittance or energy spectra (e.g. the generic helium and carbon machines) is refused with a clear error; before, writing the TOPAS input failed with a `TypeError`
 
 ## [0.10.1] - 2026-12-01
 
