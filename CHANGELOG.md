@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-06
+
+### Changed
+
+- Packaging: license declared as SPDX `BSD-3-Clause` instead of the deprecated classifier (removes the setuptools warning on install); requires setuptools >= 77
+- Web version on phones: the Plan panel comes before the slice viewer, right after the workflow
+- Web version on touch screens: a finger dragged over the slice viewer scrolls the page instead of moving the image, and a pinch zooms the image around the pinch position (the page itself is not zoomed). Dragging a beam source marker still rotates the beam, and a double tap resets the view
+
+### Fixed
+
+- Web version on phones: the gantry and couch angles of the plan form each have their own labelled row; before, the couch angle label could end up in the field column between the two fields ([#81](https://github.com/e0404/pyRadPlan/issues/81))
+- Web version on phones and in short browser windows (below 720 px wide or 600 px high, e.g. a phone in landscape): the DVH / QI window fills the screen and scrolls, so the controls, the DVH plot and the QI table can all be reached; before, the controls were cut off at the right and the plot and table were squeezed or hidden ([#81](https://github.com/e0404/pyRadPlan/issues/81))
+- Web version on phones and in short browser windows: the Optimization Status window is pinned to the top and its objective plot shrinks to the screen height, so Pause and Stop stay reachable; before, they were cut off below the screen on a phone in landscape
+- Web version on a phone in landscape: the slice viewer takes the visible height instead of sharing it with the logo and the visualization panel
+- Web version on phones: the dose grid resolution fields wrap onto a second line instead of being squeezed until their numbers no longer fit
+- Web version on phones: the logo on the loading screen is scaled to fit the loading screen box
+- matRad machine files with several focus settings but no emittance data (e.g. HIT base data) can be loaded; before, the focus data were validated as one 2-D array and loading failed
+- Empty MATLAB strings in machine metadata (`description`, `created_by`, `last_modified_by`, `data_type`, `created_on`, `last_modified`) are read as an empty string or no date instead of failing validation
+- TOPAS: a machine without beam emittance or energy spectra (e.g. the generic helium and carbon machines) is refused with a clear error; before, writing the TOPAS input failed with a `TypeError`
+
 ## [0.10.1] - 2026-12-01
 
 ### Added
@@ -885,7 +905,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.0.1] - 2025-01-10
 
-[Unreleased]: https://github.com/e0404/pyRadPlan/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/e0404/pyRadPlan/compare/v0.10.2...HEAD
+[0.10.2]: https://github.com/e0404/pyRadPlan/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/e0404/pyRadPlan/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/e0404/pyRadPlan/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/e0404/pyRadPlan/compare/v0.8.0...v0.9.0
