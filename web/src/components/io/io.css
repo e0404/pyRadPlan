@@ -401,9 +401,12 @@ table.qt.selectable tbody tr.problem.selected {
   gap: 8px;
 }
 
+/* Scales down with the card on narrow screens, at most 96 px high as in the Qt splash. */
 .qt-splash .splash-logo {
-  height: 96px;
-  align-self: center;
+  width: 100%;
+  height: auto;
+  max-height: 96px;
+  object-fit: contain;
   margin-bottom: 12px;
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatPick } from "../renderer/analysis";
-import { PLANES, panBy, sliceLayout, zoomAt, DEFAULT_VIEW, type Plane } from "../renderer/geometry";
+import { PLANES, panBy, sliceLayout, zoomAt, DEFAULT_VIEW, type Plane, type ViewState } from "../renderer/geometry";
 import { SliceRenderer, type RendererInfo } from "../renderer/sliceRenderer";
 import { keyLabel, locateKey } from "../results/resultGroups";
 import { actions, setSlice as storeSetSlice, setViewer, useApp } from "../store/appStore";
@@ -175,6 +175,68 @@ export function SliceViewer() {
     return () => box.removeEventListener("wheel", onWheel);
   }, []);
 
+  // Touch: one finger scrolls the page (CSS touch-action), a pinch zooms the image around its starting
+  // midpoint without panning it, a beam drag keeps the page from scrolling, and a double tap resets
+  // the view (detected here because mobile WebKit does not reliably send dblclick for taps).
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    let pinch: { spread: number; view: ViewState; x: number; y: number } | null = null;
+    let tap: { t: number; x: number; y: number } | null = null;
+    let lastTap: { t: number; x: number; y: number } | null = null;
+    const spread = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    const onStart = (e: TouchEvent) => {
+      tap = e.touches.length === 1 ? { t: e.timeStamp, x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+      if (e.touches.length !== 2 || !e.cancelable) return;
+      e.preventDefault();
+      if (rendererRef.current?.draggingBeam) rendererRef.current.endBeamDrag(true);
+      const rect = box.getBoundingClientRect();
+      pinch = {
+        spread: Math.max(1, spread(e.touches)),
+        view: useApp.getState().viewer.view,
+        x: (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left,
+        y: (e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top,
+      };
+    };
+    const onMove = (e: TouchEvent) => {
+      const r = rendererRef.current;
+      if (tap && Math.hypot(e.touches[0].clientX - tap.x, e.touches[0].clientY - tap.y) > 10) tap = null;
+      if (pinch && e.touches.length >= 2) {
+        e.preventDefault();
+        const { ct: vol, viewer: v } = useApp.getState();
+        if (!r || !vol) return;
+        const [w, h] = r.size;
+        setViewer({ view: zoomAt(sliceLayout(vol.grid, v.plane, v.convention), w, h, pinch.view, spread(e.touches) / pinch.spread, pinch.x, pinch.y) });
+      } else if (r?.draggingBeam && e.cancelable) {
+        e.preventDefault();
+      }
+    };
+    const onEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) pinch = null;
+      if (e.type !== "touchend" || !tap || e.touches.length > 0 || e.timeStamp - tap.t > 300) {
+        tap = null;
+        return;
+      }
+      const prev = lastTap;
+      lastTap = tap;
+      tap = null;
+      if (prev && lastTap.t - prev.t < 400 && Math.hypot(lastTap.x - prev.x, lastTap.y - prev.y) < 30) {
+        lastTap = null;
+        setViewer({ view: DEFAULT_VIEW });
+      }
+    };
+    box.addEventListener("touchstart", onStart, { passive: false });
+    box.addEventListener("touchmove", onMove, { passive: false });
+    box.addEventListener("touchend", onEnd);
+    box.addEventListener("touchcancel", onEnd);
+    return () => {
+      box.removeEventListener("touchstart", onStart);
+      box.removeEventListener("touchmove", onMove);
+      box.removeEventListener("touchend", onEnd);
+      box.removeEventListener("touchcancel", onEnd);
+    };
+  }, []);
+
   // Escape aborts a beam drag (Qt shortcut while dragging).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -194,27 +256,33 @@ export function SliceViewer() {
     const button = e.button;
     if (button !== 0 && button !== 1 && button !== 2) return;
     const target = e.currentTarget;
-    target.setPointerCapture(e.pointerId);
     const [ax, ay] = localPos(e.clientX, e.clientY);
 
     // Left press on a draggable source marker rotates the beam on its gantry orbit.
     const beam = button === 0 ? r.beamAt(ax, ay) : null;
     if (beam && r.startBeamDrag(beam.beam.index)) {
+      target.setPointerCapture(e.pointerId);
       const moveBeam = (ev: PointerEvent) => {
         const [x, y] = localPos(ev.clientX, ev.clientY);
         r.dragBeamTo(x, y);
       };
-      const upBeam = (ev: PointerEvent) => {
-        target.releasePointerCapture(ev.pointerId);
+      const endBeam = (ev: PointerEvent) => {
+        if (target.hasPointerCapture(ev.pointerId)) target.releasePointerCapture(ev.pointerId);
         target.removeEventListener("pointermove", moveBeam as EventListener);
-        target.removeEventListener("pointerup", upBeam as EventListener);
-        const result = r.endBeamDrag();
+        target.removeEventListener("pointerup", endBeam as EventListener);
+        target.removeEventListener("pointercancel", endBeam as EventListener);
+        if (!r.draggingBeam) return;
+        const result = r.endBeamDrag(ev.type === "pointercancel");
         if (result) void requestBeamAngle(result.index, result.gantry);
       };
       target.addEventListener("pointermove", moveBeam as EventListener);
-      target.addEventListener("pointerup", upBeam as EventListener);
+      target.addEventListener("pointerup", endBeam as EventListener);
+      target.addEventListener("pointercancel", endBeam as EventListener);
       return;
     }
+    // A finger drag scrolls the page instead of panning the image.
+    if (e.pointerType === "touch") return;
+    target.setPointerCapture(e.pointerId);
 
     let lastX = e.clientX;
     let lastY = e.clientY;
@@ -237,16 +305,19 @@ export function SliceViewer() {
       lastX = ev.clientX;
       lastY = ev.clientY;
     };
+    // A pen drag may be taken over by page scrolling (touch-action), which cancels the pointer.
     const up = (ev: PointerEvent) => {
-      target.releasePointerCapture(ev.pointerId);
+      if (target.hasPointerCapture(ev.pointerId)) target.releasePointerCapture(ev.pointerId);
       target.removeEventListener("pointermove", move as EventListener);
       target.removeEventListener("pointerup", up as EventListener);
+      target.removeEventListener("pointercancel", up as EventListener);
       setPanning(false);
       // A right click without drag opens the (reduced) pyqtgraph context menu.
-      if (button === 2 && !moved) setMenu({ x: ax, y: ay });
+      if (button === 2 && !moved && ev.type === "pointerup") setMenu({ x: ax, y: ay });
     };
     target.addEventListener("pointermove", move as EventListener);
     target.addEventListener("pointerup", up as EventListener);
+    target.addEventListener("pointercancel", up as EventListener);
   };
 
   const group = model.quantity ? locateKey(groups, viewer.activeQuantity)?.group : undefined;

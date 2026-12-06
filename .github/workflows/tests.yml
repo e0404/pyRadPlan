@@ -5,12 +5,14 @@ on:
     branches:
       - main
       - develop
+      - 'dev/**'
       - 'rc/**'
       - 'devops/**'
   pull_request:
     branches:
       - main
       - develop
+      - 'dev/**'
   workflow_dispatch:
 
 concurrency:
@@ -104,7 +106,7 @@ jobs:
         # objectives. Codecov waits for all uploads of a commit before it reports
         # (after_n_builds in codecov.yml: the main job's upload plus one per backend).
         - name: Run tests with pytest
-          run: pytest test/ai test/core/xp_utils test/dose test/optimization/test_outcome_model.py test/optimization/test_outcome_lr.py test/test_raytracersiddon.py test/stf -q --timeout=300 --cov=pyRadPlan --cov-report xml:.testreports/coverage.xml
+          run: pytest test/ai test/core/xp_utils test/dose test/optimization/test_outcome_model.py test/optimization/test_outcome_lr.py test/test_raytracersiddon.py test/stf test/analysis/test_gamma.py -q --timeout=300 --cov=pyRadPlan --cov-report xml:.testreports/coverage.xml
         - name: Upload coverage reports to Codecov
           uses: codecov/codecov-action@v7
           with:

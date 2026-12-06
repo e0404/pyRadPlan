@@ -92,6 +92,20 @@
   align-items: stretch;
 }
 
+.analysis-controls > .ac-quantities {
+  flex: 1.5;
+  min-width: 300px;
+}
+
+.analysis-controls > .ac-structures {
+  flex: 2;
+  min-width: 320px;
+}
+
+.analysis-controls > .ac-qi {
+  flex: 1;
+}
+
 .qt-group {
   border: 1px solid var(--border, #c9c9c9);
   border-radius: 4px;
@@ -128,6 +142,123 @@
   min-height: 90px;
   display: flex;
   flex-direction: column;
+}
+
+/* Gamma tab (Qt GammaWidget): viewer left, histogram and table right; stacked on narrow screens. */
+.gamma-controls {
+  flex-wrap: wrap;
+}
+
+.gamma-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 6px;
+}
+
+/* Qualified by .gamma-main: the general `.viewer { flex: 1 }` in styles.css loads later. */
+.gamma-main > .gamma-viewer {
+  flex: 3 1 0;
+  min-width: 0;
+}
+
+.gamma-main > .gamma-side {
+  flex: 2 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gamma-side > .analysis-plot,
+.gamma-side > .analysis-table {
+  flex: 1 1 0;
+}
+
+.gamma-pass-rate {
+  font-size: 1.6em;
+  font-weight: 700;
+  text-align: center;
+}
+
+.gamma-status {
+  font-size: 0.9em;
+  white-space: pre-line;
+}
+
+.gamma-modified,
+span.gamma-modified > * {
+  outline: 2px solid var(--stale);
+  outline-offset: -1px;
+}
+
+@media (max-width: 700px) {
+  .gamma-main {
+    flex-direction: column;
+  }
+
+  .gamma-main > .gamma-viewer {
+    flex: none;
+    min-height: 260px;
+  }
+}
+
+/* Compact window: the body scrolls, so the viewer row gets about a screen of height of its own; stacked
+   on narrow screens, the viewer, histogram and table each get theirs. */
+.analysis-window.compact .gamma-main {
+  height: clamp(280px, calc(100vh - 80px), 640px);
+}
+
+@media (max-width: 700px) {
+  .analysis-window.compact .gamma-main {
+    height: auto;
+  }
+
+  .analysis-window.compact .gamma-main > .gamma-viewer {
+    height: clamp(300px, 80vh, 600px);
+  }
+
+  .analysis-window.compact .gamma-side > .analysis-plot,
+  .analysis-window.compact .gamma-side > .analysis-table {
+    flex: none;
+  }
+}
+
+/* Phones and short viewports: the window fills the screen and its body scrolls instead of
+   squeezing the plot and the QI table into the remaining height. */
+.analysis-window.compact {
+  inset: 4px;
+  width: auto;
+  height: auto;
+}
+
+.analysis-window.compact .analysis-title {
+  cursor: default;
+}
+
+.analysis-window.compact .analysis-body {
+  overflow-y: auto;
+}
+
+.analysis-window.compact .analysis-body > * {
+  flex: none;
+}
+
+.analysis-window.compact .analysis-controls {
+  flex-wrap: wrap;
+}
+
+.analysis-window.compact .analysis-controls > .qt-group {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.analysis-window.compact .analysis-plot {
+  height: clamp(240px, 70vh, 480px);
+}
+
+.analysis-window.compact .analysis-table .table-wrap {
+  flex: none;
 }
 
 .qi-table td.num {
@@ -190,6 +321,15 @@
   min-height: 160px;
   position: relative;
   border: 1px solid var(--border, #c9c9c9);
+}
+
+.analysis-window.compact .sequence-overlays {
+  flex-wrap: wrap;
+}
+
+.analysis-window.compact .sequence-plot {
+  flex: none;
+  height: clamp(240px, 70vh, 480px);
 }
 
 .sequence-speed {

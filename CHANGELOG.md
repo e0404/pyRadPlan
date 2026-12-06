@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `pyRadPlan.analysis.gamma_index`: 3D gamma index of an evaluated against a reference dose distribution (default 3 % / 3 mm, global, 10 % threshold), with a global or local dose difference criterion, an optional normalization dose (e.g. the prescription) and evaluated distributions on a different grid (`evaluated_resolution`, `evaluated_offset`). The evaluated dose is trilinearly interpolated and searched on spheres `dta / interp_fraction` apart up to `max_gamma * dta` (Wendling et al. 2007, as in pymedphys); it runs on numpy, cupy, torch and jax arrays (on jax, the array shapes it computes with are padded to a few sizes, so that new doses reuse the compiled operations). It returns a `GammaResult` with the gamma map (NaN where not evaluated), the criteria, `pass_rate(mask)`, `values(mask)` and `criteria_label()`. A running computation stops on request of the active `ComputeControl` (`observe_control`); the new `pyRadPlan.core.checkpoint()` offers this cooperative pause/stop point to code outside a `ProgressReporter`
+- GUI: the plan analysis window ("Analyze plan", now titled "Plan Analysis") has a working Gamma Analysis tab: reference and evaluated quantity, criteria and search step, the gamma map or the dose difference over the CT with structure contours, a gamma histogram and pass rate, mean and maximum gamma per structure. It computes in the background, and Compute turns into Stop meanwhile
+- Web version: the analysis window is opened with "Analyze plan" and titled "Plan Analysis", as in the desktop GUI, and its Gamma Analysis tab works as in the desktop GUI (application protocol: `analysis.gamma`). The browser computes single-threaded, so the tab starts with the search step DTA / 3 instead of DTA / 10, about ten times faster; the finer step can still be chosen
+- `analysis_viewer(..., resolution=..., gamma=..., gamma_quantities=...)` compares several doses, takes the voxel size for numpy input and opens on the gamma tab with a precomputed `GammaResult`
+- Documentation: a user guide page on the gamma index analysis; the FRED example compares FRED with the pencil-beam engine in a gamma analysis
 - AI beamlet dose engine (`"AIBeamlet"`, research feature, not for clinical use): a trained model predicts the dose of each beamlet, selected with `pln.prop_dose_calc = {"engine": "AIBeamlet", "model": "<org>/<model>"}`. The model is taken from disk or downloaded from the HuggingFace Hub when a calculation runs; a downloaded model runs only once trusted (see below). `max_batch_size`, `ensemble_size` and `dose_threshold` tune the calculation. Setup scenarios are supported, range and CT-phase scenarios are refused
 - AI dose-calculation models declare in their `model_config.json` the quantities they predict (e.g. physical dose, its variance and LET), their sampling grid, the radiation mode they were trained for and the packages they need (`metadata.requirements`); their preprocessor runs the prediction with `predict(model, model_input)`. The engine is listed without contacting the hub and checks only models already on disk: a plan naming one trained for another radiation mode, or one whose packages are missing, is refused with the reason. Where no model can be downloaded (no `huggingface_hub`, as in the web version) it is listed only with a usable model on disk
 - `pyRadPlan.ai.modelhub.trust_model("<org>/<model>")` downloads a model without running it and records a hash of its code, so it may run without `settings.ai.modelhub_trust_remote_code`; `untrust_model` and `is_trusted` manage the records
@@ -29,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `photonSingleBixel` steering generator accepts `beam_sequences` (one `BeamSequence` per beam), so a sequenced plan or a field defined by hand can be recomputed with the field-based forward dose calculation. Segments with moving leaves or jaws are sampled at intermediate states
 - `pyRadPlan.plot_aperture_info` plots the MLC segments of a sequenced plan per beam, shaded by their weight, optionally with the optimized and the delivered fluence and dose next to each other. `pyRadPlan.plot_dose_comparison` plots two dose distributions and their difference on one slice
 - GUI: photon plans can be sequenced. The plan panel has "Run sequencing" with a sequencer selection and its settings, the workflow panel a "Run Sequencing" button that sequences the current result, and "Show Sequence" in the Visualization panel opens the sequence viewer: per beam the MLC segments with playback, the delivered and the optimized fluence and their difference, and overlays of the leaf boundaries, the bixel grid and the target outline. The sequenced doses can be selected like any other quantity. `pyRadPlan.gui.launch_sequence_viewer` opens the viewer from a script. A saved workspace keeps the sequence of a result; Save Result does not export it yet
-- Web version: sequencing as in the desktop GUI, with the same settings, the "Run Sequencing" button and the sequence viewer
+- Web version: sequencing as in the desktop GUI, with the same settings, the "Run Sequencing" button and the sequence viewer, which fills the screen on phones and in short browser windows
 
 ### Changed
 
@@ -42,6 +47,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Downloaded model code (in the local models folder, a `local_dir` or the HuggingFace cache) runs only once trusted with `trust_model(...)` or `settings.ai.modelhub_trust_remote_code = True`, which now also records the code it loads, so it keeps running after the setting is switched off. Models you downloaded before need to be trusted once. Before, a downloaded folder passed as `local_dir` ran without asking. When the code of a trusted model changes, e.g. after an update from the Hub, loading is refused until it is trusted again
+
+## [0.10.2] - 2026-12-06
+
+### Changed
+
+- Packaging: license declared as SPDX `BSD-3-Clause` instead of the deprecated classifier (removes the setuptools warning on install); requires setuptools >= 77
+- Web version on phones: the Plan panel comes before the slice viewer, right after the workflow
+- Web version on touch screens: a finger dragged over the slice viewer scrolls the page instead of moving the image, and a pinch zooms the image around the pinch position (the page itself is not zoomed). Dragging a beam source marker still rotates the beam, and a double tap resets the view
+
+### Fixed
+
+- Web version on phones: the gantry and couch angles of the plan form each have their own labelled row; before, the couch angle label could end up in the field column between the two fields ([#81](https://github.com/e0404/pyRadPlan/issues/81))
+- Web version on phones and in short browser windows (below 720 px wide or 600 px high, e.g. a phone in landscape): the DVH / QI window fills the screen and scrolls, so the controls, the DVH plot and the QI table can all be reached; before, the controls were cut off at the right and the plot and table were squeezed or hidden ([#81](https://github.com/e0404/pyRadPlan/issues/81))
+- Web version on phones and in short browser windows: the Optimization Status window is pinned to the top and its objective plot shrinks to the screen height, so Pause and Stop stay reachable; before, they were cut off below the screen on a phone in landscape
+- Web version on a phone in landscape: the slice viewer takes the visible height instead of sharing it with the logo and the visualization panel
+- Web version on phones: the dose grid resolution fields wrap onto a second line instead of being squeezed until their numbers no longer fit
+- Web version on phones: the logo on the loading screen is scaled to fit the loading screen box
+- matRad machine files with several focus settings but no emittance data (e.g. HIT base data) can be loaded; before, the focus data were validated as one 2-D array and loading failed
+- Empty MATLAB strings in machine metadata (`description`, `created_by`, `last_modified_by`, `data_type`, `created_on`, `last_modified`) are read as an empty string or no date instead of failing validation
+- TOPAS: a machine without beam emittance or energy spectra (e.g. the generic helium and carbon machines) is refused with a clear error; before, writing the TOPAS input failed with a `TypeError`
 
 ## [0.10.1] - 2026-12-01
 
@@ -921,7 +946,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.0.1] - 2025-01-10
 
-[Unreleased]: https://github.com/e0404/pyRadPlan/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/e0404/pyRadPlan/compare/v0.10.2...HEAD
+[0.10.2]: https://github.com/e0404/pyRadPlan/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/e0404/pyRadPlan/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/e0404/pyRadPlan/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/e0404/pyRadPlan/compare/v0.8.0...v0.9.0

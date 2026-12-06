@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { BackendError } from "../../api/backend";
 import type { SequenceBeam, SequenceView } from "../../api/protocol/viewer";
 import { useApp } from "../../store/appStore";
-import { NumberField } from "../common";
+import { NumberField, useCompactWindow } from "../common";
 import { SequencePlot, type SequenceOptions } from "./SequencePlot";
 import { DEFAULT_TARGET_COLOR, FLUENCE_MODES, LEAF_COORDINATES, SPEED_RANGE, dwellMs, hasFluence, nextShape, sequencerLabel } from "./sequenceModel";
 import "../viewer.css";
@@ -83,6 +83,7 @@ export function SequenceWindow(props: { onClose: () => void }) {
   const [tab, setTab] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [pos, setPos] = useState({ x: Math.max(16, window.innerWidth / 2 - 450), y: 50 });
+  const compact = useCompactWindow();
   const shown = useRef<typeof loaded>(null);
   const onClose = useRef(props.onClose);
   onClose.current = props.onClose;
@@ -121,6 +122,7 @@ export function SequenceWindow(props: { onClose: () => void }) {
   }, [loaded, request]);
 
   const onTitleDown = (e: React.PointerEvent) => {
+    if (compact) return;
     const start = { x: e.clientX - pos.x, y: e.clientY - pos.y };
     const move = (ev: PointerEvent) => setPos({ x: Math.max(0, ev.clientX - start.x), y: Math.max(0, ev.clientY - start.y) });
     const up = () => {
@@ -144,8 +146,8 @@ export function SequenceWindow(props: { onClose: () => void }) {
 
   return (
     <div
-      className="analysis-window sequence-window"
-      style={{ left: pos.x, top: pos.y }}
+      className={`analysis-window sequence-window${compact ? " compact" : ""}`}
+      style={compact ? undefined : { left: pos.x, top: pos.y }}
       data-testid="sequence-window"
       data-beams={view?.beams.length ?? 0}
       role="dialog"

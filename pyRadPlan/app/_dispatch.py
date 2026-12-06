@@ -403,6 +403,33 @@ def _analysis_compare_units(session: Session, a: str, b: str) -> dict:
     return _analysis.compare_quantity_units(session, a, b)
 
 
+@method("analysis.gamma")
+def _analysis_gamma(  # noqa: PLR0913
+    session: Session,
+    reference: str,
+    evaluated: str,
+    dta: Optional[float] = None,
+    dose_diff: Optional[float] = None,
+    threshold: Optional[float] = None,
+    local: bool = False,
+    normalization_dose: Optional[float] = None,
+    interp_fraction: Optional[int] = None,
+    names: Optional[list] = None,
+) -> dict:
+    return _analysis.gamma_analysis(
+        session,
+        reference,
+        evaluated,
+        dta,
+        dose_diff,
+        threshold,
+        local,
+        normalization_dose,
+        interp_fraction,
+        names,
+    )
+
+
 _default_manager = SessionManager()
 
 

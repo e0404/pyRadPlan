@@ -1,5 +1,12 @@
+import threading
+import time
+
+from PySide6.QtCore import Qt
 from pyRadPlan.gui.widgets._analysis_widget import _NONE_LABEL, AnalysisWidget
+from pyRadPlan.core import ComputeCancelledError, checkpoint
+from pyRadPlan.gui.widgets._base import is_field_modified
 import numpy as np
+import pytest
 import SimpleITK as sitk
 
 # Widget methods are patched on the class: undoing a patch on an instance leaves
@@ -662,3 +669,456 @@ def test_analysis_widget_labels_scenarios(qapp):
         "scenario 1: setup (+3.0, 0.0, 0.0) mm",
         "scenario 3",
     ]
+
+
+def test_gamma_widget_computes_and_fills_views(qapp, test_data_photons):
+    ct, cst, result = test_data_photons
+    dose = np.swapaxes(result["physicalDose"], 0, 1)
+    masks = _masks(cst)
+
+    widget = AnalysisWidget()
+    widget.set_data(
+        quantities={"Dose": dose, "Scaled": dose * 2.0},
+        masks=masks,
+        initial_quantity="Dose",
+        ct_geometry={"spacing": (3.0, 3.0, 3.0)},
+    )
+    gamma = widget.gamma_widget
+    assert gamma.evaluated_selector.current_key() == "Scaled"
+
+    gamma.dta_spin.setValue(2.0)
+    gamma.dose_diff_spin.setValue(3.0)
+    gamma.threshold_spin.setValue(20.0)
+    res = gamma.compute()
+
+    assert res is not None
+    assert (res.dta, res.dose_diff, res.threshold) == (2.0, 3.0, 20.0)
+    assert 0.0 <= res.pass_rate() < 100.0
+    assert gamma.pass_rate_label.text().endswith("%")
+    assert gamma.table.rowCount() == 1 + len(masks)
+    assert gamma.hist_plot.items
+    assert gamma.viewer._active_quantity_name == "gamma"
+    assert gamma.viewer._quantity_item is not None
+
+
+def test_gamma_widget_normalizes_to_given_dose(qapp):
+    dose = np.ones((6, 6, 6))
+    widget = AnalysisWidget()
+    widget.set_data(
+        quantities={"Dose": dose, "Scaled": dose * 1.02},
+        masks={},
+        initial_quantity="Dose",
+        overlay_units={"Dose": "Gy", "Scaled": "Gy"},
+        ct_geometry={"spacing": (3.0, 3.0, 3.0)},
+    )
+    gamma = widget.gamma_widget
+    gamma.dose_diff_spin.setValue(3.0)
+    assert gamma.norm_mode_combo.itemText(0) == "Reference max (1 Gy)"
+    assert not gamma.norm_dose_spin.isEnabled()
+    assert gamma.compute().normalization_dose == 1.0
+    np.testing.assert_allclose(gamma.result.values(), 2.0 / 3.0)
+
+    # A custom dose starts at the reference maximum, in steps of about 1 % of it.
+    gamma.norm_mode_combo.setCurrentText("Custom dose")
+    assert gamma.norm_dose_spin.isEnabled()
+    assert gamma.norm_dose_spin.value() == 1.0
+    assert gamma.norm_dose_spin.singleStep() == pytest.approx(0.01)
+    gamma.norm_dose_spin.setValue(2.0)
+    res = gamma.compute()
+    assert res.normalization_dose == 2.0
+    np.testing.assert_allclose(res.values(), 1.0 / 3.0)
+    assert "Relative to 2 Gy." in gamma.status_label.text()
+
+    # Switching back keeps the entered dose for later.
+    gamma.norm_mode_combo.setCurrentText(widget.gamma_widget.norm_mode_combo.itemText(0))
+    assert gamma.compute().normalization_dose == 1.0
+    gamma.norm_mode_combo.setCurrentText("Custom dose")
+    assert gamma.norm_dose_spin.value() == 2.0
+
+
+def test_gamma_widget_frames_settings_changed_since_compute(qapp):
+
+    dose = np.ones((6, 6, 6))
+    widget = AnalysisWidget()
+    widget.set_data(
+        quantities={"Dose": dose, "Scaled": dose * 1.02},
+        masks={},
+        initial_quantity="Dose",
+        ct_geometry={"spacing": (3.0, 3.0, 3.0)},
+    )
+    gamma = widget.gamma_widget
+    # Nothing computed yet: nothing to be out of date.
+    gamma.dta_spin.setValue(2.0)
+    assert not is_field_modified(gamma.dta_spin)
+    assert gamma.compute_btn.text() == "Compute"
+
+    gamma.compute()
+    gamma.dta_spin.setValue(2.5)
+    gamma.norm_mode_combo.setCurrentText("Custom dose")
+    assert is_field_modified(gamma.dta_spin)
+    assert is_field_modified(gamma.norm_mode_combo)
+    assert is_field_modified(gamma.norm_dose_spin)
+    assert not is_field_modified(gamma.threshold_spin)
+    assert gamma.compute_btn.text() == "Compute *"
+    assert "Compute to update" in gamma.status_label.text()
+
+    # Changing a setting back clears its frame; all back restores the result's status.
+    gamma.norm_mode_combo.setCurrentIndex(0)
+    assert not is_field_modified(gamma.norm_mode_combo)
+    assert not is_field_modified(gamma.norm_dose_spin)
+    gamma.dta_spin.setValue(2.0)
+    assert not is_field_modified(gamma.dta_spin)
+    assert gamma.compute_btn.text() == "Compute"
+    assert gamma.status_label.text().startswith("γ ≤ 1 for 3 % / 2 mm")
+
+    gamma.threshold_spin.setValue(50.0)
+    gamma.compute()
+    assert not is_field_modified(gamma.threshold_spin)
+    assert gamma.compute_btn.text() == "Compute"
+
+
+def test_analysis_widget_shows_precomputed_gamma(qapp):
+    from pyRadPlan.analysis import gamma_index  # noqa: PLC0415
+
+    z = np.arange(8)[:, None, None]
+    dose = np.broadcast_to(1.0 + 0.1 * z, (8, 6, 5)).copy()
+    reference, evaluated = "Reference", "Evaluated"
+    widget = AnalysisWidget()
+    widget.set_data(
+        quantities={reference: dose, evaluated: dose * 1.02},
+        masks={},
+        ct_geometry={"spacing": (2.0, 3.0, 4.0)},
+    )
+    # Computed outside on the (z, y, x) arrays, with criteria differing from the controls.
+    result = gamma_index(
+        dose, dose * 1.02, (4.0, 3.0, 2.0), dta=2.0, dose_diff=2.5, local=True, interp_fraction=4
+    )
+
+    widget.show_gamma(result, reference, evaluated)
+
+    gamma = widget.gamma_widget
+    assert widget.tabs.currentWidget() is gamma
+    assert gamma.evaluated_selector.current_key() == evaluated
+    assert gamma.result.gamma.shape == (8, 5, 6)  # viewer (z, x, y) order
+    np.testing.assert_array_equal(gamma.result.gamma, np.transpose(result.gamma, (0, 2, 1)))
+    assert gamma.pass_rate_label.text() == f"{result.pass_rate():.1f} %"
+    assert (gamma.dta_spin.value(), gamma.dose_diff_spin.value()) == (2.0, 2.5)
+    assert gamma.normalization_combo.currentText() == "Local"
+    assert gamma.interp_spin.value() == 4
+    assert gamma.compute_btn.text() == "Compute"
+    assert gamma.norm_mode_combo.currentText().startswith("Reference max")
+    # The controls match the result, so recomputing reproduces it.
+    np.testing.assert_allclose(gamma.compute().gamma, np.transpose(result.gamma, (0, 2, 1)))
+
+    prescribed = gamma_index(dose, dose * 1.02, (4.0, 3.0, 2.0), normalization_dose=2.5)
+    widget.show_gamma(prescribed, reference, evaluated)
+    assert gamma.norm_mode_combo.currentText() == "Custom dose"
+    assert gamma.norm_dose_spin.value() == 2.5
+    np.testing.assert_allclose(gamma.compute().gamma, np.transpose(prescribed.gamma, (0, 2, 1)))
+
+    widget.show_gamma(result, reference, evaluated)
+    assert gamma.norm_mode_combo.currentText().startswith("Reference max")
+    assert "Relative to" not in gamma.status_label.text()
+
+    with pytest.raises(ValueError, match="Unknown"):
+        widget.show_gamma(result, reference, "other")
+    with pytest.raises(ValueError, match="shape"):
+        widget.show_gamma(gamma_index(dose[1:], dose[1:], (4, 3, 2)), reference, evaluated)
+
+
+def _pump(qapp, predicate, timeout=10.0):
+    deadline = time.time() + timeout
+    while not predicate() and time.time() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert predicate()
+
+
+def _stop_at_checkpoint():
+    if not checkpoint():
+        raise ComputeCancelledError("stopped")
+
+
+def _gamma_widget(shape=(6, 5, 4)):
+    widget = AnalysisWidget()
+    dose = np.ones(shape)
+    widget.set_data(
+        quantities={"Reference": dose, "Evaluated": dose * 1.02},
+        masks={},
+        ct_geometry={"spacing": (2.0, 2.0, 2.0)},
+    )
+    return widget, widget.gamma_widget
+
+
+def test_gamma_widget_computes_in_background(qapp):
+    widget, gamma = _gamma_widget()
+    gamma.dta_spin.setValue(3.0)
+    assert gamma.start_compute()
+    assert gamma.is_busy
+    assert not gamma.start_compute()
+    assert gamma.compute() is None
+    gamma.dta_spin.setValue(2.5)
+    assert gamma.compute_btn.text() == "Stop"
+    _pump(qapp, lambda: not gamma.is_busy)
+
+    assert gamma.result is not None
+    assert gamma.result.dta == 3.0
+    assert gamma.compute_btn.isEnabled()
+    assert gamma.compute_btn.text() == "Compute *"
+    assert is_field_modified(gamma.dta_spin)
+    assert "Compute to update" in gamma.status_label.text()
+    assert gamma.pass_rate_label.text().endswith("%")
+    widget.shutdown()
+
+
+def test_gamma_widget_stop_keeps_previous_result(qapp, monkeypatch):
+    import pyRadPlan.gui.widgets.analysis._gamma as gamma_module  # noqa: PLC0415
+
+    widget, gamma = _gamma_widget()
+    previous = gamma.compute()
+    started = threading.Event()
+
+    def blocking(*args, **kwargs):
+        started.set()
+        while True:
+            _stop_at_checkpoint()
+            time.sleep(0.005)
+
+    monkeypatch.setattr(gamma_module, "gamma_index", blocking)
+    gamma.dta_spin.setValue(2.0)
+    gamma.compute_btn.click()
+    assert gamma.compute_btn.text() == "Stop"
+    assert gamma.status_label.text() == "Computing…"
+    assert started.wait(5.0)
+
+    gamma.compute_btn.click()
+    assert not gamma.compute_btn.isEnabled()
+    assert gamma.status_label.text() == "Stopping…"
+    _pump(qapp, lambda: not gamma.is_busy)
+
+    assert gamma.status_label.text() == "Stopped."
+    assert gamma.result is previous
+    assert gamma.compute_btn.isEnabled()
+    assert gamma.compute_btn.text() == "Compute *"
+    assert is_field_modified(gamma.dta_spin)
+    widget.shutdown()
+
+
+def test_gamma_widget_set_data_discards_running_computation(qapp, monkeypatch):
+    import pyRadPlan.gui.widgets.analysis._gamma as gamma_module  # noqa: PLC0415
+
+    widget, gamma = _gamma_widget()
+    started = threading.Event()
+    finished = threading.Event()
+
+    def blocking(*args, **kwargs):
+        started.set()
+        try:
+            while True:
+                _stop_at_checkpoint()
+                time.sleep(0.005)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(gamma_module, "gamma_index", blocking)
+    assert gamma.start_compute()
+    assert started.wait(5.0)
+
+    widget.set_data(
+        quantities={"A": np.ones((3, 3, 3)), "B": np.ones((3, 3, 3))},
+        masks={},
+        ct_geometry={"spacing": (1.0, 1.0, 1.0)},
+    )
+    assert finished.is_set()
+    assert not gamma.is_busy
+    assert gamma.result is None
+    assert gamma.compute_btn.text() == "Compute"
+    assert gamma.compute_btn.isEnabled()
+    for _ in range(20):
+        qapp.processEvents()
+        time.sleep(0.005)
+    assert gamma.result is None
+    assert "Stopped" not in gamma.status_label.text()
+
+
+def test_analysis_window_close_stops_gamma_computation(qapp, monkeypatch):
+    import pyRadPlan.gui.widgets.analysis._gamma as gamma_module  # noqa: PLC0415
+    from pyRadPlan.gui.windows._analysis_win import AnalysisWindow  # noqa: PLC0415
+
+    dose = np.ones((6, 5, 4))
+    window = AnalysisWindow(
+        {"Reference": dose, "Evaluated": dose * 1.02},
+        {},
+        ct_geometry={"spacing": (2.0, 2.0, 2.0)},
+    )
+    gamma = window.widget.gamma_widget
+    started = threading.Event()
+
+    def blocking(*args, **kwargs):
+        started.set()
+        while True:
+            _stop_at_checkpoint()
+            time.sleep(0.005)
+
+    monkeypatch.setattr(gamma_module, "gamma_index", blocking)
+    assert gamma.start_compute()
+    assert started.wait(5.0)
+    window.close()
+    assert not gamma.is_busy
+    assert gamma.result is None
+
+
+def test_gamma_widget_shows_error_of_background_computation(qapp, monkeypatch):
+    import pyRadPlan.gui.widgets.analysis._gamma as gamma_module  # noqa: PLC0415
+
+    widget, gamma = _gamma_widget()
+
+    def failing(*args, **kwargs):
+        raise ValueError("bad criteria")
+
+    monkeypatch.setattr(gamma_module, "gamma_index", failing)
+    assert gamma.start_compute()
+    _pump(qapp, lambda: not gamma.is_busy)
+    assert gamma.status_label.text() == "bad criteria"
+    assert gamma.result is None
+    assert gamma.compute_btn.text() == "Compute"
+    widget.shutdown()
+
+
+def test_gamma_histogram_colors_follow_gamma_value(qapp):
+    from pyRadPlan.analysis import gamma_index  # noqa: PLC0415
+    from pyRadPlan.gui.widgets.analysis._gamma import GAMMA_COLORMAP  # noqa: PLC0415
+
+    dose = np.ones((6, 5, 4))
+    widget, gamma = _gamma_widget()
+    result = gamma_index(dose, dose * 1.5, (2.0, 2.0, 2.0), dose_diff=1.0)
+    assert np.nanmax(result.gamma) > 2.0
+    widget.show_gamma(result, "Reference", "Evaluated")
+    bars = next(i for i in gamma.hist_plot.items if hasattr(i, "opts") and "brushes" in i.opts)
+    x = np.asarray(bars.opts["x"])
+    colors = [b.color().getRgb()[:3] for b in bars.opts["brushes"]]
+    expected = GAMMA_COLORMAP.map(np.clip(x / 2.0, 0, 1), mode="qcolor")
+    assert colors == [c.getRgb()[:3] for c in expected]
+
+
+def test_gamma_widget_computes_in_the_zyx_order_of_the_app(qapp):
+    from scipy.ndimage import gaussian_filter  # noqa: PLC0415
+
+    from pyRadPlan.analysis import gamma_index  # noqa: PLC0415
+
+    # The search spheres are sampled along the array axes, so at a coarse step the result
+    # depends on the axis order; the Qt tab must match analysis.gamma, which uses (z, y, x).
+    rng = np.random.default_rng(0)
+    dose = gaussian_filter(rng.random((16, 14, 12)), 2.0) * 100
+    shifted = np.roll(dose, 1, axis=1) * 1.01
+    widget = AnalysisWidget()
+    widget.set_data(
+        quantities={"Reference": dose, "Evaluated": shifted},
+        masks={},
+        ct_geometry={"spacing": (1.0, 2.0, 3.0)},
+    )
+    gamma = widget.gamma_widget
+    gamma.reference_selector.set_current_key("Reference")
+    gamma.evaluated_selector.set_current_key("Evaluated")
+    gamma.dta_spin.setValue(2.0)
+    gamma.dose_diff_spin.setValue(2.0)
+    gamma.interp_spin.setValue(3)
+    expected = gamma_index(
+        dose, shifted, (3.0, 2.0, 1.0), dta=2.0, dose_diff=2.0, interp_fraction=3
+    )
+
+    result = gamma.compute()
+
+    np.testing.assert_allclose(result.gamma, np.transpose(expected.gamma, (0, 2, 1)))
+
+
+def test_gamma_widget_draws_contours_of_checked_structures(qapp, test_data_photons):
+    ct, cst, result = test_data_photons
+    dose = np.swapaxes(result["physicalDose"], 0, 1)
+    masks = _masks(cst)
+    first, *others = sorted(masks, key=str.lower)
+
+    widget = AnalysisWidget()
+    widget.set_data(
+        quantities={"Dose": dose, "Scaled": dose * 1.02},
+        masks=masks,
+        initial_vois=[first],
+        ct_geometry={"spacing": (3.0, 3.0, 3.0)},
+    )
+    gamma = widget.gamma_widget
+    assert list(gamma.viewer._selected_vois) == [first]
+
+    item = gamma.table.item(2, 0)
+    assert item.text() == others[0]
+    item.setCheckState(Qt.CheckState.Checked)
+    assert set(gamma.viewer._selected_vois) == {first, others[0]}
+
+
+def test_gamma_map_follows_the_viewer_and_recenters(qapp, test_data_photons):
+    ct, cst, result = test_data_photons
+    dose = np.swapaxes(result["physicalDose"], 0, 1)
+
+    widget = AnalysisWidget()
+    widget.set_data(
+        quantities={"Dose": dose, "Scaled": dose * 1.05},
+        masks=_masks(cst),
+        ct_geometry={"spacing": (3.0, 3.0, 3.0)},
+    )
+    gamma = widget.gamma_widget
+    res = gamma.compute()
+    viewer = gamma.viewer
+    # (z, y, x) input is shown in the viewer's (z, x, y) order.
+    assert res.gamma.shape == (dose.shape[0], dose.shape[2], dose.shape[1])
+    viewer.slice_slider.setValue(0)
+    qapp.processEvents()
+    np.testing.assert_array_equal(
+        viewer._quantity_item.image, viewer._extract_slice(res.gamma, "Axial", 0)
+    )
+
+    # Recenter goes back to the slice with the most evaluated voxels and resets the zoom.
+    busiest = int(np.argmax(np.asarray(res.evaluated).sum(axis=(1, 2))))
+    viewer._view_box.scaleBy((0.2, 0.2))
+    zoomed = viewer._view_box.viewRange()
+    gamma.recenter_btn.click()
+    assert viewer.slice_slider.value() == busiest
+    assert viewer._view_box.viewRange() != zoomed
+
+
+def test_gamma_widget_needs_evaluated_quantity(qapp, test_data_photons):
+    ct, cst, result = test_data_photons
+    dose = np.swapaxes(result["physicalDose"], 0, 1)
+
+    widget = AnalysisWidget()
+    widget.set_data(quantities={"Dose": dose}, masks=_masks(cst))
+    assert widget.gamma_widget.compute() is None
+    assert widget.gamma_widget.result is None
+
+
+def test_gamma_widget_shows_dose_difference(qapp, test_data_photons):
+    ct, cst, result = test_data_photons
+    dose = np.swapaxes(result["physicalDose"], 0, 1)
+
+    widget = AnalysisWidget()
+    widget.set_data(
+        quantities={"Dose": dose, "Scaled": dose * 1.1},
+        masks=_masks(cst),
+        initial_quantity="Dose",
+        ct_geometry={"spacing": (3.0, 3.0, 3.0)},
+    )
+    gamma = widget.gamma_widget
+    gamma.view_combo.setCurrentText("Dose difference")
+
+    viewer = gamma.viewer
+    assert viewer._active_quantity_name == "difference"
+    diff = viewer._quantities["difference"]
+    expected = np.transpose(dose * 1.1 - dose, (0, 2, 1))
+    both_zero = np.transpose(dose == 0, (0, 2, 1))
+    np.testing.assert_allclose(diff[~both_zero], expected[~both_zero])
+    assert np.isnan(diff[both_zero]).all()
+    limit = np.nanmax(np.abs(diff))
+    assert viewer.get_window_level("quantity") == (0.0, 2 * limit)
+
+    gamma.compute()
+    gamma.view_combo.setCurrentText("Gamma index")
+    assert viewer._active_quantity_name == "gamma"
+    assert viewer.get_window_level("quantity") == (1.0, 2.0)
