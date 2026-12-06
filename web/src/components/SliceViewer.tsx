@@ -176,13 +176,17 @@ export function SliceViewer() {
   }, []);
 
   // Touch: one finger scrolls the page (CSS touch-action), a pinch zooms the image around its starting
-  // midpoint without panning it, and a beam drag keeps the page from scrolling.
+  // midpoint without panning it, a beam drag keeps the page from scrolling, and a double tap resets
+  // the view (detected here because mobile WebKit does not reliably send dblclick for taps).
   useEffect(() => {
     const box = boxRef.current;
     if (!box) return;
     let pinch: { spread: number; view: ViewState; x: number; y: number } | null = null;
+    let tap: { t: number; x: number; y: number } | null = null;
+    let lastTap: { t: number; x: number; y: number } | null = null;
     const spread = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
     const onStart = (e: TouchEvent) => {
+      tap = e.touches.length === 1 ? { t: e.timeStamp, x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
       if (e.touches.length !== 2 || !e.cancelable) return;
       e.preventDefault();
       if (rendererRef.current?.draggingBeam) rendererRef.current.endBeamDrag(true);
@@ -196,6 +200,7 @@ export function SliceViewer() {
     };
     const onMove = (e: TouchEvent) => {
       const r = rendererRef.current;
+      if (tap && Math.hypot(e.touches[0].clientX - tap.x, e.touches[0].clientY - tap.y) > 10) tap = null;
       if (pinch && e.touches.length >= 2) {
         e.preventDefault();
         const { ct: vol, viewer: v } = useApp.getState();
@@ -208,6 +213,17 @@ export function SliceViewer() {
     };
     const onEnd = (e: TouchEvent) => {
       if (e.touches.length < 2) pinch = null;
+      if (e.type !== "touchend" || !tap || e.touches.length > 0 || e.timeStamp - tap.t > 300) {
+        tap = null;
+        return;
+      }
+      const prev = lastTap;
+      lastTap = tap;
+      tap = null;
+      if (prev && lastTap.t - prev.t < 400 && Math.hypot(lastTap.x - prev.x, lastTap.y - prev.y) < 30) {
+        lastTap = null;
+        setViewer({ view: DEFAULT_VIEW });
+      }
     };
     box.addEventListener("touchstart", onStart, { passive: false });
     box.addEventListener("touchmove", onMove, { passive: false });
@@ -289,16 +305,19 @@ export function SliceViewer() {
       lastX = ev.clientX;
       lastY = ev.clientY;
     };
+    // A pen drag may be taken over by page scrolling (touch-action), which cancels the pointer.
     const up = (ev: PointerEvent) => {
-      target.releasePointerCapture(ev.pointerId);
+      if (target.hasPointerCapture(ev.pointerId)) target.releasePointerCapture(ev.pointerId);
       target.removeEventListener("pointermove", move as EventListener);
       target.removeEventListener("pointerup", up as EventListener);
+      target.removeEventListener("pointercancel", up as EventListener);
       setPanning(false);
       // A right click without drag opens the (reduced) pyqtgraph context menu.
-      if (button === 2 && !moved) setMenu({ x: ax, y: ay });
+      if (button === 2 && !moved && ev.type === "pointerup") setMenu({ x: ax, y: ay });
     };
     target.addEventListener("pointermove", move as EventListener);
     target.addEventListener("pointerup", up as EventListener);
+    target.addEventListener("pointercancel", up as EventListener);
   };
 
   const group = model.quantity ? locateKey(groups, viewer.activeQuantity)?.group : undefined;

@@ -5,12 +5,14 @@ on:
     branches:
       - main
       - develop
+      - 'dev/**'
       - 'rc/**'
       - 'devops/**'
   pull_request:
     branches:
       - main
       - develop
+      - 'dev/**'
   workflow_dispatch:
 
 concurrency:

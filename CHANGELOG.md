@@ -41,6 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Steering generators warn about and ignore `prop_stf` entries they do not have; before, the warning never appeared and the value was stored unused
 - A jaw with descending positions (upper edge first) is refused, and field-based photon beamlets refuse a beam limiting device with a collimator angle (`device_angle`), which they would have ignored
 - `plot_slice` labels its axes with the LPS coordinate plotted on each
+
+### Security
+
+- Downloaded model code (in the local models folder, a `local_dir` or the HuggingFace cache) runs only once trusted with `trust_model(...)` or `settings.ai.modelhub_trust_remote_code = True`, which now also records the code it loads, so it keeps running after the setting is switched off. Models you downloaded before need to be trusted once. Before, a downloaded folder passed as `local_dir` ran without asking. When the code of a trusted model changes, e.g. after an update from the Hub, loading is refused until it is trusted again
+
+## [0.10.2] - 2026-12-06
+
+### Changed
+
 - Packaging: license declared as SPDX `BSD-3-Clause` instead of the deprecated classifier (removes the setuptools warning on install); requires setuptools >= 77
 - Web version on phones: the Plan panel comes before the slice viewer, right after the workflow
 - Web version on touch screens: a finger dragged over the slice viewer scrolls the page instead of moving the image, and a pinch zooms the image around the pinch position (the page itself is not zoomed). Dragging a beam source marker still rotates the beam, and a double tap resets the view
@@ -55,10 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web version on phones: the logo on the loading screen is scaled to fit the loading screen box
 - matRad machine files with several focus settings but no emittance data (e.g. HIT base data) can be loaded; before, the focus data were validated as one 2-D array and loading failed
 - Empty MATLAB strings in machine metadata (`description`, `created_by`, `last_modified_by`, `data_type`, `created_on`, `last_modified`) are read as an empty string or no date instead of failing validation
-
-### Security
-
-- Downloaded model code (in the local models folder, a `local_dir` or the HuggingFace cache) runs only once trusted with `trust_model(...)` or `settings.ai.modelhub_trust_remote_code = True`, which now also records the code it loads, so it keeps running after the setting is switched off. Models you downloaded before need to be trusted once. Before, a downloaded folder passed as `local_dir` ran without asking. When the code of a trusted model changes, e.g. after an update from the Hub, loading is refused until it is trusted again
+- TOPAS: a machine without beam emittance or energy spectra (e.g. the generic helium and carbon machines) is refused with a clear error; before, writing the TOPAS input failed with a `TypeError`
 
 ## [0.10.1] - 2026-12-01
 
@@ -938,7 +944,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.0.1] - 2025-01-10
 
-[Unreleased]: https://github.com/e0404/pyRadPlan/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/e0404/pyRadPlan/compare/v0.10.2...HEAD
+[0.10.2]: https://github.com/e0404/pyRadPlan/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/e0404/pyRadPlan/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/e0404/pyRadPlan/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/e0404/pyRadPlan/compare/v0.8.0...v0.9.0

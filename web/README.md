@@ -121,7 +121,7 @@ the browser.
 ## CI
 
 The GitHub workflow [`.github/workflows/web.yml`](../.github/workflows/web.yml) (push to
-`main`/`develop`/`rc/**`/`devops/**`, pull requests, manual dispatch; only when `web/`, `pyRadPlan/`,
+`main`/`develop`/`dev/**`/`rc/**`/`devops/**`, pull requests into `main`/`develop`/`dev/**`, manual dispatch; only when `web/`, `pyRadPlan/`,
 `pyproject.toml` or the workflow change) and the `web-*` jobs of `.gitlab-ci.yml` (internal branches,
 same file filter) run three jobs, all on Linux with Node 24:
 

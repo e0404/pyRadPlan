@@ -220,6 +220,23 @@ async function checkViewport({ name, layout, viewport, touch }) {
       }
       await page.waitForTimeout(300);
       expect((await viewState()).view.zoom === 1, "a double tap resets the view");
+      // Synthetic touch events get no browser dblclick, as on mobile WebKit: the viewer's own tap detection resets.
+      await page.evaluate(() => window.__pyrpApp.useApp.setState((s) => ({ viewer: { ...s.viewer, view: { ...s.viewer.view, zoom: 3 } } })));
+      const ownTapReset = await tid("viewer-canvas").evaluate(async (el, [x, y]) => {
+        const fire = (type, touches) => {
+          const changed = [new Touch({ identifier: 1, target: el, clientX: x, clientY: y })];
+          el.dispatchEvent(new TouchEvent(type, { touches, targetTouches: touches, changedTouches: changed, bubbles: true, cancelable: true }));
+        };
+        let dblclicks = 0;
+        el.addEventListener("dblclick", () => dblclicks++);
+        for (let i = 0; i < 2; i++) {
+          fire("touchstart", [new Touch({ identifier: 1, target: el, clientX: x, clientY: y })]);
+          fire("touchend", []);
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        return { zoom: window.__pyrpApp.useApp.getState().viewer.view.zoom, dblclicks };
+      }, [px, py]);
+      expect(ownTapReset.zoom === 1 && ownTapReset.dblclicks === 0, `a double tap resets the view without a browser dblclick (zoom ${ownTapReset.zoom})`);
 
       // A finger on a beam source marker drags the beam instead of scrolling the page.
       await tid("toggle-beams").check();
@@ -259,10 +276,13 @@ async function checkViewport({ name, layout, viewport, touch }) {
 
     if (layout === "desktop") await shot();
 
+    // Stop is disabled before a run starts too: wait for the step's status dot instead.
+    const stepDone = (dot) => page.waitForFunction((id) => document.querySelector(`[data-testid="${id}"]`)?.getAttribute("data-status") === "done", dot);
     await tid("btn-dij").click();
-    await page.waitForFunction(() => document.querySelector('[data-testid="btn-stop"]')?.disabled);
+    await stepDone("dot-dij");
     await tid("btn-optimize").click();
-    await page.waitForFunction(() => document.querySelector('[data-testid="btn-stop"]')?.disabled);
+    await stepDone("dot-result");
+    await page.waitForFunction(() => document.querySelector('[data-testid="opt-status-window"]')?.dataset.running === "false");
     const status = tid("opt-status-window");
     await status.waitFor();
     expect(await insideViewport(status), "optimization status window inside the viewport");

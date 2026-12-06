@@ -83,6 +83,18 @@ def test_machine_model_empty_matlab_strings():
     assert machine.last_modified is None
 
 
+def test_machine_model_blank_date_strings():
+    machine = Machine(
+        radiation_mode="photons",
+        name="Generic",
+        key="generic_key",
+        created_on="",
+        last_modified=" ",
+    )
+    assert machine.created_on is None
+    assert machine.last_modified is None
+
+
 def test_machine_model_invalid_version():
     with pytest.raises(ValueError):
         machine = Machine(radiation_mode="photons", name="Generic_name", version="abc")
