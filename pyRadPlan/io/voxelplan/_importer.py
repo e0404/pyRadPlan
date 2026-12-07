@@ -1,0 +1,605 @@
+"""Importer for DKFZ Voxelplan / KonRad data (CT series, contours, plans, doses)."""
+
+import logging
+import os
+import warnings
+from typing import ClassVar, Optional, Union
+
+import numpy as np
+import SimpleITK as sitk
+
+from pyRadPlan.cst import StructureSet, validate_cst
+from pyRadPlan.ct import CT
+
+from ..base import BaseImporter
+from ..dicom._importer import _resample_dose_to_ct
+from . import _geometry as geo
+from ._import_cst import (
+    bit_masks,
+    build_voi,
+    label_masks,
+    organs_by_index,
+    organs_by_name,
+    prescribed_dose_of,
+    vdx_masks,
+)
+from ._import_ct import (
+    ct_from_plan_cube,
+    ct_from_series,
+    dicom_info_from_series,
+    plan_cube_attrs,
+    read_plan_cube,
+)
+from ._import_plan import import_plan, pln_fields, pln_isocenter
+from ._readers import (
+    read_cst,
+    read_dvh,
+    read_hed,
+    read_hed_xml,
+    read_pln,
+    read_raw_cube,
+    read_vdx,
+    read_voi,
+    read_voibits,
+)
+from ._scan import classify_file, scan_folder
+
+logger = logging.getLogger(__name__)
+
+_DOSE_KINDS = ("dc", "bc_dc", "wc_dc", "dos")
+_SOURCES = ("auto", "vdx", "voibits", "voi", "plan_voi")
+
+
+def _plan_key(plan: Union[int, str]) -> str:
+    text = str(plan).strip()
+    if not text.isdigit():
+        raise ValueError(f"Invalid plan number {plan!r}; expected e.g. 105 or '105'.")
+    return f"{int(text):03d}"
+
+
+def _has_steering(files: dict) -> bool:
+    return bool(files["stf"] or files["bwf"])
+
+
+class VoxelplanImporter(BaseImporter):
+    """Importer for a folder (or one file) of DKFZ Voxelplan / KonRad data.
+
+    Parameters
+    ----------
+    path : str or os.PathLike
+        A folder, or one of its files; the folder is then the directory of the file and the
+        patient (and, for a plan-level file, the plan) follow from the file name.
+    patient : str, optional
+        The patient base name (e.g. ``"quasimodo"``). With several patients and none given,
+        the first is used with a warning.
+    series : int or str, optional
+        The CT series number (e.g. ``0`` or ``"000"``); the first series by default.
+    """
+
+    format: ClassVar[str] = "voxelplan"
+    name: ClassVar[str] = "Voxelplan Importer"
+    extensions: ClassVar[tuple[str, ...]] = (".hed", ".ctx", ".pln", ".vdx")
+
+    def __init__(self, path, patient: Optional[str] = None, series: Union[int, str, None] = None):
+        super().__init__(path)
+        self._patient_name = patient
+        self._file_plan_number: Optional[str] = None
+        self._series_key = None if series is None else _plan_key(series)
+        self._scan: Optional[dict] = None
+        self._selected: Optional[dict] = None
+        self._default_plan: Optional[str] = None
+        self._file_cache: dict = {}
+        self._ct: Optional[CT] = None
+        self._infer_from_file()
+
+    def _infer_from_file(self) -> None:
+        if os.path.isdir(self.path) or not os.path.exists(self.path):
+            self._folder = self.path
+            return
+        self._folder = os.path.dirname(self.path) or "."
+        info = classify_file(os.path.basename(self.path))
+        if info is not None:
+            self._patient_name = self._patient_name or info["base"]
+            self._file_plan_number = info["num"]
+
+    @classmethod
+    def handles_directory(cls, path) -> bool:
+        """Return True if the folder has a CT header (modality ct) or ``_ct.h5`` + ``.cst``."""
+        try:
+            patients = scan_folder(path)
+        except OSError:
+            return False
+        for patient in patients.values():
+            if any("hed" in s for s in patient["series"].values()):
+                return True
+            if any(p.get("ct_h5") and p.get("cst") for p in patient["plans"].values()):
+                return True
+        return False
+
+    # ------------------------------------------------------------------ discovery
+
+    def list_patients(self) -> list[dict]:
+        """List the patients of the folder with their CT series and plans."""
+        if self._scan is None:
+            if not os.path.isdir(self._folder):
+                raise FileNotFoundError(f"Path not found: {self.path}")
+            self._scan = scan_folder(self._folder)
+        return [p for _, p in sorted(self._scan.items())]
+
+    def _patient(self) -> dict:
+        if self._selected is not None:
+            return self._selected
+        patients = self.list_patients()
+        if not patients:
+            raise ValueError(f"No Voxelplan data found in {self._folder}.")
+        by_name = {p["patient"]: p for p in patients}
+        if self._patient_name is not None:
+            if self._patient_name not in by_name:
+                raise ValueError(
+                    f"Patient {self._patient_name!r} not found in {self._folder}; "
+                    f"available: {sorted(by_name)}."
+                )
+            self._selected = by_name[self._patient_name]
+        else:
+            if len(patients) > 1:
+                warnings.warn(
+                    f"Multiple patients found in {self._folder} ({sorted(by_name)}); using "
+                    f"'{patients[0]['patient']}'.",
+                    stacklevel=3,
+                )
+            self._selected = patients[0]
+        number = self._file_plan_number
+        if number in self._selected["plans"]:
+            self._default_plan = number
+        return self._selected
+
+    def list_plans(self) -> list[dict]:
+        """List the plans of the selected patient.
+
+        Each entry has ``plan`` (the number), ``files`` (the plan-level files),
+        ``has_steering`` (stf or bwf files), ``has_dose`` and ``complete`` (a ``.pln`` and
+        steering files).
+        """
+        plans = self._patient()["plans"]
+        return [
+            {
+                "plan": number,
+                "files": files,
+                "has_steering": _has_steering(files),
+                "has_dose": any(files.get(k) for k in ("dc_h5", "bc_dc_h5", "wc_dc_h5", "dos")),
+                "complete": bool(files.get("pln")) and _has_steering(files),
+            }
+            for number, files in sorted(plans.items())
+        ]
+
+    def _plan_files(self, plan: Union[int, str]) -> dict:
+        key = _plan_key(plan)
+        plans = self._patient()["plans"]
+        if key not in plans:
+            raise ValueError(f"Plan {key} not found; available: {sorted(plans)}.")
+        return plans[key]
+
+    def _resolve_plan(self, plan: Union[int, str, None]) -> str:
+        if plan is not None:
+            _ = self._plan_files(plan)
+            return _plan_key(plan)
+        self._patient()
+        if self._default_plan is not None:
+            return self._default_plan
+        complete = [p["plan"] for p in self.list_plans() if p["complete"]]
+        if len(complete) == 1:
+            return complete[0]
+        raise ValueError(
+            f"Please select a plan; available: {[p['plan'] for p in self.list_plans()]}."
+        )
+
+    def _series(self) -> Optional[dict]:
+        series = {k: s for k, s in self._patient()["series"].items() if "hed" in s and "ctx" in s}
+        if self._series_key is not None:
+            if self._series_key not in series:
+                raise ValueError(f"CT series {self._series_key} not found; have {sorted(series)}.")
+            return series[self._series_key]
+        return series[sorted(series)[0]] if series else None
+
+    # ------------------------------------------------------------------ cached reads
+
+    def _cached(self, reader, path):
+        key = (reader.__name__, path)
+        if key not in self._file_cache:
+            self._file_cache[key] = reader(path)
+        return self._file_cache[key]
+
+    def _series_headers(self, series: dict) -> tuple[dict, Optional[dict]]:
+        hed = self._cached(read_hed, series["hed"])
+        xml = None
+        if series.get("xml"):
+            try:
+                xml = self._cached(read_hed_xml, series["xml"])
+            except Exception as exc:  # noqa: BLE001 - the xml is optional
+                warnings.warn(f"Could not read {series['xml']}: {exc}", stacklevel=3)
+        return hed, xml
+
+    def _frame(self) -> tuple[np.ndarray, str]:
+        """Offset ``world - image`` and patient position of the CT frame."""
+        series = self._series()
+        if series is None:
+            return np.zeros(3), "HFS"
+        hed, xml = self._series_headers(series)
+        return geo.image_offset(hed, xml), geo.patient_position(hed, xml)
+
+    def _pln(self, files: dict) -> Optional[dict]:
+        return self._cached(read_pln, files["pln"]) if files.get("pln") else None
+
+    def _cst_of(self, source: Optional[str]) -> Optional[dict]:
+        return self._cached(read_cst, source) if source else None
+
+    # ------------------------------------------------------------------ CT
+
+    def load_ct(self) -> CT:
+        """Load the CT: the image series if there is one, else the cube of the first plan."""
+        series = self._series()
+        if series is not None:
+            hed, xml = self._series_headers(series)
+            offset, position = self._frame()
+            info = dicom_info_from_series(hed, xml, position)
+            self._ct = ct_from_series(series["ctx"], hed, offset, info)
+            return self._ct
+        for entry in self.list_plans():
+            files = entry["files"]
+            if files.get("ct_h5") or (files.get("ct") and files.get("dif")):
+                logger.info("Using the cube of plan %s as the CT.", entry["plan"])
+                iso = self._plan_isocenter(files)
+                info = {"patient_name": self._patient()["patient"], "patient_position": "HFS"}
+                self._ct = ct_from_plan_cube(files, iso_image=iso, dicom_info=info)
+                return self._ct
+        raise ValueError(
+            f"No CT image series or plan cube found for {self._patient()['patient']}."
+        )
+
+    def _plan_isocenter(self, files: dict) -> Optional[np.ndarray]:
+        pln = self._pln(files)
+        for number in sorted(pln_fields(pln)):
+            iso = pln_isocenter(pln_fields(pln)[number])
+            if iso is not None:
+                return iso
+        return None
+
+    def _z_edge0(self) -> Optional[float]:
+        series = self._series()
+        if series is None:
+            return None
+        table = self._series_headers(series)[0]["z_table"]
+        return float(table[0, 1] - table[0, 2] / 2.0)
+
+    def _plan_attrs(self, files: dict) -> dict:
+        key = ("cube_attrs", files.get("ct_h5") or files.get("ct"))
+        if key not in self._file_cache:
+            self._file_cache[key] = plan_cube_attrs(files)
+        return self._file_cache[key]
+
+    def _plan_cube_context(self, files: dict) -> tuple[dict, np.ndarray, np.ndarray]:
+        """Attributes, isocenter (image coordinates) and world offset of a plan's cubes."""
+        attrs = self._plan_attrs(files)
+        iso = self._plan_isocenter(files)
+        if iso is None:
+            iso = geo.cube_isocenter_from_attrs(attrs, self._z_edge0())
+        return attrs, iso, self._frame()[0]
+
+    # ------------------------------------------------------------------ structures
+
+    def load_cst(
+        self, ct: Optional[CT] = None, plan: Union[int, str, None] = None, source: str = "auto"
+    ) -> Optional[StructureSet]:
+        """Load the structure set on the CT grid.
+
+        Parameters
+        ----------
+        ct : CT, optional
+            The reference CT; loaded if omitted.
+        plan : int or str, optional
+            A plan: its labelmap (``S.voi``) is preferred and the constraints (types,
+            colors, priorities, objectives) come from its ``.cst``.
+        source : {"auto", "vdx", "voibits", "voi", "plan_voi"}
+            ``"auto"`` takes the plan's labelmap if a plan with one is given, else the
+            patient level ``.vdx`` > ``.voibits`` > ``.voi``.
+
+        Returns
+        -------
+        StructureSet or None
+            ``None`` (with a warning) if no structure source exists.
+        """
+        if source not in _SOURCES:
+            raise ValueError(f"Unknown source {source!r}; use one of {_SOURCES}.")
+        ct = ct if ct is not None else self.load_ct()
+        self._patient()
+        plan = plan if plan is not None else self._default_plan
+        files = None if plan is None else self._plan_files(plan)
+        resolved = self._resolve_source(source, files)
+        if resolved is None and source == "auto" and files is None:
+            files = self._only_labeled_plan()
+            resolved = None if files is None else "plan_voi"
+        if resolved is None:
+            warnings.warn(f"No structures found for patient {self._patient()['patient']}.")
+            return None
+        logger.info("Importing structures from %s.", resolved)
+        vois = self._build_vois(resolved, ct, files)
+        if not vois:
+            return None
+        return validate_cst(vois, ct)
+
+    def _only_labeled_plan(self) -> Optional[dict]:
+        labeled = [p for p in self.list_plans() if p["files"].get("voi")]
+        if len(labeled) != 1:
+            return None
+        logger.info(
+            "Using the labelmap of plan %s as the only structure source.", labeled[0]["plan"]
+        )
+        return labeled[0]["files"]
+
+    def _patient_voi(self) -> Optional[str]:
+        series = self._series()
+        return (series or {}).get("voi") or self._patient()["voi"]
+
+    def _resolve_source(self, source: str, files: Optional[dict]) -> Optional[str]:
+        series = self._series() or {}
+        available = {
+            "plan_voi": bool(files and files.get("voi")),
+            "vdx": bool(series.get("vdx")),
+            "voibits": bool(self._patient()["voibits"]),
+            "voi": bool(self._patient_voi()),
+        }
+        if source != "auto":
+            if not available[source]:
+                raise ValueError(f"No source for structures of kind {source!r} found.")
+            return source
+        order = ("plan_voi", "vdx", "voibits", "voi")
+        return next((s for s in order if available[s]), None)
+
+    def _constraint_sources(self, files: Optional[dict]) -> tuple[Optional[dict], Optional[dict]]:
+        """Return the parsed cst providing the names and the one providing the constraints."""
+        series = self._series() or {}
+        series_cst = self._cst_of(series.get("cst"))
+        plan_cst = self._cst_of(files.get("cst")) if files else None
+        if files is not None and plan_cst is None:
+            logger.info("The plan has no .cst; using the patient level one.")
+        return series_cst or plan_cst, (plan_cst or series_cst) if files else series_cst
+
+    def _build_vois(self, source: str, ct: CT, files: Optional[dict]) -> list:
+        names_cst, attr_cst = self._constraint_sources(files)
+        if source == "plan_voi":
+            return self._vois_from_plan_labels(
+                ct, files, self._cst_of(files.get("cst")) or attr_cst
+            )
+        offset = self._frame()[0]
+        by_name = organs_by_name(attr_cst)
+        if source == "vdx":
+            vdx = self._cached(read_vdx, self._series()["vdx"])
+            types = {v["name"]: v["type"] for v in vdx["vois"]}
+            entries = [
+                (name, cube, by_name.get(name.lower()), types[name])
+                for name, cube in vdx_masks(vdx, ct, offset)
+            ]
+        else:
+            entries = self._label_entries(source, ct, names_cst, by_name)
+        return [build_voi(ct, n, c, o, t) for n, c, o, t in self._non_empty(entries)]
+
+    @staticmethod
+    def _non_empty(entries):
+        for entry in entries:
+            if entry[1].any():
+                yield entry
+            else:
+                logger.info("Skipping empty structure '%s'.", entry[0])
+
+    def _label_entries(self, source: str, ct: CT, names_cst, by_name) -> list:
+        hed, _ = self._series_headers(self._series())
+        offset = self._frame()[0]
+        if source == "voibits":
+            data = self._cached(read_voibits, self._patient()["voibits"])
+            spacing, origin = geo.label_grid_geometry(data["masks"].shape[1:], hed, offset)
+            masks = bit_masks(data["masks"], spacing, origin, ct)
+        else:
+            flat = self._cached(read_voi, self._patient_voi())
+            shape, _ = geo.deduce_label_grid(flat.size, hed)
+            spacing, origin = geo.label_grid_geometry(shape, hed, offset)
+            masks = label_masks(flat.reshape(shape), spacing, origin, ct)
+        by_index = organs_by_index(names_cst)
+        entries = []
+        for index, cube in sorted(masks.items()):
+            organ_names = by_index.get(index)
+            name = organ_names["name"] if organ_names else self._unnamed(index)
+            entries.append((name, cube, by_name.get(name.lower()), None))
+        return entries
+
+    @staticmethod
+    def _unnamed(index: int) -> str:
+        warnings.warn(f"No constraint entry names organ {index}; calling it 'VOI_{index}'.")
+        return f"VOI_{index}"
+
+    def _vois_from_plan_labels(self, ct: CT, files: dict, cst: Optional[dict]) -> list:
+        attrs, iso, offset = self._plan_cube_context(files)
+        shape = tuple(reversed(geo.cube_dimensions(attrs)["shape_xyz"]))
+        labels = read_voi(files["voi"])
+        if labels.size != int(np.prod(shape)):
+            raise ValueError(
+                f"The plan labelmap has {labels.size} voxels, the plan cube {int(np.prod(shape))}."
+            )
+        image = geo.plan_cube_image(labels.reshape(shape), attrs, iso, offset)
+        array = sitk.GetArrayViewFromImage(image)
+        masks = label_masks(array, image.GetSpacing(), image.GetOrigin(), ct)
+        by_index = organs_by_index(cst)
+        entries = []
+        for index, cube in sorted(masks.items()):
+            organ = by_index.get(index)
+            name = organ["name"] if organ else self._unnamed(index)
+            entries.append((name, cube, organ, None))
+        return [build_voi(ct, n, c, o, t) for n, c, o, t in self._non_empty(entries)]
+
+    # ------------------------------------------------------------------ plan
+
+    def load_plan(
+        self,
+        plan: Union[int, str, None] = None,
+        ct: Optional[CT] = None,
+        radiation_mode: Optional[str] = None,
+        machine=None,
+        energy_tolerance: float = 1.0,
+    ) -> dict:
+        """Load the steering information, plan and (if consistent) weights of a plan.
+
+        Parameters
+        ----------
+        plan : int or str, optional
+            The plan number; optional only if the path names a plan file or there is exactly
+            one complete plan.
+        ct : CT, optional
+            The CT; its patient position is used. Loaded from the importer otherwise.
+        radiation_mode : str, optional
+            ``"photons"``, ``"protons"``, ...; assumed from the stf energies (photons up to
+            25, else protons) by default.
+        machine : str or Machine, optional
+            Machine, ``"Generic"`` by default. Particle energies are snapped to its energies.
+        energy_tolerance : float
+            Largest accepted difference to a machine energy for particles.
+
+        Returns
+        -------
+        dict
+            ``stf``, ``pln``, ``weights`` (``None`` if the bwf is missing or inconsistent with
+            the stf), ``result`` (``PlanResult`` with the weights as fluence, or ``None``) and
+            ``info`` (the raw parsed pln and notes).
+        """
+        key = self._resolve_plan(plan)
+        files = self._plan_files(key)
+        pln = self._pln(files)
+        offset, position = self._frame()
+        if ct is not None and ct.dicom_info is not None and ct.dicom_info.patient_position:
+            position = ct.dicom_info.patient_position
+        cst = self._cst_of(files.get("cst"))
+        fallback = self._fallback_isocenter(files)
+        return import_plan(
+            files,
+            pln,
+            offset=offset,
+            patient_position=position,
+            radiation_mode=radiation_mode,
+            machine=machine,
+            energy_tolerance=energy_tolerance,
+            isocenter_fallback=fallback,
+            prescribed_dose=prescribed_dose_of(cst),
+            donors={
+                other: other_files["stf"]
+                for other, other_files in self._patient()["plans"].items()
+                if other != key and other_files.get("stf")
+            },
+        )
+
+    def _fallback_isocenter(self, files: dict) -> Optional[np.ndarray]:
+        try:
+            return self._plan_cube_context(files)[1]
+        except (ValueError, KeyError, FileNotFoundError, OSError):
+            return None
+
+    # ------------------------------------------------------------------ dose
+
+    def load_dose(
+        self, plan: Union[int, str, None] = None, kind: str = "dc", ct: Optional[CT] = None
+    ) -> Optional[sitk.Image]:
+        """Load a dose of a plan resampled onto the CT grid.
+
+        Parameters
+        ----------
+        plan : int or str, optional
+            The plan number (see :meth:`load_plan`).
+        kind : {"dc", "bc_dc", "wc_dc", "dos"}
+            The nominal, best-case or worst-case dose cube (``S_<kind>.h5``) or a ``S.hed`` +
+            ``S.dos`` pair. ``"dc"`` falls back to the pair if there is no cube.
+
+        Returns
+        -------
+        sitk.Image or None
+            The dose in Gy on the CT grid, ``None`` if the plan has no such dose.
+        """
+        if kind not in _DOSE_KINDS:
+            raise ValueError(f"Unknown dose kind {kind!r}; use one of {_DOSE_KINDS}.")
+        files = self._plan_files(self._resolve_plan(plan))
+        if kind == "dos" or (kind == "dc" and not files.get("dc_h5")):
+            dose = self._dose_from_dos(files)
+        else:
+            dose = self._dose_from_cube(files, f"{kind}_h5")
+        if dose is None:
+            return None
+        if ct is None:
+            ct = self._ct if self._ct is not None else self.load_ct()
+        return _resample_dose_to_ct(dose, ct)
+
+    def _dose_from_cube(self, files: dict, key: str) -> Optional[sitk.Image]:
+        if not files.get(key):
+            return None
+        _, iso, offset = self._plan_cube_context(files)
+        cube, cube_attrs = read_plan_cube(files, key)
+        return geo.plan_cube_image(cube.astype(np.float32), cube_attrs, iso, offset)
+
+    def _dose_from_dos(self, files: dict) -> Optional[sitk.Image]:
+        if not (files.get("hed") and files.get("dos")):
+            return None
+        hed = self._cached(read_hed, files["hed"])
+        if str(hed.get("modality", "")).lower() != "dose":
+            return None
+        cube = read_raw_cube(files["dos"], hed)
+        return geo.ct_image(cube, hed, self._frame()[0])
+
+    def load_reference_dvh(self, plan: Union[int, str, None] = None) -> Optional[dict]:
+        """Read the reference DVH (``S.dvh``) of a plan: ``names``, ``dose`` and ``volume``."""
+        files = self._plan_files(self._resolve_plan(plan))
+        return read_dvh(files["dvh"]) if files.get("dvh") else None
+
+    # ------------------------------------------------------------------ bulk
+
+    def load_data(self, plan: Union[int, str, None] = None) -> dict:
+        """Load CT, structures and, for a plan, ``stf``, ``pln``, ``result`` and ``dose``.
+
+        The plan is the given one, the one named by the path, or the only complete plan.
+        A plan that cannot be imported only produces a warning.
+        """
+        data: dict = {}
+        key = self._select_plan_for_data(plan)
+        with self.progress("Importing", total=3) as step:
+            ct = self.load_ct()
+            data["ct"] = ct
+            step.advance()
+            cst = self.load_cst(ct, plan=key)
+            if cst is not None:
+                data["cst"] = cst
+            step.advance()
+            if key is not None:
+                self._load_plan_data(data, key, ct)
+            step.advance()
+        return data
+
+    def _select_plan_for_data(self, plan) -> Optional[str]:
+        if plan is not None:
+            _ = self._plan_files(plan)
+            return _plan_key(plan)
+        self._patient()
+        if self._default_plan is not None:
+            return self._default_plan
+        complete = [p["plan"] for p in self.list_plans() if p["complete"]]
+        return complete[0] if len(complete) == 1 else None
+
+    def _load_plan_data(self, data: dict, key: str, ct: CT) -> None:
+        try:
+            plan = self.load_plan(key, ct=ct)
+        except Exception as exc:  # noqa: BLE001 - the plan must not break the rest
+            warnings.warn(f"Could not import plan {key}: {exc}", stacklevel=3)
+        else:
+            data["stf"], data["pln"] = plan["stf"], plan["pln"]
+            if plan["result"] is not None:
+                data["result"] = plan["result"]
+        try:
+            dose = self.load_dose(key, ct=ct)
+        except Exception as exc:  # noqa: BLE001
+            warnings.warn(f"Could not import the dose of plan {key}: {exc}", stacklevel=3)
+        else:
+            if dose is not None:
+                data["dose"] = dose
