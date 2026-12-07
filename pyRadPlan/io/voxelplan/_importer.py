@@ -57,6 +57,10 @@ def _plan_key(plan: Union[int, str]) -> str:
     return f"{int(text):03d}"
 
 
+def _norm_folder(folder) -> str:
+    return os.path.normcase(os.path.abspath(os.fspath(folder) or "."))
+
+
 def _has_steering(files: dict) -> bool:
     return bool(files["stf"] or files["bwf"])
 
@@ -89,6 +93,7 @@ class VoxelplanImporter(BaseImporter):
         self._selected: Optional[dict] = None
         self._default_plan: Optional[str] = None
         self._file_cache: dict = {}
+        self._foreign_scans: dict = {}
         self._ct: Optional[CT] = None
         self._infer_from_file()
 
@@ -172,17 +177,38 @@ class VoxelplanImporter(BaseImporter):
             for number, files in sorted(plans.items())
         ]
 
-    def _plan_files(self, plan: Union[int, str]) -> dict:
-        key = _plan_key(plan)
+    def _plan_number(self, plan: Union[int, str, os.PathLike]) -> str:
+        """Return the plan number of a plan given as number or as the path of one of its files."""
+        if isinstance(plan, int) or (isinstance(plan, str) and plan.strip().isdigit()):
+            return _plan_key(plan)
+        if not isinstance(plan, (str, os.PathLike)):
+            raise ValueError(f"Invalid plan {plan!r}; expected a number or a path.")
+        path = os.fspath(plan)
+        info = classify_file(os.path.basename(path))
+        if info is None:
+            raise ValueError(f"{path!r} is neither a plan number nor a Voxelplan plan file.")
+        patient = self._patient()
+        if _norm_folder(os.path.dirname(path)) != _norm_folder(self._folder):
+            raise ValueError(f"{path!r} is not in the folder of the importer ({self._folder}).")
+        if info["base"] != patient["patient"]:
+            raise ValueError(
+                f"{path!r} belongs to patient {info['base']!r}, not {patient['patient']!r}."
+            )
+        if info["num"] not in patient["plans"]:
+            raise ValueError(f"{path!r} does not belong to a plan of {patient['patient']!r}.")
+        return info["num"]
+
+    def _plan_files(self, plan: Union[int, str, os.PathLike]) -> dict:
+        key = self._plan_number(plan)
         plans = self._patient()["plans"]
         if key not in plans:
             raise ValueError(f"Plan {key} not found; available: {sorted(plans)}.")
         return plans[key]
 
-    def _resolve_plan(self, plan: Union[int, str, None]) -> str:
+    def _resolve_plan(self, plan: Union[int, str, os.PathLike, None]) -> str:
         if plan is not None:
             _ = self._plan_files(plan)
-            return _plan_key(plan)
+            return self._plan_number(plan)
         self._patient()
         if self._default_plan is not None:
             return self._default_plan
@@ -288,7 +314,12 @@ class VoxelplanImporter(BaseImporter):
     # ------------------------------------------------------------------ structures
 
     def load_cst(
-        self, ct: Optional[CT] = None, plan: Union[int, str, None] = None, source: str = "auto"
+        self,
+        ct: Optional[CT] = None,
+        plan: Union[int, str, os.PathLike, None] = None,
+        source: str = "auto",
+        structures: Union[str, os.PathLike, None] = None,
+        constraints: Union[str, os.PathLike, None] = None,
     ) -> Optional[StructureSet]:
         """Load the structure set on the CT grid.
 
@@ -296,12 +327,24 @@ class VoxelplanImporter(BaseImporter):
         ----------
         ct : CT, optional
             The reference CT; loaded if omitted.
-        plan : int or str, optional
-            A plan: its labelmap (``S.voi``) is preferred and the constraints (types,
-            colors, priorities, objectives) come from its ``.cst``.
+        plan : int, str or os.PathLike, optional
+            A plan (number or path of one of its files): its labelmap (``S.voi``) is
+            preferred and the constraints (types, colors, priorities, objectives) come
+            from its ``.cst``.
         source : {"auto", "vdx", "voibits", "voi", "plan_voi"}
             ``"auto"`` takes the plan's labelmap if a plan with one is given, else the
             patient level ``.vdx`` > ``.voibits`` > ``.voi``.
+        structures : str or os.PathLike, optional
+            Path of a structure file, in this or another folder, instead of ``source``: a
+            ``.vdx`` (contours), a ``.voibits`` or a ``.voi`` without number or of a CT
+            series (labels on the patient label grid), or the ``.voi`` of a plan (labels
+            in the cube geometry of that plan). A plan labelmap is named after the cst of
+            the given ``plan`` (``constraints`` first), else of its own plan.
+        constraints : str or os.PathLike, optional
+            Path of a ``.cst`` that replaces the one of the plan for types, colors,
+            priorities and objectives, and names the labels of a plan labelmap (label index
+            = ConstraintOID suffix); patient labelmaps stay named by the patient level
+            ``.cst``. Together with ``structures`` this combines files of different plans.
 
         Returns
         -------
@@ -314,15 +357,20 @@ class VoxelplanImporter(BaseImporter):
         self._patient()
         plan = plan if plan is not None else self._default_plan
         files = None if plan is None else self._plan_files(plan)
-        resolved = self._resolve_source(source, files)
-        if resolved is None and source == "auto" and files is None:
-            files = self._only_labeled_plan()
-            resolved = None if files is None else "plan_voi"
+        if structures is not None:
+            if source != "auto":
+                raise ValueError("Give either structures or a source other than 'auto'.")
+            resolved = self._structure_file_source(structures)
+        else:
+            resolved = self._resolve_source(source, files)
+            if resolved is None and source == "auto" and files is None:
+                files = self._only_labeled_plan()
+                resolved = None if files is None else self._plan_voi_source(files)
         if resolved is None:
             warnings.warn(f"No structures found for patient {self._patient()['patient']}.")
             return None
-        logger.info("Importing structures from %s.", resolved)
-        vois = self._build_vois(resolved, ct, files)
+        logger.info("Importing structures from %s.", resolved["path"])
+        vois = self._build_vois(resolved, ct, files, constraints)
         if not vois:
             return None
         return validate_cst(vois, ct)
@@ -340,40 +388,92 @@ class VoxelplanImporter(BaseImporter):
         series = self._series()
         return (series or {}).get("voi") or self._patient()["voi"]
 
-    def _resolve_source(self, source: str, files: Optional[dict]) -> Optional[str]:
+    @staticmethod
+    def _plan_voi_source(files: dict) -> dict:
+        return {"kind": "plan_voi", "path": files["voi"], "files": files}
+
+    def _resolve_source(self, source: str, files: Optional[dict]) -> Optional[dict]:
         series = self._series() or {}
-        available = {
-            "plan_voi": bool(files and files.get("voi")),
-            "vdx": bool(series.get("vdx")),
-            "voibits": bool(self._patient()["voibits"]),
-            "voi": bool(self._patient_voi()),
+        paths = {
+            "plan_voi": files.get("voi") if files else None,
+            "vdx": series.get("vdx"),
+            "voibits": self._patient()["voibits"],
+            "voi": self._patient_voi(),
         }
         if source != "auto":
-            if not available[source]:
+            if not paths[source]:
                 raise ValueError(f"No source for structures of kind {source!r} found.")
-            return source
-        order = ("plan_voi", "vdx", "voibits", "voi")
-        return next((s for s in order if available[s]), None)
+            chosen = source
+        else:
+            chosen = next((s for s in ("plan_voi", "vdx", "voibits", "voi") if paths[s]), None)
+        if chosen is None:
+            return None
+        if chosen == "plan_voi":
+            return self._plan_voi_source(files)
+        return {"kind": chosen, "path": paths[chosen]}
 
-    def _constraint_sources(self, files: Optional[dict]) -> tuple[Optional[dict], Optional[dict]]:
+    def _scan_of(self, folder: str) -> dict:
+        if _norm_folder(folder) == _norm_folder(self._folder):
+            _ = self.list_patients()
+            return self._scan
+        key = _norm_folder(folder)
+        if key not in self._foreign_scans:
+            self._foreign_scans[key] = scan_folder(folder)
+        return self._foreign_scans[key]
+
+    def _structure_file_source(self, structures) -> dict:
+        path = os.fspath(structures)
+        info = classify_file(os.path.basename(path))
+        if info is None or info["kind"] not in ("vdx", "voibits", "voi"):
+            raise ValueError(f"{path!r} is not a structure file (.vdx, .voibits or .voi).")
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"Structure file not found: {path}")
+        kind = info["kind"]
+        own = self._patient()
+        if (
+            kind == "voi"
+            and info["num"] is not None
+            and not (info["base"] == own["patient"] and info["num"] in own["series"])
+        ):
+            patient = self._scan_of(os.path.dirname(path) or ".").get(info["base"])
+            if patient is None:
+                raise ValueError(f"No patient {info['base']!r} found for {path!r}.")
+            if info["num"] in patient["plans"]:
+                return self._plan_voi_source(patient["plans"][info["num"]])
+            if info["num"] not in patient["series"]:
+                raise ValueError(f"{path!r} belongs to neither a plan nor a CT series.")
+        return {"kind": kind, "path": path}
+
+    def _constraint_sources(
+        self, files: Optional[dict], constraints=None
+    ) -> tuple[Optional[dict], Optional[dict]]:
         """Return the parsed cst providing the names and the one providing the constraints."""
         series = self._series() or {}
         series_cst = self._cst_of(series.get("cst"))
         plan_cst = self._cst_of(files.get("cst")) if files else None
+        if constraints is not None:
+            path = os.fspath(constraints)
+            if not path.lower().endswith(".cst"):
+                raise ValueError(f"{path!r} is not a .cst file.")
+            explicit = self._cst_of(path)
+            return series_cst or explicit, explicit
         if files is not None and plan_cst is None:
             logger.info("The plan has no .cst; using the patient level one.")
         return series_cst or plan_cst, (plan_cst or series_cst) if files else series_cst
 
-    def _build_vois(self, source: str, ct: CT, files: Optional[dict]) -> list:
-        names_cst, attr_cst = self._constraint_sources(files)
-        if source == "plan_voi":
+    def _build_vois(self, source: dict, ct: CT, files: Optional[dict], constraints=None) -> list:
+        names_cst, attr_cst = self._constraint_sources(files, constraints)
+        kind = source["kind"]
+        if kind == "plan_voi":
+            owner_cst = self._cst_of(source["files"].get("cst"))
+            chosen = constraints is not None or bool(files and files.get("cst"))
             return self._vois_from_plan_labels(
-                ct, files, self._cst_of(files.get("cst")) or attr_cst
+                ct, source["files"], (attr_cst if chosen else None) or owner_cst or attr_cst
             )
         offset = self._frame()[0]
         by_name = organs_by_name(attr_cst)
-        if source == "vdx":
-            vdx = self._cached(read_vdx, self._series()["vdx"])
+        if kind == "vdx":
+            vdx = self._cached(read_vdx, source["path"])
             types = {v["name"]: v["type"] for v in vdx["vois"]}
             entries = [
                 (name, cube, by_name.get(name.lower()), types[name])
@@ -391,15 +491,15 @@ class VoxelplanImporter(BaseImporter):
             else:
                 logger.info("Skipping empty structure '%s'.", entry[0])
 
-    def _label_entries(self, source: str, ct: CT, names_cst, by_name) -> list:
+    def _label_entries(self, source: dict, ct: CT, names_cst, by_name) -> list:
         hed, _ = self._series_headers(self._series())
         offset = self._frame()[0]
-        if source == "voibits":
-            data = self._cached(read_voibits, self._patient()["voibits"])
+        if source["kind"] == "voibits":
+            data = self._cached(read_voibits, source["path"])
             spacing, origin = geo.label_grid_geometry(data["masks"].shape[1:], hed, offset)
             masks = bit_masks(data["masks"], spacing, origin, ct)
         else:
-            flat = self._cached(read_voi, self._patient_voi())
+            flat = self._cached(read_voi, source["path"])
             shape, _ = geo.deduce_label_grid(flat.size, hed)
             spacing, origin = geo.label_grid_geometry(shape, hed, offset)
             masks = label_masks(flat.reshape(shape), spacing, origin, ct)
@@ -439,7 +539,7 @@ class VoxelplanImporter(BaseImporter):
 
     def load_plan(
         self,
-        plan: Union[int, str, None] = None,
+        plan: Union[int, str, os.PathLike, None] = None,
         ct: Optional[CT] = None,
         radiation_mode: Optional[str] = None,
         machine=None,
@@ -449,9 +549,10 @@ class VoxelplanImporter(BaseImporter):
 
         Parameters
         ----------
-        plan : int or str, optional
-            The plan number; optional only if the path names a plan file or there is exactly
-            one complete plan.
+        plan : int, str or os.PathLike, optional
+            The plan number or the path of one of its files in the importer's folder (e.g.
+            ``.../S107.pln``); optional only if the importer's path names a plan file or
+            there is exactly one complete plan.
         ct : CT, optional
             The CT; its patient position is used. Loaded from the importer otherwise.
         radiation_mode : str, optional
@@ -465,7 +566,8 @@ class VoxelplanImporter(BaseImporter):
         Returns
         -------
         dict
-            ``stf``, ``pln``, ``weights`` (``None`` if the bwf is missing or inconsistent with
+            ``stf``, ``pln`` (its doses are total-course doses, as the ``.cst`` gives
+            them), ``weights`` (``None`` if the bwf is missing or inconsistent with
             the stf), ``result`` (``PlanResult`` with the weights as fluence, or ``None``) and
             ``info`` (the raw parsed pln and notes).
         """
@@ -503,14 +605,17 @@ class VoxelplanImporter(BaseImporter):
     # ------------------------------------------------------------------ dose
 
     def load_dose(
-        self, plan: Union[int, str, None] = None, kind: str = "dc", ct: Optional[CT] = None
+        self,
+        plan: Union[int, str, os.PathLike, None] = None,
+        kind: str = "dc",
+        ct: Optional[CT] = None,
     ) -> Optional[sitk.Image]:
         """Load a dose of a plan resampled onto the CT grid.
 
         Parameters
         ----------
-        plan : int or str, optional
-            The plan number (see :meth:`load_plan`).
+        plan : int, str or os.PathLike, optional
+            The plan number or the path of one of its files (see :meth:`load_plan`).
         kind : {"dc", "bc_dc", "wc_dc", "dos"}
             The nominal, best-case or worst-case dose cube (``S_<kind>.h5``) or a ``S.hed`` +
             ``S.dos`` pair. ``"dc"`` falls back to the pair if there is no cube.
@@ -549,14 +654,16 @@ class VoxelplanImporter(BaseImporter):
         cube = read_raw_cube(files["dos"], hed)
         return geo.ct_image(cube, hed, self._frame()[0])
 
-    def load_reference_dvh(self, plan: Union[int, str, None] = None) -> Optional[dict]:
+    def load_reference_dvh(
+        self, plan: Union[int, str, os.PathLike, None] = None
+    ) -> Optional[dict]:
         """Read the reference DVH (``S.dvh``) of a plan: ``names``, ``dose`` and ``volume``."""
         files = self._plan_files(self._resolve_plan(plan))
         return read_dvh(files["dvh"]) if files.get("dvh") else None
 
     # ------------------------------------------------------------------ bulk
 
-    def load_data(self, plan: Union[int, str, None] = None) -> dict:
+    def load_data(self, plan: Union[int, str, os.PathLike, None] = None) -> dict:
         """Load CT, structures and, for a plan, ``stf``, ``pln``, ``result`` and ``dose``.
 
         The plan is the given one, the one named by the path, or the only complete plan.
@@ -580,7 +687,7 @@ class VoxelplanImporter(BaseImporter):
     def _select_plan_for_data(self, plan) -> Optional[str]:
         if plan is not None:
             _ = self._plan_files(plan)
-            return _plan_key(plan)
+            return self._plan_number(plan)
         self._patient()
         if self._default_plan is not None:
             return self._default_plan

@@ -406,6 +406,9 @@ def import_plan(  # noqa: PLR0913 - mirrors load_plan
 ) -> dict:
     """Convert the files of a plan into steering information, weights and a plan.
 
+    The plan gets ``dose_convention="total"``: the doses of the ``.cst`` are those of the
+    whole course.
+
     Parameters
     ----------
     files : dict
@@ -480,6 +483,7 @@ def _make_plan(mode, mach, machine, pln, beams, isocenters, prescribed_dose):
         "radiation_mode": mode,
         "machine": mach if not isinstance(machine, (str, type(None))) else mach.name,
         "num_of_fractions": fractions,
+        "dose_convention": "total",
         "prop_stf": {
             "generator": "photonIMRT" if mode == "photons" else "IMPT",
             "gantry_angles": [b.gantry_angle for b in beams],

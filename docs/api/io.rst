@@ -38,6 +38,15 @@ Format handlers
    MetaImageHandler
 
 
+Legacy formats (import only)
+----------------------------
+
+.. autosummary::
+   :toctree: generated/io/
+
+   VoxelplanImporter
+
+
 Extending
 ---------
 

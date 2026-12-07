@@ -1090,6 +1090,177 @@ def _load_with_failing_plan(importer):
         importer.load_plan = original
 
 
+@pytest.fixture(scope="module")
+def other_folder(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("voxelplan_other")
+    wide = np.zeros((CUBE_SHAPE[0], CUBE_SHAPE[1], CUBE_SHAPE[2] + 1), dtype=np.uint8)
+    wide[:, :, : CUBE_SHAPE[2]] = _plan_label_cube()
+    _write_cube(folder / "synth111_ct.h5", wide, {"Number-Of-Voxels-Pos-X": CUBE_POS[0] + 1})
+    (folder / "synth111.voi").write_bytes(wide.tobytes())
+    (folder / "synth111.pln").write_text(_pln("111", [(0.0, 0.0, 6.0)]))
+    (folder / "synth111.cst").write_text(
+        _cst(
+            "synth111",
+            [
+                _organ(1, "CONTOUR_0", "BODY", "IGNORED", "TRUE", (1, 2, 3)),
+                _organ(
+                    2,
+                    "TARGET_1",
+                    "GTV",
+                    "TARGET",
+                    "FALSE",
+                    (4, 5, 6),
+                    {"MinDose": 11, "MinPenalty": 1},
+                ),
+                _organ(
+                    3,
+                    "OAR_2",
+                    "HEART",
+                    "OAR",
+                    "FALSE",
+                    (7, 8, 9),
+                    {"MaxDose": 12, "MaxPenalty": 1},
+                ),
+            ],
+        )
+    )
+    (folder / "synth.voi").write_bytes(_label_grid().tobytes())
+    (folder / "synth555.voi").write_bytes(b"x")
+    (folder / "extra.cst").write_text(
+        _cst(
+            "extra",
+            [
+                _organ(1, "CONTOUR_0", "BODY", "IGNORED", "TRUE", (1, 1, 1)),
+                _organ(
+                    2,
+                    "TARGET_1",
+                    "TUMOR",
+                    "TARGET",
+                    "FALSE",
+                    (9, 9, 9),
+                    {"MinDose": 33, "MinPenalty": 1},
+                ),
+                _organ(
+                    3, "OAR_2", "LUNG", "OAR", "FALSE", (8, 8, 8), {"MaxDose": 44, "MaxPenalty": 1}
+                ),
+            ],
+        )
+    )
+    return folder
+
+
+class TestPaths:
+    @pytest.mark.parametrize(
+        "name",
+        ["synth105.pln", "synth105.cst", "synth105_1.stf", "synth105_2.bwf", "synth105_dc.h5"],
+    )
+    def test_plan_as_path_of_each_kind_of_file(self, importer, dataset, name):
+        assert importer._resolve_plan(dataset / name) == "105"
+        assert importer._resolve_plan(str(dataset / name)) == "105"
+        assert importer._plan_files(dataset / name) is importer._plan_files(105)
+
+    def test_plan_path_in_the_api(self, importer, ct, dataset):
+        by_path = importer.load_plan(dataset / "synth105_1.stf", ct=ct)
+        by_number = importer.load_plan(105, ct=ct)
+        assert len(by_path["stf"].beams) == len(by_number["stf"].beams)
+        dose = importer.load_dose(dataset / "synth105.pln", ct=ct)
+        assert dose.GetSize() == ct.cube_hu.GetSize()
+        assert importer.load_reference_dvh(dataset / "synth105.dvh")["names"]
+        cst = importer.load_cst(ct, plan=dataset / "synth105.pln")
+        assert _voi(cst, "PTV").objectives[0].d_min == 70
+        assert "stf" in importer.load_data(plan=dataset / "synth105.pln")
+
+    def test_invalid_plan_paths(self, importer, dataset, other_folder):
+        with pytest.raises(ValueError, match="folder of the importer"):
+            importer.load_plan(other_folder / "synth111.pln")
+        with pytest.raises(ValueError, match="patient"):
+            importer.load_plan(dataset / "other105.pln")
+        with pytest.raises(ValueError, match="not belong to a plan"):
+            importer.load_plan(dataset / "synth000.hed")
+        with pytest.raises(ValueError, match="not belong to a plan"):
+            importer.load_plan(dataset / "synth.voi")
+        with pytest.raises(ValueError, match="neither"):
+            importer.load_plan(dataset / "readme.txt")
+        with pytest.raises(ValueError, match="not belong to a plan"):
+            importer.load_plan(dataset / "synth999.pln")
+
+    def test_plan_dose_convention_is_total(self, importer, ct):
+        assert importer.load_plan(105, ct=ct)["pln"].dose_convention == "total"
+
+
+class TestCombinedFiles:
+    def test_plan_labelmap_of_another_plan_with_other_constraints(
+        self, importer, ct, dataset, other_folder
+    ):
+        cst = importer.load_cst(
+            ct,
+            plan=dataset / "synth105.pln",
+            structures=other_folder / "synth111.voi",
+            constraints=other_folder / "extra.cst",
+        )
+        assert [v.name for v in cst.vois] == ["BODY", "TUMOR", "LUNG"]
+        assert _voi(cst, "TUMOR").objectives[0].d_min == 33
+        assert _voi(cst, "LUNG").objectives[0].d_max == 44
+        reference = importer.load_cst(ct, plan=105)
+        assert _indices(_voi(cst, "TUMOR")) == _indices(_voi(reference, "PTV"))
+        assert _indices(_voi(cst, "LUNG")) == _indices(_voi(reference, "CORD"))
+
+    def test_names_and_constraints_of_the_given_plan(self, importer, ct, dataset, other_folder):
+        cst = importer.load_cst(
+            ct, plan=dataset / "synth105.pln", structures=other_folder / "synth111.voi"
+        )
+        assert [v.name for v in cst.vois] == ["BODY", "PTV", "CORD"]
+        assert _voi(cst, "PTV").objectives[0].d_min == 70
+
+    def test_labelmap_of_its_own_plan_uses_its_cst(self, importer, ct, other_folder):
+        cst = importer.load_cst(ct, structures=other_folder / "synth111.voi")
+        assert [v.name for v in cst.vois] == ["BODY", "GTV", "HEART"]
+        assert _voi(cst, "GTV").objectives[0].d_min == 11
+
+    def test_plan_labelmap_geometry_is_the_owners(self, importer, ct, dataset):
+        cst = importer.load_cst(ct, structures=dataset / "synth105.voi")
+        reference = importer.load_cst(ct, plan=105)
+        assert [v.name for v in cst.vois] == [v.name for v in reference.vois]
+        assert _indices(_voi(cst, "PTV")) == _indices(_voi(reference, "PTV"))
+
+    def test_structure_files_equal_sources(self, importer, ct, dataset, other_folder):
+        pairs = {
+            "vdx": dataset / "synth000.vdx",
+            "voibits": dataset / "synth.voibits",
+            "voi": dataset / "synth.voi",
+        }
+        for source, path in pairs.items():
+            by_source = importer.load_cst(ct, source=source)
+            by_path = importer.load_cst(ct, structures=path)
+            assert [v.name for v in by_path.vois] == [v.name for v in by_source.vois]
+            for a, b in zip(by_path.vois, by_source.vois):
+                assert _indices(a) == _indices(b)
+        elsewhere = importer.load_cst(ct, structures=other_folder / "synth.voi")
+        assert _indices(_voi(elsewhere, "PTV")) == _indices(
+            _voi(importer.load_cst(ct, source="voi"), "PTV")
+        )
+
+    def test_series_voi_is_a_patient_labelmap(self, importer, ct, tmp_path):
+        path = tmp_path / "synth000.voi"
+        path.write_bytes(_label_grid().tobytes())
+        cst = importer.load_cst(ct, structures=path)
+        assert _indices(_voi(cst, "PTV")) == _indices(
+            _voi(importer.load_cst(ct, source="voi"), "PTV")
+        )
+
+    def test_invalid_structures_and_constraints(self, importer, ct, dataset, other_folder):
+        with pytest.raises(ValueError, match="structures"):
+            importer.load_cst(ct, source="vdx", structures=dataset / "synth000.vdx")
+        with pytest.raises(ValueError, match="not a structure file"):
+            importer.load_cst(ct, structures=dataset / "synth105.cst")
+        with pytest.raises(FileNotFoundError):
+            importer.load_cst(ct, structures=dataset / "synth777.voi")
+        with pytest.raises(FileNotFoundError, match="no ct_h5"):
+            importer.load_cst(ct, structures=other_folder / "synth555.voi")
+        with pytest.raises(ValueError, match="not a .cst"):
+            importer.load_cst(ct, constraints=dataset / "synth000.vdx")
+
+
 # ---------------------------------------------------------------------- real data
 
 _DATA = Path(os.environ.get("PYRADPLAN_VOXELPLAN_DATA", "U:/E0404/data/quasimodo"))
@@ -1142,3 +1313,26 @@ class TestQuasimodo:
         assert len(result["stf"].beams) == 3
         assert result["weights"].size == 2281 + 3728 + 4147
         assert any("plan 107" in note for note in result["info"]["notes"])
+
+    def test_plan_107_on_its_optimization_labelmap(self, real):
+        ct = real.load_ct()
+        reference = real.load_reference_dvh(107)
+        column = [n.lower() for n in reference["names"]].index("target")
+        volume = np.asarray(reference["volume"])[:, column]
+        d95_reference = float(np.asarray(reference["dose"])[np.argmax(volume <= 95.0)])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            dose = sitk.GetArrayFromImage(real.load_dose(107, ct=ct))
+            default = real.load_cst(ct, plan=107)
+            combined = real.load_cst(
+                ct, plan=_DATA / "quasimodo107.pln", structures=_DATA / "quasimodo101.voi"
+            )
+
+        def d95(cst):
+            target = next(v for v in cst.vois if v.name.lower() == "target")
+            mask = sitk.GetArrayViewFromImage(target.mask).astype(bool)
+            return float(np.percentile(dose[mask], 5.0))
+
+        # the linear resampling of the 2.6 mm dose cube onto the CT grid lowers the edge voxels
+        assert abs(d95(combined) - d95_reference) < 4.0
+        assert abs(d95(default) - d95_reference) > 20.0

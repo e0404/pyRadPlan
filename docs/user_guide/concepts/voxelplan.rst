@@ -1,0 +1,576 @@
+.. _concept_voxelplan:
+
+Legacy Voxelplan / KonRad data
+==============================
+
+Voxelplan and KonRad are the treatment planning systems formerly developed at DKFZ. Their
+projects are folders of loosely related files (CT series, contours, plans, steering files,
+beamlet weights, dose cubes). The format has no public documentation; everything on this page
+was reverse engineered from example data (the *quasimodo* phantom and a few prostate cases)
+and is marked as unverified where it is a guess.
+
+:class:`~pyRadPlan.io.VoxelplanImporter` reads such a folder and converts it to the pyRadPlan
+objects described in :ref:`concept_patient_data`, :ref:`concept_steering` and :ref:`concept_plan`.
+The importer is **import only**; there is no export to Voxelplan formats.
+
+Quick usage
+-----------
+
+.. code-block:: python
+
+    from pyRadPlan.io import VoxelplanImporter
+
+    imp = VoxelplanImporter("path/to/quasimodo")
+
+    imp.list_patients()                  # patients with their CT series and plans
+    imp.list_plans()                     # plans of the selected patient
+
+    ct = imp.load_ct()                   # CT
+    cst = imp.load_cst(ct)               # StructureSet on the CT grid
+    plan = imp.load_plan(107)            # dict: stf, pln, weights, result, info
+    dose = imp.load_dose(107)            # sitk.Image in Gy on the CT grid
+    dvh = imp.load_reference_dvh(107)    # KonRad's own DVH: names, dose, volume
+
+    data = imp.load_data(107)            # ct, cst, stf, pln, result, dose in one call
+
+:func:`pyRadPlan.io.load_patient` and :func:`pyRadPlan.io.load_data` also accept such a folder
+(they detect it by a CT header or by a plan cube plus ``.cst``).
+
+The constructor takes a folder or any file inside it. With a file name, the patient (and, for
+a plan-level file, the plan) are taken from the name. ``patient=`` selects a patient if the
+folder holds several, ``series=`` a CT series (the first one by default).
+
+Selecting plans and combining files
+-----------------------------------
+
+Every ``plan`` argument accepts either the plan number (``107`` or ``"107"``) or the path to
+any file belonging to that plan (e.g. ``folder / "quasimodo107.pln"``).
+
+:meth:`~pyRadPlan.io.VoxelplanImporter.load_cst` can combine files explicitly:
+
+.. code-block:: python
+
+    cst = imp.load_cst(
+        ct,
+        plan=folder / "quasimodo107.pln",
+        structures=folder / "quasimodo101.voi",
+        constraints=folder / "quasimodo107.cst",
+    )
+
+``structures``
+    The geometry: a ``.vdx``, a ``.voibits``, a patient-level ``.voi`` or a plan-level
+    ``.voi``. A plan labelmap keeps the geometry of its own plan (the plan cube grid).
+
+``constraints``
+    A ``.cst`` supplying the VOI types, colors, priorities and objectives and, for a plan
+    labelmap, the label names (patient labelmaps keep the names of the patient-level ``.cst``).
+
+This matters: the 2009 plans 105-109 of the quasimodo phantom were optimized on
+``quasimodo101.voi``, an older and smaller target than the one in the current ``.vdx``. With the
+default ``.vdx`` their target D95 is about 4.6 Gy instead of about 57 Gy; with ``101.voi`` the
+reference DVHs are reproduced on the plan cube grid (D95 56.9 Gy). On the CT grid, the
+linear interpolation of the dose lowers the target edge, and D95 drops to about 53 Gy:
+
+.. code-block:: python
+
+    cst = imp.load_cst(ct, plan=folder / "quasimodo107.pln", structures=folder / "quasimodo101.voi")
+
+Doses of plans carry ``dose_convention="total"``, as the doses in the ``.cst`` files are
+total-course doses.
+
+Plans are imported with :meth:`~pyRadPlan.io.VoxelplanImporter.load_plan`. The radiation mode is
+assumed from the stf energies (up to 25: photons, otherwise protons) unless given with
+``radiation_mode=``. Particle energies are snapped to the energies of the chosen ``machine=``
+(Generic by default) and must lie within ``energy_tolerance`` of them:
+
+.. code-block:: python
+
+    from pyRadPlan.machines import load_machine
+
+    hit = load_machine("path/to/protons_HITfixedBL.mat")
+    plan = imp.load_plan(107, machine=hit, energy_tolerance=0.5)
+
+Which file feeds which pyRadPlan object
+---------------------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - pyRadPlan object
+     - Source files
+   * - :class:`~pyRadPlan.ct.CT`
+     - ``.hed`` + ``.ctx`` (or ``.ctx.gz``); ``.hed.xml`` provides the DICOM coordinates and
+       patient information. Fallback: the plan cube ``_ct.h5`` (or ``.ct`` + ``.dif``).
+   * - :class:`~pyRadPlan.cst.StructureSet`
+     - Geometry from ``.vdx`` > ``.voibits`` > ``.voi`` (a plan ``.voi`` when a plan with one
+       is selected). Types, colors, priorities and objectives from ``.cst``.
+   * - :class:`~pyRadPlan.stf.SteeringInformation`
+     - ``.stf`` (beam angles and spot positions)
+   * - :class:`~pyRadPlan.plan.Plan`
+     - ``.pln`` (isocenter, number of fractions). Its radiation type field is unreliable
+       (always ``PHOTON``); the mode is inferred from the stf energies.
+   * - Weights / :class:`~pyRadPlan.result.PlanResult`
+     - ``.bwf``, only if it matches the stf exactly
+   * - Doses
+     - ``_dc.h5`` / ``_bc_dc.h5`` / ``_wc_dc.h5`` (nominal, best and worst case, in Gy) or
+       ``.hed`` + ``.dos``
+   * - Reference DVH
+     - ``.dvh``
+   * - Read, but not converted
+     - ``_im.h5`` (intensity maps), ``.mlc_th`` (fluence per field)
+   * - Ignored
+     - subfolders, ``.xshap``, ``.xdyn``, ``.clip``, ``.org``, ``.grid``, backups
+
+The structure objectives are derived from the ``.cst``: a positive ``MinPenalty`` gives a
+:class:`~pyRadPlan.optimization.objectives.SquaredUnderdosing` and a positive ``MaxPenalty`` a
+:class:`~pyRadPlan.optimization.objectives.SquaredOverdosing` (not for ``IGNORED`` organs).
+Dose-volume points of organs at risk become
+:class:`~pyRadPlan.optimization.objectives.MaxDVH` objectives; for targets they are only
+reported in a warning.
+
+Folder layout and naming
+------------------------
+
+A patient base name (``quasimodo``, ``prost1``) is followed by a three-digit number. Numbers
+that have a ``.hed`` with ``modality ct`` or a ``.ctx`` are **image series** (typically
+``000``); every other number is a **plan** (``105``, ``680``, ...). A folder may hold several
+patients; ``prost1103_ct.h5`` is the cube of plan ``103`` of patient ``prost1``.
+
+Patient-level files
+    ``<base><series>.hed``, ``.hed.xml``, ``.ctx`` / ``.ctx.gz``, ``.vdx``, ``.cst``, and the
+    number-less ``<base>.voi`` and ``<base>.voibits``.
+
+Plan-level files for a plan stem ``S = <base><plan>``
+    ``S.pln``, ``S.cst``, ``S.voi``, ``S.ct`` + ``S.dif``, ``S_ct.h5``, ``S_dc.h5``,
+    ``S_bc_dc.h5``, ``S_wc_dc.h5``, ``S_im.h5``, ``S_<n>.stf`` and ``S_<n>.bwf`` (field
+    ``n = 1..N``), ``S<nn>.mlc_th`` (two-digit field), ``S.dvh``, and the dose header
+    ``S.hed`` (``modality dose``) with ``S.dos``. Further ``S_*.dvh`` and ``S_*.hed`` files
+    are collected as extras.
+
+Ignored files
+    Backups (``S.2009Dec22_141328.pln``, ``*.bak``, ``*.gz.bak``) and subfolders.
+
+Plan files of a number that is also a series belong to the series. A ``.vdx`` of a number
+without image data is ignored.
+
+A folder may contain "cube-only" patients without ``.ctx`` or ``.hed`` (e.g. only
+``prost1103.cst``, ``prost1103.voi`` and ``prost1103_ct.h5``). Their CT is the plan cube.
+
+File format reference
+---------------------
+
+``.hed`` image header
+^^^^^^^^^^^^^^^^^^^^^
+
+Text, one ``key value`` pair per line:
+
+.. code-block:: text
+
+    version 1.4
+    modality ct                 # or "dose"
+    data_type integer           # or float
+    num_bytes 2                 # 2: int16, 4: float32
+    byte_order linux            # linux: little endian
+    patient_name quasimodo
+    slice_dimension 512
+    pixel_size 0.976600
+    slice_distance 2.000000
+    slice_number 86
+    xoffset 0  dimx 512  yoffset 0  dimy 512  zoffset 0  dimz 86
+    z_table yes
+    slice_no  position  thickness  gantry_tilt
+      1        -86.0000       2.0000        0.0000
+
+The z-table lists one row per slice (slice number, position, thickness, gantry tilt). Further
+keys are ``created_by`` and ``creation_info`` (which can hold ``InitPatientPosition: HFS;
+PatientOrientation: L P;``). ``byte_order linux`` means little endian; any other value is read
+as big endian (unverified). A dose header (``modality dose``, float, 4 bytes) has the grid of
+the CT; its data are in ``<stem>.dos``.
+
+``.hed.xml`` DICOM metadata (optional)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A ``DKFZ_ImageSeries`` XML. Used tags:
+
+* ``Patient/ID``, ``Last_Name``, ``First_Name``, ``Birth_Date``, ``Sex``; ``Study/ID``
+* ``Series_Common_Attributes/DICOM_ID``, ``Frame_Of_Reference_UID``, ``Patient_Position``
+* ``Geometry/DimX``, ``DimY``, ``Pixelsize_X``, ``Pixelsize_Y``, ``Number_Of_Images``
+* ``Geometry/Common_Attributes/OrientationX``, ``OrientationY``, ``Slice_Thickness``
+* ``Geometry/Individual_Attributes/Individual_Attributes_Index[@no]/Position``: the DICOM
+  Image Position (Patient), LPS, centre of the first pixel, per slice (e.g. ``-250 -285 -86``)
+
+``Data_Format/Byte_Order`` claims MSB although the ``.ctx`` is little endian. **Trust the
+``.hed`` ``byte_order``, not the XML.**
+
+Coordinates
+^^^^^^^^^^^
+
+Voxelplan *image coordinates* (used by the ``.pln`` target point, ``.vdx`` contours and plan
+cubes) are in mm with x along the image columns, y along the image rows and z the slice
+position from the z-table. Pixel ``(i, j)`` has its **centre** at
+``((i + 0.5) * ps, (j + 0.5) * ps)``, i.e. the origin is the pixel corner (the other convention
+misses the target boundary by one voxel); slice ``k`` is at ``z_table[k]``. With
+``OrientationX = (1, 0, 0)`` and ``OrientationY = (0, 1, 0)`` the axes are aligned with DICOM
+LPS.
+
+The pyRadPlan world coordinates (LPS) follow as
+
+.. math::
+
+    \mathbf{x}_\mathrm{world} = \mathbf{x}_\mathrm{image} + \mathbf{o}
+
+With a ``.hed.xml``, the offset places the centre of pixel (0, 0) of slice 1 at the XML
+position :math:`(P_x, P_y, P_z)`:
+
+.. math::
+
+    \mathbf{o} = (P_x - 0.5\,ps,\; P_y - 0.5\,ps,\; P_z - z_\mathrm{table}[0])
+
+Without XML, :math:`\mathbf{o} = 0`. A non-identity orientation in the XML raises
+``NotImplementedError``. The patient position is taken from the XML ``Patient_Position``,
+else from ``InitPatientPosition:`` in the ``.hed`` ``creation_info``, else ``HFS`` with a
+warning.
+
+``.ctx`` CT data
+^^^^^^^^^^^^^^^^
+
+Raw data without header: ``dimz`` slices of ``dimy`` rows of ``dimx`` columns, with the data
+type and byte order from the ``.hed`` (int16, little endian in the examples), in Hounsfield
+units directly (range -1000 to 405 in the examples). ``np.fromfile(..., "<i2").reshape(dimz,
+dimy, dimx)`` has the (z, y, x) order of SimpleITK. The image has spacing
+``(ps, ps, slice spacing)``, identity direction and the origin
+``(0.5 ps, 0.5 ps, z_table[0]) + o`` (centre of voxel (0, 0, 0)). If the slice positions are
+not uniformly spaced (tolerance 1e-3 mm), a warning is issued and the median spacing is used.
+``.ctx.gz`` is read transparently.
+
+Plan cubes ``_ct.h5``, ``_dc.h5``, ``_bc_dc.h5``, ``_wc_dc.h5``, and ``.ct`` + ``.dif``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+HDF5 files with the dataset ``cube`` (int16 for CT, float32 for dose in Gy) and root
+attributes, for example:
+
+.. code-block:: text
+
+    Number-Of-Voxels-Neg-X 88   Number-Of-Voxels-Pos-X 86
+    Number-Of-Voxels-Neg-Y 33   Number-Of-Voxels-Pos-Y 40
+    Number-Of-Voxels-Neg-Z 91   Number-Of-Voxels-Pos-Z 54
+    Number-Of-Voxels-in-CT-Cube-Z 146
+    Pos-Isocenter-X 249.7655  Pos-Isocenter-Y 76.0  Pos-Isocenter-Z 149.60098
+    Resolution-Of-Voxels-X/Y/Z 2.62
+
+The shape is ``(nZ, nY, nX)`` with ``nX = NegX + PosX + 1`` etc. (here ``(146, 74, 175)``).
+The isocenter sits at cube index ``(NegX, NegY, NegZ)``. The cube axes follow an IEC-like
+frame: **cube X = +x(image), cube Y = +z(image) (slices), cube Z = -y(image) (anterior)**. This
+was verified by body extents and target positions. The conversion to an identity-direction
+image in (z, y, x) order is
+
+.. code-block:: python
+
+    arr_zyx = np.ascontiguousarray(cube.transpose(1, 0, 2)[:, ::-1, :])   # (nY, nZ, nX)
+    origin_image = (iso_x - NegX * res, iso_y - PosZ * res, iso_z - NegY * res)  # voxel 0
+    origin_world = origin_image + offset      # spacing (res_x, res_z, res_y)
+
+The isocenter in image coordinates is preferably the ``Target Point`` of the ``.pln``. Without
+a ``.pln``:
+
+.. math::
+
+    x_\mathrm{iso} = \texttt{Pos-Isocenter-X}, \quad
+    y_\mathrm{iso} = n_Z\,\mathrm{res} - \texttt{Pos-Isocenter-Z}, \quad
+    z_\mathrm{iso} = \texttt{Pos-Isocenter-Y} + z_\mathrm{edge0}
+
+with :math:`n_Z` = ``Number-Of-Voxels-in-CT-Cube-Z`` and
+:math:`z_\mathrm{edge0} = z_\mathrm{table}[0] - \mathrm{thickness}[0] / 2` if a CT header is
+known; otherwise 0 with a warning (z is then only relative). Verified on plans 105 and
+680/678: ``382.52 - 170.72 = 211.80`` equals the ``.pln`` y and ``-87 + 78 = -9`` equals the
+``.pln`` z.
+
+``.ct`` is a raw little-endian int16 cube in the same ``(nZ, nY, nX)`` layout. Its geometry
+comes from the ``.dif`` file::
+
+    Delta-X 2.62 ... Dimension-CT-X 175, Dimension-CT-Y 74, Dimension-CT-Z 146 (also -Dose-)
+    ISO-Index-CT-X 88, ISO-Index-CT-Y 33, ISO-Index-CT-Z 91 (also -Dose-)
+
+``ISO-Index`` equals the ``Neg`` counts and ``Pos = Dim - 1 - Neg``. The isocenter position
+must come from the ``.pln``.
+
+``_im.h5`` holds intensity maps: root attributes ``Number-Of-Voxels-X/Y`` (399) and
+``Resolution-Of-Voxels-X/Y`` (5.0), groups ``Beam0``, ... each with the dataset ``intmap``
+(399 x 399 float32), the intensity map in the beam's-eye-view grid. It is read but not
+converted.
+
+``.voi`` labelmap and ``.voibits`` bitmask
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``.voi``
+    Raw uint8, one byte per voxel; the value is the 0-based organ index and **127 means no
+    organ**. The index refers to the ``ConstraintOID`` suffix in the matching ``.cst``
+    (``TARGET_3`` is 3). Overlaps are already resolved (one label per voxel). The grid is
+    deduced from the file size:
+
+    * A plan-level ``S.voi`` has the size of the plan cube and the same layout and
+      orientation (see above).
+    * A patient-level ``<base>.voi`` has the CT layout ``(z, y, x)`` at CT resolution or
+      downsampled in-plane by an integer factor ``f`` (e.g. 256 x 256 x 86 for a
+      512 x 512 x 86 CT, ``f = 2``). Pixel centres follow the coordinate convention above with
+      pixel size ``ps * f``.
+
+``.voibits``
+    A 16-byte header of four little-endian int32 ``(number_of_vois, dimx, dimy, dimz)``, for
+    example ``(4, 256, 256, 86)``, then ``ceil(n / 8)`` bytes per voxel. VOI ``i`` is bit
+    ``(byte >> (7 - i % 8)) & 1`` of byte ``i // 8`` (verified for ``n = 4``: 128 = voi0,
+    64 = voi1, 32 = voi2, 16 = voi3). **The layout for more than 8 VOIs is unverified.**
+    Overlaps are preserved. Layout and downsampling are as for the patient-level ``.voi``;
+    the VOI indices follow the order of the patient-level ``.cst``.
+
+``.cst`` constraints
+^^^^^^^^^^^^^^^^^^^^
+
+XML in the namespace ``www.siemensmedical.com`` (prefix ``CST``):
+
+.. code-block:: xml
+
+    <CST:OCS><CST:CST val="1.0" ConstraintSetOID="quasimodo105">
+      <CST:PatientID val=".."/> <CST:PlanFile val=".///quasimodo105.pln"/>
+      <CST:NumberOfOrgans val="4">
+        <CST:OrganNumber val="1" ConstraintOID="CONTOUR_0">
+          <CST:ConstraintUnit val="Gy"/> <CST:OrganName val="CONTOUR"/>
+          <CST:OrganType val="CONTOUR"/> <CST:OrganIsBody val="TRUE"/>
+          <CST:OrganColor red="255" green="204" blue="127"/>
+          <CST:OrganClass val="IGNORED"/>      <!-- TARGET | OAR | IGNORED -->
+          <CST:MaxDose val="1"/> <CST:MaxPenalty val="1"/>
+          <CST:MinDose val="0"/> <CST:MinPenalty val="0"/>
+          <CST:PriorityUsed val="TRUE"/> <CST:Priority val="3"/>   <!-- 0 = highest -->
+          <CST:MarginUsed val="FALSE"/> ... <CST:DVPUsed val="FALSE"/>
+          <CST:NumberOfDVPs val="5"><CST:DVP val="1" DVPOID=".." dose="10" volume="90"/>...
+
+The organ index is the integer suffix of the ``ConstraintOID`` after the last ``_`` (fallback:
+``OrganNumber - 1``). Different plans order the organs differently (105: ``TARGET_2``,
+``OAR_3``; 112: ``OAR_2``, ``TARGET_3``), so always map by this index. The mapping to VOIs is:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - pyRadPlan
+     - From the ``.cst``
+   * - VOI type
+     - ``OrganIsBody TRUE``: EXTERNAL; class TARGET: TARGET; class OAR: OAR; ``IGNORED`` or
+       other: HELPER
+   * - Color
+     - ``OrganColor``
+   * - ``overlap_priority``
+     - ``Priority`` (lower wins), if ``PriorityUsed``
+   * - Objectives
+     - see above
+   * - Prescribed dose of the plan
+     - largest ``MinDose`` of the target organs
+
+``.vdx`` contours
+^^^^^^^^^^^^^^^^^
+
+Text, version 2.0:
+
+.. code-block:: text
+
+    vdx_file_version   2.0
+    all_indices_zero_based
+    number_of_vois  4
+    voi CONTOUR
+    key empty
+    type 10            # 1 = target, 2 = organ, 10 = outer contour
+    contours
+    reference_frame
+     origin 0 0 0 / point_on_x_axis 1 0 0 / ...     (identity here)
+    number_of_slices 86
+    slice 0
+    slice_in_frame -2.000
+    thickness 2.000  reference  start_pos -3.000  stop_pos -1.000
+    number_of_contours 1
+    contour 1
+    internal false
+    number_of_points 5
+     29.298 99.613 -2.000  0.000 0.000 0.000     # x y z (image coordinates) + 3 unused
+
+Slices are not ordered by z. A ``voi`` block ends at the next ``voi`` line. Names may differ
+in case from the ``.cst`` (``Target`` vs ``TARGET``) and are matched case-insensitively.
+Contours are converted to world coordinates, assigned to the CT slice nearest to their z
+(skipped if more than half a slice away) and combined slice-wise with the even-odd rule, so
+inner contours (holes, ``internal true``) are punched out. A non-identity reference frame or a
+version other than 2.0 only triggers a warning. The ``type`` values 1, 2 and 10 are verified;
+other values fall back to a guess from the structure name when no ``.cst`` entry exists.
+
+``.pln`` plan file
+^^^^^^^^^^^^^^^^^^
+
+Text, "RTP File Version 6.0". Header lines ``Key<spaces>Value`` (fixed-width key column), then
+``Number of Fields N`` and N field blocks starting with ``Field Name``. Used header keys:
+``Plan Number``, ``Plan Name``, ``Name of Patient``, ``Patient Id``, ``Dose Calculated on``
+(e.g. ``quasimodo000.ctx``), ``No of Fractions``, ``Prescribed Dose``. Per field:
+``Field Name``, ``Field Number``, ``Irradiation Device``, ``Radiation Type`` (reads
+``PHOTON`` even for particle plans and is **not reliable**), ``Iso Distance``, ``Energy``,
+``Target Point (x,y,z)`` (the isocenter, image coordinates), ``Gantry Angle``,
+``Patient Support  Angle`` (double space), ``Beam Limiting Device Angle``,
+``Multi Leaf Name`` and the leaf widths. A line ``DC09 Information: Ref. point for dose
+calculation (image coordinates) x: .. y: .. z: ..`` may exist. The file ends with
+``CRC=...``. The raw parse is returned in ``info["pln"]`` of
+:meth:`~pyRadPlan.io.VoxelplanImporter.load_plan`.
+
+``.stf`` steering file (per field)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. code-block:: text
+
+    # Header information
+    # Machinename: siemens          (siemens | hcl)
+    # Gantry-Angle: 255.000004
+    # Table-Angle: -0.000000
+    # Colli-Angle: 0.000000
+    # Delta X: 5.000000 Delta Y: 5.000000
+    0 125.480865 0.000000 0.000000 0.000000 R 0.000000 -20.000000 10.000000
+
+.. list-table::
+   :header-rows: 1
+   :widths: 10 90
+
+   * - Column
+     - Meaning
+   * - 0
+     - Beamlet index
+   * - 1
+     - Energy: MV for photons (e.g. 6.0), MeV(/u) for particles (56-200)
+   * - 2
+     - Unknown
+   * - 3
+     - Unknown. 0 for photons and ``siemens``; for ``hcl`` a varying value of 10-140 (maybe
+       depth or range shifter). Kept raw, not used.
+   * - 4
+     - Unknown
+   * - 5
+     - Flag ``R``
+   * - 6
+     - Unknown
+   * - 7
+     - x in mm
+   * - 8
+     - y in mm
+
+``(x, y)`` is the position in the isocenter plane in the **IEC gantry system** (X_G, Y_G),
+verified, i.e. the same convention as the DICOM Scan Spot Position Map. Several rows can share
+one ``(x, y)`` (one ray with several energies); the importer turns each distinct position into
+a ray holding one beamlet per row.
+
+``.bwf`` beamlet weights (per field)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. code-block:: text
+
+    #Beam Number: 0
+    #Number of DBs: 1068
+    #DB Weight SSD NP Used cFree index ray-x y
+    0 0.000000 0 2579 1 0 80393 -25.000000 10.000000
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - Column
+     - Meaning
+   * - DB
+     - Beamlet index
+   * - Weight
+     - Weight (unit unknown)
+   * - SSD
+     - Source-surface distance in mm
+   * - NP, Used, cFree
+     - Unknown / flags
+   * - index
+     - Ray index in a 399 x 399 grid of 5 mm in the beam's-eye view
+   * - ray-x, y
+     - Ray position in mm
+
+The ray index is
+
+.. math::
+
+    \mathrm{index} = (y / 5 + 199) \cdot 399 + (x / 5 + 199)
+
+Row *i* of a ``.bwf`` refers to row *i* of the ``.stf`` **only if** the row counts agree and
+all ``(x, y)`` agree (tolerance 1e-3 mm). Several ``.stf`` files in real folders are stale:
+the importer uses the ``.stf`` header for the beam geometry and the ``.pln`` for isocenter
+and fractions, warns on inconsistencies, and attaches weights only if the files match;
+otherwise it imports the steering without weights. If a plan has ``.bwf`` files that do not
+match its own ``.stf`` (or has none), it looks for another plan of the patient whose ``.stf``
+files match every ``.bwf`` position by position and borrows these with a warning. A photon plan
+with only ``.bwf`` files is rebuilt from the beamlet positions with the energy and angles of
+the ``.pln``.
+
+``.dvh`` reference DVHs
+^^^^^^^^^^^^^^^^^^^^^^^
+
+.. code-block:: text
+
+    Integrated, complete (not 'exclusive') dose volume histograms
+    for targets and organs at risk (relative volume in %)
+
+    Dose (Gy); CONTOUR; NT; OAR; TARGET
+      0.000;   0.000; 100.000; 100.000; 100.000
+
+:meth:`~pyRadPlan.io.VoxelplanImporter.load_reference_dvh` returns the structure names, the
+dose axis and the volumes (relative, in %) as an array of shape ``(n_dose, n_voi)``. It is
+meant for validation.
+
+``.mlc_th`` fluence per field
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Text with ``x-resolution [mm] = 10.000``, ``y-resolution``, ``x-count = 54``, ``y-count = 54``,
+``data:`` and then rows of floats. The reader returns the resolution, the counts and the 2D
+array; it is not converted.
+
+Validation and known limitations
+--------------------------------
+
+The importer was checked against the quasimodo phantom with the following findings.
+
+Structures
+    ``.vdx`` and ``.voibits`` agree with Dice coefficients of 0.96 to 1.00. The ``.voibits``
+    layout for more than 8 VOIs is unverified.
+
+Dose-volume histograms
+    The DVHs of plans 112 and 114 computed from the imported structures and doses reproduce
+    KonRad's ``.dvh`` (target D50 59.9 vs 60.0 Gy). The 2009 plans 105-109 need
+    ``quasimodo101.voi`` as structures (see above).
+
+Missing or stale steering files
+    Plan 108 has no ``.stf``, but its ``.bwf`` matches the ``.stf`` of plan 107 position by
+    position (likewise 113 and 112). The importer borrows such an ``.stf`` with a warning.
+    Plans 105, 106 and 109 have no matching ``.stf`` and import without weights. The
+    ``.stf`` of plan 101 has other gantry angles than its ``.pln``.
+
+Machine ``siemens`` (protons)
+    The ``siemens`` stf machine of the proton plans is the HIT prototype proton beamline. Its
+    energies lie within 0.44 MeV of the HIT proton energy table (matRad ``protons_HITfixedBL``
+    and ``protons_HITgantry``), at about every second HIT energy. Pass such a machine with
+    ``machine=`` and ``energy_tolerance=0.5``. With pyRadPlan's Generic proton machine, the
+    energies deviate by up to about 3 MeV (``energy_tolerance=5`` is needed).
+
+Forward dose with KonRad weights
+    The forward dose of plan 108 with the KonRad weights correlates with KonRad's ``_dc.h5`` at
+    r of about 0.975 inside the dose region. There is a constant factor of about 2.7 to 2.8
+    between the ``.bwf`` weights and pyRadPlan's fluence (the unit of the ``.bwf`` weights is
+    unknown). KonRad's spots appear narrower than those of both machines.
+
+``hcl`` plans
+    The ``.stf`` files of plans 112, 114 and 680 (machine ``hcl``) carry a constant energy per
+    field (160 or 200) and a varying fourth column (10-140, meaning unknown, maybe depth or
+    range shifter). The importer warns about this column; a recalculation of these plans is
+    not meaningful.
+
+Photons
+    Photon plans of the ``siemens`` machine (6 MV) should match the photon Generic machine
+    reasonably well. Photon energies are snapped to the closest machine energy.
+
+Unverified details
+    Non-little-endian ``byte_order`` values, the ``.voibits`` layout for more than 8 VOIs, the
+    meaning of the unknown ``.stf`` columns and of target dose-volume points in the ``.cst``.
