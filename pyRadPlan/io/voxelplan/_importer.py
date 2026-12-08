@@ -61,6 +61,12 @@ def _norm_folder(folder) -> str:
     return os.path.normcase(os.path.abspath(os.fspath(folder) or "."))
 
 
+def _has_image_data(patient: dict) -> bool:
+    return any("hed" in s and "ctx" in s for s in patient["series"].values()) or any(
+        p.get("ct_h5") or (p.get("ct") and p.get("dif")) for p in patient["plans"].values()
+    )
+
+
 def _has_steering(files: dict) -> bool:
     return bool(files["stf"] or files["bwf"])
 
@@ -146,6 +152,7 @@ class VoxelplanImporter(BaseImporter):
                 )
             self._selected = by_name[self._patient_name]
         else:
+            patients = sorted(patients, key=lambda p: not _has_image_data(p))
             if len(patients) > 1:
                 warnings.warn(
                     f"Multiple patients found in {self._folder} ({sorted(by_name)}); using "

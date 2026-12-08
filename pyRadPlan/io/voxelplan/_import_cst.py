@@ -71,7 +71,9 @@ def _contour_adapter(voi: dict, offset: np.ndarray) -> SimpleNamespace:
     for slice_ in voi["slices"]:
         for contour in slice_["contours"]:
             points = np.asarray(contour["points"], dtype=float).reshape(-1, 3)
-            if len(points) < 3:
+            # "internal" contours are construction lines between vertices of the outer
+            # contour (KonRad's facet mesh), not holes; KonRad's own masks ignore them.
+            if contour["internal"] or len(points) < 3:
                 continue
             contours.append(
                 SimpleNamespace(

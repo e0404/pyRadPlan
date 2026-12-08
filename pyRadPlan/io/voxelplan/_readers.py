@@ -283,11 +283,8 @@ def read_voibits(path) -> dict:
     return {"num_vois": n, "dimx": dimx, "dimy": dimy, "dimz": dimz, "masks": masks}
 
 
-_CST_NS = {"c": "www.siemensmedical.com"}
-
-
 def _cst_val(element: ET.Element, tag: str, default=None):
-    child = element.find(f"c:{tag}", _CST_NS)
+    child = element.find(tag)
     return default if child is None else child.get("val", default)
 
 
@@ -306,10 +303,10 @@ def _cst_organ(organ: ET.Element, position: int) -> dict:
     oid = organ.get("ConstraintOID", "")
     suffix = oid.rsplit("_", 1)[-1]
     index = int(suffix) if suffix.isdigit() else position
-    color = organ.find("c:OrganColor", _CST_NS)
+    color = organ.find("OrganColor")
     dvps = [
         {"dose": float(d.get("dose", 0.0)), "volume": float(d.get("volume", 0.0))}
-        for d in organ.findall("c:NumberOfDVPs/c:DVP", _CST_NS)
+        for d in organ.findall("NumberOfDVPs/DVP")
     ]
     return {
         "number": int(organ.get("val", position + 1)),
@@ -320,7 +317,7 @@ def _cst_organ(organ: ET.Element, position: int) -> dict:
         "is_body": _cst_true(organ, "OrganIsBody"),
         "color": None
         if color is None
-        else tuple(int(color.get(c, 0)) for c in ("red", "green", "blue")),
+        else tuple(float(color.get(c, 0)) for c in ("red", "green", "blue")),
         "organ_class": str(_cst_val(organ, "OrganClass", "IGNORED")).upper(),
         "unit": _cst_val(organ, "ConstraintUnit", "Gy"),
         "max_dose": _cst_float(organ, "MaxDose"),
@@ -345,16 +342,33 @@ def read_cst(path) -> dict:
         dose/penalty constraints, ``priority`` and the dose-volume points ``dvps``.
     """
     root = ET.parse(path).getroot()
-    cst = root.find("c:CST", _CST_NS)
+    for element in root.iter():
+        element.tag = element.tag.rsplit("}", 1)[-1]
+    cst = root.find("CST")
     if cst is None:
         raise ValueError(f"{os.fspath(path)} is not a Voxelplan constraint file.")
-    organs = cst.findall("c:NumberOfOrgans/c:OrganNumber", _CST_NS)
+    organs = [_cst_organ(o, i) for i, o in enumerate(cst.findall("NumberOfOrgans/OrganNumber"))]
+    _scale_cst_colors(organs)
     return {
         "plan_id": cst.get("ConstraintSetOID"),
         "patient_id": _cst_val(cst, "PatientID"),
         "plan_file": _cst_val(cst, "PlanFile"),
-        "organs": [_cst_organ(o, i) for i, o in enumerate(organs)],
+        "organs": organs,
     }
+
+
+def _scale_cst_colors(organs: list[dict]) -> None:
+    """Convert the organ colors to 0-255 integers.
+
+    Some files store them as fractions (``red="0.100008" green="1"``); the scale is decided
+    per file, since a single organ like ``1 1 0`` fits both.
+    """
+    values = [v for o in organs if o["color"] is not None for v in o["color"]]
+    fractional = any(v != int(v) for v in values) and all(0.0 <= v <= 1.0 for v in values)
+    scale = 255.0 if fractional else 1.0
+    for organ in organs:
+        if organ["color"] is not None:
+            organ["color"] = tuple(int(min(max(round(v * scale), 0), 255)) for v in organ["color"])
 
 
 def _vdx_new_voi(name: str) -> dict:
@@ -449,10 +463,13 @@ def read_pln(path) -> dict:
     dict
         The header lines (``Key`` -> string value), ``fields``, a list of dicts with the
         lines of each field block, ``dc09_reference_point`` if present (image coordinates)
-        and ``crc``. All values are kept as stripped strings.
+        and ``crc``. All values are kept as stripped strings. The sub groups of a field
+        (e.g. the seven beams of a ``ST7`` star field, each with its own gantry angle) are
+        listed as ``sub_groups`` of the field: the lines after each ``Sub Group Number:``.
     """
     header: dict = {"fields": []}
     current = header
+    field: Optional[dict] = None
     with open(path, encoding="latin-1") as f:
         for raw in f:
             line = raw.rstrip("\r\n")
@@ -468,8 +485,11 @@ def read_pln(path) -> dict:
                 continue
             key, value = _pln_split(line)
             if key == "Field Name":
-                current = {}
+                field = current = {}
                 header["fields"].append(current)
+            elif key == "Sub Group Number:" and field is not None:
+                current = {}
+                field.setdefault("sub_groups", []).append(current)
             if key:
                 current[key] = value
     return header
@@ -524,6 +544,10 @@ def _stf_header_line(text: str, header: dict) -> None:
             header["delta_x"], header["delta_y"] = float(match.group(1)), float(match.group(2))
 
 
+#: Data rows start with a number; some files have the column header without a leading "#".
+_NUMERIC_ROW = re.compile(r"^[-+]?(\d|\.\d)")
+
+
 def read_bwf(path) -> dict:
     """Read a ``.bwf`` beamlet-weight file of one field.
 
@@ -545,7 +569,7 @@ def read_bwf(path) -> dict:
                 header["beam_number"] = int(line.split(":", 1)[1])
             elif line.startswith("#Number of DBs:"):
                 header["num_dbs"] = int(line.split(":", 1)[1])
-            elif not line.startswith("#"):
+            elif not line.startswith("#") and _NUMERIC_ROW.match(line):
                 rows.append([float(v) for v in line.split()[:9]])
     data = np.asarray(rows, dtype=float).reshape(-1, 9)
     out = dict(header)

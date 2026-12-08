@@ -14,10 +14,10 @@ _PATTERNS: list[tuple[re.Pattern, str]] = [
     (re.compile(rf"^{_NUM}_(?P<kind>bc_dc|wc_dc|dc|ct|im)\.h5$"), "cube_h5"),
     (re.compile(rf"^{_NUM}_(?P<field>\d+)\.(?P<kind>stf|bwf)$"), "field"),
     (re.compile(rf"^{_NUM}(?P<field>\d{{2}})\.mlc_th$"), "mlc_th"),
-    (re.compile(rf"^{_NUM}_(?P<name>.+)\.(?P<kind>hed|dvh)$"), "extra"),
     (re.compile(rf"^{_NUM}\.hed\.xml$"), "xml"),
     (re.compile(rf"^{_NUM}\.ctx(?:\.gz)?$"), "ctx"),
     (re.compile(rf"^{_NUM}\.(?P<kind>hed|vdx|cst|voi|pln|ct|dif|dvh|dos)$"), "plain"),
+    (re.compile(r"^(?P<base>.+)(?P<num>\d{3})_(?P<name>[^.]+)\.(?P<kind>hed|dvh)$"), "extra"),
     (re.compile(r"^(?P<base>.+)\.(?P<kind>voi|voibits)$"), "patient"),
 ]
 
@@ -69,20 +69,31 @@ def _new_patient(base: str) -> dict:
 
 
 def _series_numbers(entries: list[tuple[str, dict]], folder: str) -> set[str]:
-    numbers = set()
+    """Numbers with a ``.ctx``, or a CT header and no plan file (``.pln``, ``.stf``, ``.bwf``).
+
+    A plan may have a header claiming ``modality ct`` without image data (e.g. for a dose).
+    """
+    with_ctx, ct_header, planned = set(), set(), set()
     for name, info in entries:
         if info["num"] is None:
             continue
-        if info["role"] == "ctx" or (
+        if info["role"] == "ctx":
+            with_ctx.add(info["num"])
+        elif info["role"] == "field" or (info["role"] == "plain" and info["kind"] == "pln"):
+            planned.add(info["num"])
+        elif (
             info["role"] == "plain"
             and info["kind"] == "hed"
             and _hed_modality(os.path.join(folder, name)) == "ct"
         ):
-            numbers.add(info["num"])
-    return numbers
+            ct_header.add(info["num"])
+    return with_ctx | (ct_header - planned)
 
 
 def _attach_series(series: dict, info: dict, path: str) -> None:
+    if info["role"] == "extra":
+        series.setdefault("extra", {})[f"{info['name']}.{info['kind']}"] = path
+        return
     key = {"xml": "xml", "ctx": "ctx"}.get(info["role"], info["kind"])
     series[key] = path
 

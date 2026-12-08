@@ -49,11 +49,23 @@ def _float(value, default: Optional[float] = None) -> Optional[float]:
 
 
 def pln_fields(pln: Optional[dict]) -> dict[int, dict]:
-    """Return the field blocks of a parsed pln by field number."""
-    fields = {}
-    for position, block in enumerate((pln or {}).get("fields", [])):
-        number = int(_float(block.get("Field Number"), position + 1))
-        fields[number] = block
+    """Return the field blocks of a parsed pln by field number.
+
+    A field with sub groups (a star field) becomes one field per sub group: the field's
+    values updated by those of the sub group. With sub groups anywhere in the plan, the
+    fields are numbered consecutively (as the ``_<n>.bwf`` / ``.stf`` files are).
+    """
+    blocks = (pln or {}).get("fields", [])
+    if not any(block.get("sub_groups") for block in blocks):
+        return {
+            int(_float(block.get("Field Number"), position + 1)): block
+            for position, block in enumerate(blocks)
+        }
+    fields: dict[int, dict] = {}
+    for block in blocks:
+        main = {k: v for k, v in block.items() if k != "sub_groups"}
+        for sub in block.get("sub_groups") or [{}]:
+            fields[len(fields) + 1] = {**main, **sub}
     return fields
 
 

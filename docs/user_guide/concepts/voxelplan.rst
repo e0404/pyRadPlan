@@ -132,10 +132,15 @@ reported in a warning.
 Folder layout and naming
 ------------------------
 
-A patient base name (``quasimodo``, ``prost1``) is followed by a three-digit number. Numbers
-that have a ``.hed`` with ``modality ct`` or a ``.ctx`` are **image series** (typically
-``000``); every other number is a **plan** (``105``, ``680``, ...). A folder may hold several
-patients; ``prost1103_ct.h5`` is the cube of plan ``103`` of patient ``prost1``.
+A patient base name (``quasimodo``, ``prost1``, also ``0000000000_PATIENT3_PATIENT3``) is
+followed by a three-digit number. Numbers that have a ``.ctx`` are **image series** (typically
+``000``), as are those with a ``.hed`` of ``modality ct`` but no plan file (a plan's ``.hed``
+may claim ``modality ct`` for float dose data); every other number is a **plan** (``105``,
+``680``, ...). A folder may hold several patients; ``prost1103_ct.h5`` is the cube of plan
+``103`` of patient ``prost1``. Without a ``patient=``, the first patient with image data is
+imported (a stray ``clivus135.pln`` in the folder of ``intra2`` does not make ``clivus`` the
+patient). Further ``<base><number>_<name>.hed`` files of a series (e.g. stereotactic
+``..000_F01_stx.hed``) are listed as its extras and never replace its header.
 
 Patient-level files
     ``<base><series>.hed``, ``.hed.xml``, ``.ctx`` / ``.ctx.gz``, ``.vdx``, ``.cst``, and the
@@ -345,6 +350,11 @@ XML in the namespace ``www.siemensmedical.com`` (prefix ``CST``):
           <CST:MarginUsed val="FALSE"/> ... <CST:DVPUsed val="FALSE"/>
           <CST:NumberOfDVPs val="5"><CST:DVP val="1" DVPOID=".." dose="10" volume="90"/>...
 
+Files of KonRad 1.1 (2007) use ``<CST:MRC xmlns:CST="http://www.mrc-heidelberg.de">`` with
+the same elements and no ``ConstraintOID``; namespaces are ignored when reading. ``OrganColor``
+is 0-255 in most files, but fractions of 1 in others (``red="0.100008" green="1"``, e.g.
+prostate-35); a file whose colors are all within 0-1 and not all integers is read as fractions.
+
 The organ index is the integer suffix of the ``ConstraintOID`` after the last ``_`` (fallback:
 ``OrganNumber - 1``). Different plans order the organs differently (105: ``TARGET_2``,
 ``OAR_3``; 112: ``OAR_2``, ``TARGET_3``), so always map by this index. The mapping to VOIs is:
@@ -396,8 +406,13 @@ Text, version 2.0:
 Slices are not ordered by z. A ``voi`` block ends at the next ``voi`` line. Names may differ
 in case from the ``.cst`` (``Target`` vs ``TARGET``) and are matched case-insensitively.
 Contours are converted to world coordinates, assigned to the CT slice nearest to their z
-(skipped if more than half a slice away) and combined slice-wise with the even-odd rule, so
-inner contours (holes, ``internal true``) are punched out. A non-identity reference frame or a
+(skipped if more than half a slice away) and combined slice-wise with the even-odd rule, so a
+contour inside another one is a hole. Contours marked ``internal true`` are **not** holes: they
+are short construction polygons between vertices of the outer contour (seen in 5 of 107 files,
+e.g. 4-point polygons inscribed in a phantom's outline) and are ignored, which reproduces
+KonRad's own ``.voibits`` masks. Rasterizing them cut straight lines through the structures.
+After a ``facets`` line, a VOI block lists a surface mesh between the slices (``slab``,
+``connecting``, ``facet``), which is not read. A non-identity reference frame or a
 version other than 2.0 only triggers a warning. The ``type`` values 1, 2 and 10 are verified;
 other values fall back to a guess from the structure name when no ``.cst`` entry exists.
 
@@ -413,7 +428,14 @@ Text, "RTP File Version 6.0". Header lines ``Key<spaces>Value`` (fixed-width key
 ``Target Point (x,y,z)`` (the isocenter, image coordinates), ``Gantry Angle``,
 ``Patient Support  Angle`` (double space), ``Beam Limiting Device Angle``,
 ``Multi Leaf Name`` and the leaf widths. A line ``DC09 Information: Ref. point for dose
-calculation (image coordinates) x: .. y: .. z: ..`` may exist. The file ends with
+calculation (image coordinates) x: .. y: .. z: ..`` may exist.
+
+A field may hold sub groups, e.g. the seven beams of a star field (``Field Type ST7``,
+``Nr of Sub Groups 7``): each ``Sub Group Number: k`` block lists the values it changes
+(``Indiv. Parameter Flags`` ``rXG``: here weight and ``Gantry Angle``), the others are those
+of the field. Each sub group is imported as a field of its own, numbered consecutively like the
+``_<n>.bwf`` files (PatA1: one ``ST7`` field, seven ``.bwf``, gantry 0, 50, ..., 310). The file
+ends with
 ``CRC=...``. The raw parse is returned in ``info["pln"]`` of
 :meth:`~pyRadPlan.io.VoxelplanImporter.load_plan`.
 
@@ -470,6 +492,9 @@ a ray holding one beamlet per row.
     #Number of DBs: 1068
     #DB Weight SSD NP Used cFree index ray-x y
     0 0.000000 0 2579 1 0 80393 -25.000000 10.000000
+
+In some files (VIRTUOS photon plans, PatA1) the column header has no ``#``; every line that
+does not start with a number is skipped.
 
 .. list-table::
    :header-rows: 1
