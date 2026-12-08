@@ -104,10 +104,13 @@ export function mockCapabilities(runtime: MockRuntime): Capabilities {
     });
   const image = (format: string, label: string, extension: string): ExportFormat =>
     exp({ object: "result", format, label, extension, available: !web, reason: imageReason });
-  const imp = (e: Omit<ImportFormat, "available" | "reason"> & { image?: boolean; pickle?: boolean }): ImportFormat => {
-    const { image: isImage, pickle: isPickle, ...rest } = e;
-    const blocked = web && (isImage || isPickle);
-    return { ...rest, available: !blocked, reason: blocked ? (isImage ? imageReason : BROWSER_REASONS.pickle_load) : null };
+  const imp = (
+    e: Omit<ImportFormat, "available" | "reason"> & { image?: boolean; pickle?: boolean; folder?: boolean },
+  ): ImportFormat => {
+    const { image: isImage, pickle: isPickle, folder: isFolder, ...rest } = e;
+    const blocked = web && (isImage || isPickle || isFolder);
+    const reason = isImage ? imageReason : isFolder ? "Folder import is not available in the web interface" : BROWSER_REASONS.pickle_load;
+    return { ...rest, available: !blocked, reason: blocked ? reason : null };
   };
   const exports: ExportFormat[] = [
     exp({ object: "pln", format: "mat", label: "MATLAB (*.mat)", extension: ".mat", mime: mat }),
@@ -204,6 +207,14 @@ export function mockCapabilities(runtime: MockRuntime): Capabilities {
     imp({ format: "nifti", label: "NIfTI", extensions: [".nii", ".nii.gz"], objects: ["ct", "cst", "dose"], image: true }),
     imp({ format: "nrrd", label: "NRRD", extensions: [".nrrd"], objects: ["ct", "cst", "dose"], image: true }),
     imp({ format: "meta", label: "MetaImage", extensions: [".mha", ".mhd"], objects: ["ct", "cst", "dose"], image: true }),
+    imp({
+      format: "voxelplan",
+      label: "Voxelplan / KonRad plan or CT header (*.pln, *.hed)",
+      extensions: [".pln", ".hed"],
+      objects: ["ct", "cst", "stf", "pln", "result", "dose"],
+      folder: true,
+      note: "Opens the import dialog of its folder (desktop only)",
+    }),
   ];
   return { features, formats: { import: imports, export: exports } };
 }

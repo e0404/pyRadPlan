@@ -90,7 +90,11 @@ and several result quantities; a path without an ending gets the format's, anoth
 is refused) and returns the paths written; `import_image(path, mode, name=None)` (`ct_new`,
 `ct_replace`, `structures`, `dose`, the Qt Import Image choices), `import_binary(ct_file,
 selections)`, `scan_dicom(directory)` (returns the importer and the catalog) and
-`import_dicom(importer, selection)`. They need SimpleITK file IO and refuse with
+`import_dicom(importer, selection)`, `scan_voxelplan(directory, patient=None)` and
+`import_voxelplan(importer, selection)` (the Voxelplan / KonRad folder import; the doses become
+results of their own and a failing plan is reported, not raised; `folder_kind` picks the import of
+a folder by the priority DICOM, Voxelplan, images). Loads put the user warnings of the importers
+into the loaded data (`LOAD_NOTES_KEY`), which the commit reports. They need SimpleITK file IO and refuse with
 `PreconditionError(code="not_available")` without it, e.g. under the Pyodide stand-in, where the
 capability flags report them unavailable. `load_path` reads a dose-only `.npz` as a bare dose, as
 the upload does. The format tables (`EXPORT_FORMATS`, `import_formats()`) also give the Qt file
@@ -390,7 +394,7 @@ notice in-place mutation of an image, which pyRadPlan code does not do to stored
 - The session refuses its own edits (`set_plan`, structure, tissue and objective edits,
   snapshots) while an operation runs, except the display edits (structure colour and
   visibility).
-- The native imports (`import_image`, `import_binary`, `scan_dicom` / `import_dicom`) are session
+- The native imports (`import_image`, `import_binary`, `scan_dicom` / `import_dicom`, `scan_voxelplan` / `import_voxelplan`) are session
   operations but not protocol methods: `data.load_file` still refuses the image kinds and there is
   no DICOM folder upload. Under Pyodide they would need SimpleITK file IO anyway.
 - Qt-side logic left in `pyRadPlan/gui`: in the plan form the per-field dirty snapshot (`_capture_state`; the web's

@@ -90,6 +90,30 @@ assumed from the stf energies (up to 25: photons, otherwise protons) unless give
     hit = load_machine("path/to/protons_HITfixedBL.mat")
     plan = imp.load_plan(107, machine=hit, energy_tolerance=0.5)
 
+In the GUI
+----------
+
+*Load Folder* detects a Voxelplan / KonRad folder (a folder that is also a DICOM folder is
+imported as DICOM, one that also holds image files as Voxelplan) and opens an import dialog;
+*Load File* with a ``.pln`` or ``.hed`` file opens the dialog of its folder with the patient
+and plan of the file preselected. The dialog offers:
+
+* the patient (if the folder has several) and the CT series;
+* the plan, described by what it has (``107 - 3 fields (stf+bwf, siemens), dose, DVH``), or
+  "None" to import the CT and structures only;
+* the structures (``Auto``, ``None``, a ``.vdx``, ``.voibits`` or ``.voi`` of the folder or
+  any other file) and the ``.cst`` constraints (``Auto``, one of the folder or any other);
+* "Import plan and weights" with the radiation mode, the machine (those of the mode or a
+  machine ``.mat`` file) and the energy tolerance (about 5 for ``siemens`` plans on the Generic
+  proton machine, 0.5 for a HIT machine file);
+* the KonRad doses: nominal, best case, worst case and the ``.dos`` file, as far as the plan has
+  them.
+
+The plan result with the imported weights is the active result and each dose is a result of its
+own (``KonRad_dose``, ``KonRad_best_case``, ``KonRad_worst_case``, ``KonRad_dose_(.dos)``).
+A plan or dose that cannot be imported (for example particle energies further from the machine
+than the tolerance) does not stop the import: the rest is loaded and the reason is shown.
+
 Which file feeds which pyRadPlan object
 ---------------------------------------
 
