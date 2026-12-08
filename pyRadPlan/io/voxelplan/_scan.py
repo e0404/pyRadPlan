@@ -12,7 +12,7 @@ _NUM = r"(?P<base>.+?)(?P<num>\d{3})"
 
 _PATTERNS: list[tuple[re.Pattern, str]] = [
     (re.compile(rf"^{_NUM}_(?P<kind>bc_dc|wc_dc|dc|ct|im)\.h5$"), "cube_h5"),
-    (re.compile(rf"^{_NUM}_(?P<field>\d+)\.(?P<kind>stf|bwf)$"), "field"),
+    (re.compile(rf"^{_NUM}_(?P<field>\d+)\.(?P<kind>stf|bwf|dij\.info|dij)$"), "field"),
     (re.compile(rf"^{_NUM}(?P<field>\d{{2}})\.mlc_th$"), "mlc_th"),
     (re.compile(rf"^{_NUM}\.hed\.xml$"), "xml"),
     (re.compile(rf"^{_NUM}\.ctx(?:\.gz)?$"), "ctx"),
@@ -23,7 +23,7 @@ _PATTERNS: list[tuple[re.Pattern, str]] = [
 
 _H5_KEYS = {"ct": "ct_h5", "dc": "dc_h5", "bc_dc": "bc_dc_h5", "wc_dc": "wc_dc_h5", "im": "im_h5"}
 _PLAN_PLAIN = ("pln", "cst", "voi", "ct", "dif", "dvh", "hed", "dos")
-_PLAN_FIELD_KEYS = ("stf", "bwf", "mlc_th")
+_FIELD_KEYS = {"stf": "stf", "bwf": "bwf", "dij": "dij", "dij.info": "dij_info"}
 
 
 def classify_file(filename: str) -> Optional[dict]:
@@ -61,7 +61,7 @@ def _hed_modality(path: str) -> Optional[str]:
 
 
 def _empty_plan() -> dict:
-    return {"stf": {}, "bwf": {}, "mlc_th": {}, "extra": {}}
+    return {"stf": {}, "bwf": {}, "dij": {}, "dij_info": {}, "mlc_th": {}, "extra": {}}
 
 
 def _new_patient(base: str) -> dict:
@@ -103,7 +103,8 @@ def _attach_plan(plan: dict, info: dict, path: str) -> None:
     if role == "cube_h5":
         plan[_H5_KEYS[info["kind"]]] = path
     elif role in ("field", "mlc_th"):
-        plan[info["kind"] if role == "field" else "mlc_th"][int(info["field"])] = path
+        key = _FIELD_KEYS[info["kind"]] if role == "field" else "mlc_th"
+        plan[key][int(info["field"])] = path
     elif role == "extra":
         plan["extra"][f"{info['name']}.{info['kind']}"] = path
     elif role == "plain" and info["kind"] in _PLAN_PLAIN:
@@ -125,7 +126,7 @@ def scan_folder(folder) -> dict[str, dict]:
         maps the series number to its files (``hed``, ``xml``, ``ctx``, ``vdx``, ``cst``,
         ``voi``) and ``plans`` maps the plan number to its files (``pln``, ``cst``, ``voi``,
         ``ct``, ``dif``, ``ct_h5``, ``dc_h5``, ``bc_dc_h5``, ``wc_dc_h5``, ``im_h5``, ``dvh``,
-        ``hed``, ``dos`` and the per-field dicts ``stf``, ``bwf``, ``mlc_th``).
+        ``hed``, ``dos`` and the per-field dicts ``stf``, ``bwf``, ``dij``, ``dij_info``, ``mlc_th``).
     """
     folder = os.fspath(folder)
     by_base: dict[str, list[tuple[str, dict]]] = {}

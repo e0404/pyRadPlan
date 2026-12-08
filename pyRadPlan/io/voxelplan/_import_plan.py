@@ -9,10 +9,14 @@ from the beamlet weights (``.bwf``).
 
 import logging
 import warnings
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 
 import numpy as np
+import scipy.sparse as sp
+import SimpleITK as sitk
 
+from pyRadPlan.core import Grid
+from pyRadPlan.dij import Dij
 from pyRadPlan.geometry import lps
 from pyRadPlan.machines import Machine
 from pyRadPlan.plan import IonPlan, PhotonPlan
@@ -29,7 +33,8 @@ from ..dicom._import_plan import (
     _resolve_machine,
     iec_beam_frame,
 )
-from ._readers import read_bwf, read_stf
+from ._isocenter import IsocenterNotDeterminedError, dij_isocenter
+from ._readers import read_bwf, read_dij, read_dij_header, read_stf
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +42,9 @@ PHOTON_ENERGY_LIMIT = 25.0
 ANGLE_TOLERANCE = 0.5
 POSITION_TOLERANCE = 1e-3
 ENERGY_WARN_DEVIATION = 0.01
+ISOCENTER_TOLERANCE = 2.0
+ISOCENTER_MAX_RMS = 3.0
+ISOCENTER_MODES = ("auto", "pln", "dij")
 _TARGET_POINT = "Target Point (x,y,z)"
 _ANGLE_KEYS = {"gantry": "Gantry Angle", "couch": "Patient Support  Angle"}
 
@@ -129,6 +137,66 @@ def _field_geometry(number: int, stf: Optional[dict], bwf: Optional[dict], block
     }
 
 
+def _dij_field_geometry(number: int, dij: dict, block) -> dict:
+    """Describe a field without stf by the rows and angles of its ``.dij`` header."""
+    block = block or {}
+    header = dij["header"]
+    dij_gantry = float((-header[0]) % 360.0)
+    dij_couch = float((-header[1]) % 360.0)
+    pln_gantry = _float(block.get(_ANGLE_KEYS["gantry"]))
+    pln_couch = _float(block.get(_ANGLE_KEYS["couch"]))
+    gantry = dij_gantry if pln_gantry is None else pln_gantry
+    if pln_gantry is not None and _angle_difference(dij_gantry, pln_gantry) > ANGLE_TOLERANCE:
+        warnings.warn(
+            f"Field {number}: the gantry angle of the .dij header ({dij_gantry:g}) differs from "
+            f"the pln angle ({pln_gantry:g}); the pln is used.",
+            stacklevel=4,
+        )
+    couch = pln_couch
+    if header[1] != 0.0:
+        if pln_couch is None:
+            couch = dij_couch
+            warnings.warn(
+                f"Field {number}: the couch angle {dij_couch:g} is taken from the .dij header; "
+                "its sign convention is unverified.",
+                stacklevel=4,
+            )
+        elif _angle_difference(dij_couch, pln_couch) > ANGLE_TOLERANCE:
+            warnings.warn(
+                f"Field {number}: the couch angle of the .dij header ({dij_couch:g}) differs "
+                f"from the pln angle ({pln_couch:g}); the pln is used.",
+                stacklevel=4,
+            )
+    return {
+        "number": number,
+        "source": "dij",
+        "gantry": float(gantry),
+        "couch": float(couch or 0.0),
+        "x": dij["x"],
+        "y": dij["y"],
+        "energy": dij["energy"],
+        "bixel_width": dij["bixel_width"][0] or None,
+        "stf": None,
+    }
+
+
+def _check_dij_rows(number: int, bwf: dict, dij_header: Callable, path: str) -> None:
+    try:
+        dij = dij_header(path)
+    except (ValueError, OSError) as exc:
+        warnings.warn(f"Field {number}: the .dij cannot be read ({exc}).", stacklevel=4)
+        return
+    if len(dij["x"]) != len(bwf["x"]) or not (
+        np.allclose(dij["x"], bwf["x"], atol=POSITION_TOLERANCE)
+        and np.allclose(dij["y"], bwf["y"], atol=POSITION_TOLERANCE)
+    ):
+        warnings.warn(
+            f"Field {number}: the beamlets of the .dij ({len(dij['x'])}) do not match the "
+            f"bwf rows ({len(bwf['x'])}); the dose influence matrix cannot be loaded.",
+            stacklevel=4,
+        )
+
+
 def _rows_match(stf: Optional[dict], bwf: Optional[dict]) -> bool:
     return (
         stf is not None
@@ -174,8 +242,13 @@ def read_fields(
     radiation_mode: Optional[str],
     donors: Optional[dict[str, dict[int, str]]] = None,
     notes: Optional[list[str]] = None,
+    dij_header: Callable[[str], dict] = read_dij_header,
 ) -> list[dict]:
     """Read the stf (and bwf) files of a plan and describe every field.
+
+    A field without stf takes its rows from the bwf (photons) or, if it has a ``.dij`` and the
+    bwf is missing or cannot give the particle energies, from the header of the ``.dij``
+    (positions, energies, gantry angle; the weights then come from the bwf, if any).
 
     If the plan's own stf files are missing or do not match its bwf files, the stf files of
     another plan (*donors*: plan -> field -> stf path) are used when their rows match the
@@ -185,13 +258,14 @@ def read_fields(
     Raises
     ------
     ValueError
-        Without steering or weight files, or for a particle plan with weights only (the
-        beam energies are not known then).
+        Without steering, weight or ``.dij`` files, or for a particle plan with weights only
+        (the beam energies are not known then).
     """
     blocks = pln_fields(pln)
-    numbers = sorted(set(files.get("stf", {})) | set(files.get("bwf", {})))
+    dij_files = files.get("dij", {})
+    numbers = sorted(set(files.get("stf", {})) | set(files.get("bwf", {})) | set(dij_files))
     if not numbers:
-        raise ValueError("The plan has neither stf nor bwf files.")
+        raise ValueError("The plan has neither stf, bwf nor dij files.")
     stfs = {n: read_stf(p) for n, p in files.get("stf", {}).items()}
     bwfs = {n: read_bwf(p) for n, p in files.get("bwf", {}).items()}
     consistent = bool(bwfs) and all(_rows_match(stfs.get(n), bwfs[n]) for n in bwfs)
@@ -206,21 +280,38 @@ def read_fields(
             if notes is not None:
                 notes.append(message)
             stfs = donor_stfs
-    fields = []
+    fields, from_dij = [], []
     for number in numbers:
         stf, bwf = stfs.get(number), bwfs.get(number)
-        if stf is None and radiation_mode != "photons":
-            if radiation_mode is not None or _has_shared_positions(bwf):
-                raise ValueError(
-                    f"Field {number} has beamlet weights but no stf, and several beamlets share "
-                    "a ray position (a particle plan): the energies are unknown, so its beams "
-                    "cannot be rebuilt."
-                )
+        dij_path = dij_files.get(number)
+        particles = (
+            stf is None
+            and bwf is not None
+            and radiation_mode != "photons"
+            and (radiation_mode is not None or _has_shared_positions(bwf))
+        )
+        if particles and dij_path is None:
+            raise ValueError(
+                f"Field {number} has beamlet weights but no stf, and several beamlets share "
+                "a ray position (a particle plan): the energies are unknown, so its beams "
+                "cannot be rebuilt."
+            )
         if stf is not None:
             _warn_unknown_columns(number, stf)
-        field = _field_geometry(number, stf, bwf, blocks.get(number))
+        if stf is None and dij_path is not None and (bwf is None or particles):
+            field = _dij_field_geometry(number, dij_header(dij_path), blocks.get(number))
+            from_dij.append(number)
+        else:
+            if stf is None and dij_path is not None:
+                _check_dij_rows(number, bwf, dij_header, dij_path)
+            field = _field_geometry(number, stf, bwf, blocks.get(number))
         field["bwf"] = bwf
         fields.append(field)
+    if from_dij:
+        message = f"Beamlets and gantry angle of field(s) {from_dij} taken from the .dij header."
+        logger.info(message)
+        if notes is not None:
+            notes.append(message)
     return fields
 
 
@@ -403,6 +494,116 @@ def resolve_isocenters(
     return isocenters
 
 
+def _format_point(point: np.ndarray) -> str:
+    return "(" + ", ".join(f"{v:.1f}" for v in point) + ")"
+
+
+def _announce(message: str, notes: list[str]) -> None:
+    warnings.warn(message, stacklevel=4)
+    notes.append(message)
+
+
+def _auto_isocenters(
+    pln_isos: Optional[list[np.ndarray]],
+    estimate: np.ndarray,
+    rms: float,
+    count: int,
+    label: str,
+    notes: list[str],
+) -> tuple[list[np.ndarray], str]:
+    if rms > ISOCENTER_MAX_RMS:
+        _announce(
+            f"The isocenter estimated from the dose influence data (.dij) of {label} is "
+            f"uncertain (rms {rms:.1f} mm); "
+            + ("using the target point of the .pln." if pln_isos else "using it nonetheless."),
+            notes,
+        )
+        return (pln_isos, "pln") if pln_isos else ([estimate] * count, "dij")
+    if pln_isos and all(np.linalg.norm(p - estimate) <= ISOCENTER_TOLERANCE for p in pln_isos):
+        return pln_isos, "pln"
+    if np.linalg.norm(estimate) <= ISOCENTER_TOLERANCE:
+        chosen, source = np.zeros(3), "origin"
+    else:
+        chosen, source = estimate, "dij"
+    distance = max((np.linalg.norm(p - chosen) for p in pln_isos or []), default=0.0)
+    message = (
+        f"The dose influence data (.dij) of {label} was computed around "
+        f"{_format_point(chosen)} mm (world)"
+    )
+    if distance > ISOCENTER_TOLERANCE:
+        _announce(
+            f"{message}, {distance:.0f} mm from the target point of the .pln; using it.", notes
+        )
+    else:
+        notes.append(f"{message}; using it (the .pln has no target point).")
+    return [chosen] * count, source
+
+
+def select_isocenters(  # noqa: PLR0913
+    fields: list[dict],
+    pln: Optional[dict],
+    offset: np.ndarray,
+    fallback: Optional[np.ndarray],
+    isocenter,
+    estimate: Optional[Callable[[], tuple[np.ndarray, float]]],
+    notes: list[str],
+    label: str,
+) -> tuple[list[np.ndarray], dict]:
+    """World isocenter of each field and a description of how it was chosen.
+
+    *isocenter* is ``"pln"`` (target points of the pln), ``"dij"`` (estimated from the
+    ``.dij``, see :func:`dij_isocenter`), ``"auto"`` or a world (LPS, mm) 3-vector. ``"auto"``
+    keeps the pln target points if the estimate agrees within 2 mm, else takes the world origin
+    if it agrees within 2 mm (KonRad often computes around it), else the estimate; without
+    ``.dij`` or with an unreliable estimate (rms above 3 mm) it takes the pln.
+    """
+    count = len(fields)
+    if not isinstance(isocenter, str):
+        vector = np.asarray(isocenter, dtype=float)
+        if vector.shape != (3,):
+            raise ValueError("An explicit isocenter must be a world (x, y, z) vector in mm.")
+        return [vector] * count, {"mode": "explicit", "source": "explicit"}
+    if isocenter not in ISOCENTER_MODES:
+        raise ValueError(
+            f"Unknown isocenter {isocenter!r}; use one of {ISOCENTER_MODES} or a vector."
+        )
+    info: dict = {"mode": isocenter, "source": "pln", "dij_estimate": None, "rms": None}
+    if isocenter == "pln" or (isocenter == "auto" and estimate is None):
+        return resolve_isocenters(fields, pln, offset, fallback), info
+    if estimate is None:
+        raise ValueError("The plan has no .dij files to estimate the isocenter from.")
+    try:
+        found, rms = estimate()
+    except (ValueError, OSError) as exc:
+        if isocenter == "dij":
+            raise
+        message = (
+            f"The isocenter could not be estimated from the .dij of {label} ({exc}); "
+            "using the target point of the .pln."
+        )
+        if isinstance(exc, IsocenterNotDeterminedError):
+            notes.append(message)
+        else:
+            _announce(message, notes)
+        return resolve_isocenters(fields, pln, offset, fallback), info
+    info.update(dij_estimate=found.tolist(), rms=rms)
+    if isocenter == "dij":
+        if rms > ISOCENTER_MAX_RMS:
+            _announce(
+                f"The isocenter estimated from the .dij of {label} is uncertain "
+                f"(rms {rms:.1f} mm).",
+                notes,
+            )
+        info["source"] = "dij"
+        return [found] * count, info
+    try:
+        pln_isos = resolve_isocenters(fields, pln, offset, fallback)
+    except ValueError:
+        pln_isos = None
+    chosen, info["source"] = _auto_isocenters(pln_isos, found, rms, count, label, notes)
+    return chosen, info
+
+
 def import_plan(  # noqa: PLR0913 - mirrors load_plan
     files: dict,
     pln: Optional[dict],
@@ -415,6 +616,11 @@ def import_plan(  # noqa: PLR0913 - mirrors load_plan
     isocenter_fallback: Optional[np.ndarray] = None,
     prescribed_dose: Optional[float] = None,
     donors: Optional[dict[str, dict[int, str]]] = None,
+    isocenter="auto",
+    ct_image: Optional[sitk.Image] = None,
+    dij_header: Callable[[str], dict] = read_dij_header,
+    cache: Optional[dict] = None,
+    label: str = "the plan",
 ) -> dict:
     """Convert the files of a plan into steering information, weights and a plan.
 
@@ -444,15 +650,32 @@ def import_plan(  # noqa: PLR0913 - mirrors load_plan
     donors : dict, optional
         Steering files of other plans (plan -> field -> path), used when the plan's own do not
         match its beamlet weights.
+    isocenter : {"auto", "pln", "dij"} or array_like
+        Where the beams are centered: ``"pln"`` the target points of the pln, ``"dij"`` the
+        isocenter estimated from the ``.dij`` files (:func:`dij_isocenter`, needs
+        *ct_image*), ``"auto"`` (default) the estimate where it disagrees with the pln (see
+        :func:`select_isocenters`), or a world (LPS, mm) 3-vector.
+    ct_image : sitk.Image, optional
+        The CT, needed to estimate the isocenter from the ``.dij``.
+    dij_header : callable
+        Reads (and may cache) the header of a ``.dij``.
+    cache : dict, optional
+        Keeps the (slow) isocenter estimate between calls.
+    label : str
+        How warnings name the plan.
 
     Returns
     -------
     dict
         ``stf``, ``pln`` (:class:`PhotonPlan` or :class:`IonPlan`), ``weights`` and ``result``
-        (``None`` without usable weights) and ``info`` (the raw ``pln`` and notes).
+        (``None`` without usable weights) and ``info`` (the raw ``pln``, notes, the ``isocenter`` choice, the field
+        numbers ``fields``, per field the stf/bwf row of each bixel in the order of rays and
+        bixels, ``orders``, and the ``(x, y)`` of all its rows, ``rows``).
     """
     notes: list[str] = []
-    fields = read_fields(files, pln, radiation_mode, donors=donors, notes=notes)
+    fields = read_fields(
+        files, pln, radiation_mode, donors=donors, notes=notes, dij_header=dij_header
+    )
     mode, assumed = decide_radiation_mode(fields, radiation_mode)
     if assumed:
         logger.info("Assuming the radiation mode '%s' from the stf energies.", mode)
@@ -462,7 +685,26 @@ def import_plan(  # noqa: PLR0913 - mirrors load_plan
 
     mach = _resolve_machine(machine, mode)
     energy_map = snap_energies(fields, mach, mode, energy_tolerance)
-    isocenters = resolve_isocenters(fields, pln, offset, isocenter_fallback)
+    estimate = None
+    dij_fields = {
+        f["number"]: (f["gantry"], f["couch"])
+        for f in fields
+        if f["number"] in files.get("dij", {})
+    }
+    if dij_fields and ct_image is not None:
+        key = (patient_position, tuple(sorted(dij_fields.items())))
+
+        def estimate() -> tuple[np.ndarray, float]:
+            store = {} if cache is None else cache
+            if key not in store:
+                store[key] = dij_isocenter(
+                    files["dij"], ct_image, dij_fields, patient_position, dij_header
+                )
+            return store[key]
+
+    isocenters, iso_info = select_isocenters(
+        fields, pln, offset, isocenter_fallback, isocenter, estimate, notes, label
+    )
 
     beams, orders = [], []
     for field, iso in zip(fields, isocenters):
@@ -476,9 +718,12 @@ def import_plan(  # noqa: PLR0913 - mirrors load_plan
     info = {
         "pln": pln,
         "notes": notes,
+        "isocenter": iso_info,
         "radiation_mode_assumed": assumed,
         "fields": [f["number"] for f in fields],
         "stf_machine": [(f["stf"] or {}).get("machine") for f in fields],
+        "orders": orders,
+        "rows": [(np.asarray(f["x"], float), np.asarray(f["y"], float)) for f in fields],
     }
     return {
         "stf": SteeringInformation(beams=beams),
@@ -507,3 +752,81 @@ def _make_plan(mode, mach, machine, pln, beams, isocenters, prescribed_dose):
     if prescribed_dose is not None:
         kwargs["prescribed_dose"] = float(prescribed_dose)
     return (PhotonPlan if mode == "photons" else IonPlan)(**kwargs)
+
+
+def _bixel_numbers(stf: SteeringInformation) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    beam_num, ray_num, bixel_num = [], [], []
+    for b, beam in enumerate(stf.beams):
+        for r, ray in enumerate(beam.rays):
+            beam_num.extend([b] * len(ray.beamlets))
+            ray_num.extend([r] * len(ray.beamlets))
+            bixel_num.extend(range(len(ray.beamlets)))
+    return np.array(beam_num), np.array(ray_num), np.array(bixel_num)
+
+
+def _field_dij(files: dict, number: int, rows: tuple, order: np.ndarray, shape: tuple):
+    path = files["dij"][number]
+    dij = read_dij(path, files.get("dij_info", {}).get(number))
+    where = f"Field {number} ({path})"
+    if dij["shape"] != shape:
+        raise ValueError(
+            f"{where}: the .dij grid {dij['shape']} differs from the CT grid {shape}; "
+            "resampling is not supported."
+        )
+    if dij["n_beamlets"] != len(rows[0]):
+        raise ValueError(
+            f"{where}: {dij['n_beamlets']} beamlets, but the steering information has "
+            f"{len(rows[0])} rows."
+        )
+    if not (
+        np.allclose(dij["x"], rows[0], atol=POSITION_TOLERANCE)
+        and np.allclose(dij["y"], rows[1], atol=POSITION_TOLERANCE)
+    ):
+        raise ValueError(f"{where}: the beamlet positions differ from the steering rows.")
+    return dij["matrix"][:, order]
+
+
+def build_dij(files: dict, imported: dict, ct_grid: Grid) -> Dij:
+    """Load the ``.dij`` files of a plan as :class:`Dij` on the CT grid.
+
+    The columns follow the bixel order of ``imported["stf"]``. The values are divided by the
+    number of fractions of the plan: the files hold Gy per unit weight for the whole course,
+    the :class:`Dij` per fraction.
+
+    Raises
+    ------
+    ValueError
+        If a field has no ``.dij``, or one differs from the CT grid or the steering rows.
+    """
+    info = imported["info"]
+    missing = [n for n in info["fields"] if n not in files.get("dij", {})]
+    if missing:
+        raise ValueError(f"No .dij file for field(s) {missing}.")
+    shape = tuple(int(d) for d in ct_grid.dimensions)
+    fractions = np.float32(imported["pln"].num_of_fractions)
+    parts = [
+        _field_dij(files, n, rows, order, shape)
+        for n, rows, order in zip(info["fields"], info["rows"], info["orders"])
+    ]
+    n_voxels = parts[0].shape[0]
+    counts = np.concatenate([np.diff(part.indptr) for part in parts])
+    indptr = np.concatenate([[0], np.cumsum(counts, dtype=np.int64)])
+    indices = np.concatenate([part.indices for part in parts])
+    data = np.concatenate([part.data for part in parts])
+    del parts
+    data /= fractions
+    if indptr[-1] <= np.iinfo(np.int32).max:
+        indptr = indptr.astype(np.int32)
+    matrix = sp.csc_matrix((data, indices, indptr), shape=(n_voxels, len(indptr) - 1))
+    container = np.empty((1, 1, 1), dtype=object)
+    container.flat[0] = matrix
+    beam_num, ray_num, bixel_num = _bixel_numbers(imported["stf"])
+    return Dij(
+        ct_grid=ct_grid,
+        dose_grid=ct_grid,
+        physical_dose=container,
+        num_of_beams=len(imported["stf"].beams),
+        beam_num=beam_num,
+        ray_num=ray_num,
+        bixel_num=bixel_num,
+    )

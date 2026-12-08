@@ -3,13 +3,15 @@
 import logging
 import os
 import warnings
-from typing import ClassVar, Optional, Union
+from typing import ClassVar, Optional, Sequence, Union
 
 import numpy as np
 import SimpleITK as sitk
 
+from pyRadPlan.core import Grid
 from pyRadPlan.cst import StructureSet, validate_cst
 from pyRadPlan.ct import CT
+from pyRadPlan.dij import Dij
 
 from ..base import BaseImporter
 from ..dicom._importer import _resample_dose_to_ct
@@ -30,9 +32,10 @@ from ._import_ct import (
     plan_cube_attrs,
     read_plan_cube,
 )
-from ._import_plan import import_plan, pln_fields, pln_isocenter
+from ._import_plan import build_dij, import_plan, pln_fields, pln_isocenter
 from ._readers import (
     read_cst,
+    read_dij_header,
     read_dvh,
     read_hed,
     read_hed_xml,
@@ -68,7 +71,12 @@ def _has_image_data(patient: dict) -> bool:
 
 
 def _has_steering(files: dict) -> bool:
-    return bool(files["stf"] or files["bwf"])
+    return bool(files["stf"] or files["bwf"] or files["dij"])
+
+
+def _has_dij(files: dict) -> bool:
+    fields = set(files["stf"]) | set(files["bwf"]) | set(files["dij"])
+    return bool(fields) and fields <= set(files["dij"])
 
 
 class VoxelplanImporter(BaseImporter):
@@ -99,6 +107,7 @@ class VoxelplanImporter(BaseImporter):
         self._selected: Optional[dict] = None
         self._default_plan: Optional[str] = None
         self._file_cache: dict = {}
+        self._isocenter_cache: dict = {}
         self._foreign_scans: dict = {}
         self._ct: Optional[CT] = None
         self._infer_from_file()
@@ -169,8 +178,9 @@ class VoxelplanImporter(BaseImporter):
         """List the plans of the selected patient.
 
         Each entry has ``plan`` (the number), ``files`` (the plan-level files),
-        ``has_steering`` (stf or bwf files), ``has_dose`` and ``complete`` (a ``.pln`` and
-        steering files).
+        ``has_steering`` (stf, bwf or dij files: a plan with only ``.dij`` files is steered by
+        their headers), ``has_dij`` (a ``.dij`` for every field), ``has_dose`` and ``complete``
+        (a ``.pln`` and steering files).
         """
         plans = self._patient()["plans"]
         return [
@@ -178,6 +188,7 @@ class VoxelplanImporter(BaseImporter):
                 "plan": number,
                 "files": files,
                 "has_steering": _has_steering(files),
+                "has_dij": _has_dij(files),
                 "has_dose": any(files.get(k) for k in ("dc_h5", "bc_dc_h5", "wc_dc_h5", "dos")),
                 "complete": bool(files.get("pln")) and _has_steering(files),
             }
@@ -551,6 +562,8 @@ class VoxelplanImporter(BaseImporter):
         radiation_mode: Optional[str] = None,
         machine=None,
         energy_tolerance: float = 1.0,
+        load_dij: bool = False,
+        isocenter: Union[str, Sequence[float]] = "auto",
     ) -> dict:
         """Load the steering information, plan and (if consistent) weights of a plan.
 
@@ -569,14 +582,29 @@ class VoxelplanImporter(BaseImporter):
             Machine, ``"Generic"`` by default. Particle energies are snapped to its energies.
         energy_tolerance : float
             Largest accepted difference to a machine energy for particles.
+        load_dij : bool
+            Also load the dose influence matrix (see :meth:`load_dij`); large.
+        isocenter : {"auto", "pln", "dij"} or sequence of float
+            The isocenter of the beams, in world (LPS, mm) coordinates if a vector. KonRad
+            may compute a ``.dij`` around another point than the target point of the ``.pln``
+            (often the world origin). ``"pln"`` uses the target point of the ``.pln``;
+            ``"dij"`` the point estimated from the ``.dij`` files (seconds over a network
+            share; error without ``.dij``); ``"auto"`` (default) the estimate if the plan has
+            ``.dij`` files for its fields, snapped to the target point or the world origin when
+            within 2 mm, with a warning if it differs from the target point; an unreliable
+            estimate (rms above 3 mm) keeps the target point.
 
         Returns
         -------
         dict
             ``stf``, ``pln`` (its doses are total-course doses, as the ``.cst`` gives
             them), ``weights`` (``None`` if the bwf is missing or inconsistent with
-            the stf), ``result`` (``PlanResult`` with the weights as fluence, or ``None``) and
-            ``info`` (the raw parsed pln and notes).
+            the stf), ``result`` (``PlanResult`` with the weights as fluence, or ``None``),
+            ``info`` (the raw parsed pln, notes and the ``isocenter`` choice) and, with
+            ``load_dij``, ``dij``.
+
+        Fields without ``.stf`` and ``.bwf`` rows are steered by their ``.dij`` header; such a
+        plan has no weights.
         """
         key = self._resolve_plan(plan)
         files = self._plan_files(key)
@@ -586,7 +614,11 @@ class VoxelplanImporter(BaseImporter):
             position = ct.dicom_info.patient_position
         cst = self._cst_of(files.get("cst"))
         fallback = self._fallback_isocenter(files)
-        return import_plan(
+        ct_image = None
+        if files["dij"] and not (isinstance(isocenter, str) and isocenter == "pln"):
+            ct = ct if ct is not None else self._ct if self._ct is not None else self.load_ct()
+            ct_image = ct.cube_hu
+        imported = import_plan(
             files,
             pln,
             offset=offset,
@@ -595,6 +627,11 @@ class VoxelplanImporter(BaseImporter):
             machine=machine,
             energy_tolerance=energy_tolerance,
             isocenter_fallback=fallback,
+            isocenter=isocenter,
+            ct_image=ct_image,
+            dij_header=lambda path: self._cached(read_dij_header, path),
+            cache=self._isocenter_cache.setdefault(key, {}),
+            label=f"plan {key}",
             prescribed_dose=prescribed_dose_of(cst),
             donors={
                 other: other_files["stf"]
@@ -602,6 +639,56 @@ class VoxelplanImporter(BaseImporter):
                 if other != key and other_files.get("stf")
             },
         )
+        if load_dij:
+            imported["dij"] = self._dij_of(files, imported, ct)
+        return imported
+
+    def _dij_of(self, files: dict, imported: dict, ct: Optional[CT]) -> Dij:
+        ct = ct if ct is not None else self._ct if self._ct is not None else self.load_ct()
+        return build_dij(files, imported, Grid.from_sitk_image(ct.cube_hu))
+
+    def load_dij(
+        self,
+        plan: Union[int, str, os.PathLike, None] = None,
+        ct: Optional[CT] = None,
+        imported: Optional[dict] = None,
+        **plan_kwargs,
+    ) -> Dij:
+        """Load the dose influence matrix (``S_<n>.dij``) of a plan.
+
+        All fields of the plan need a ``.dij`` (no subsets: the matrix must belong to the
+        whole steering information). The columns follow the bixel order of the steering
+        information of :meth:`load_plan`, i.e. the order of its weights. The matrix is on the
+        CT grid (also the dose grid; the files must have its dimensions) and holds the dose
+        per fraction: the values of the files (Gy per unit weight for the whole course) divided
+        by the number of fractions of the plan. The ``.bwf`` weights as fluence thus give the
+        total dose of KonRad.
+
+        A whole plan takes GBs of memory (about 8 bytes per stored entry, twice while building).
+
+        Parameters
+        ----------
+        plan : int, str or os.PathLike, optional
+            The plan, see :meth:`load_plan`.
+        ct : CT, optional
+            The CT; loaded if omitted.
+        imported : dict, optional
+            The result of :meth:`load_plan` of this plan, to avoid importing it again.
+        **plan_kwargs
+            ``radiation_mode``, ``machine``, ``energy_tolerance`` and ``isocenter`` of
+            :meth:`load_plan`.
+
+        Raises
+        ------
+        ValueError
+            If a field has no ``.dij``, a ``.dij`` differs from the CT grid or does not
+            match the beamlets of the steering information.
+        """
+        key = self._resolve_plan(plan)
+        files = self._plan_files(key)
+        if imported is None:
+            imported = self.load_plan(key, ct=ct, **plan_kwargs)
+        return self._dij_of(files, imported, ct)
 
     def _fallback_isocenter(self, files: dict) -> Optional[np.ndarray]:
         try:

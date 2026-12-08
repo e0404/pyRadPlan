@@ -15,7 +15,10 @@ from pyRadPlan.io import get_importer
 from pyRadPlan.io.voxelplan import VoxelplanImporter, list_patients
 from pyRadPlan.io.voxelplan import _geometry as geo
 from pyRadPlan.io.voxelplan import _readers as rd
+from pyRadPlan.io.voxelplan._import_plan import select_isocenters
+from pyRadPlan.io.voxelplan._isocenter import dij_isocenter
 from pyRadPlan.io.voxelplan._scan import classify_file
+from pyRadPlan.dij import Dij
 from pyRadPlan.optimization.objectives import MaxDVH, SquaredOverdosing, SquaredUnderdosing
 from pyRadPlan.plan import IonPlan, PhotonPlan
 from voxelplan_synthetic import (
@@ -45,7 +48,10 @@ from voxelplan_synthetic import (
     _write_cube,
     _write_voibits,
     _z_positions,
+    dij_entries,
     write_dataset,
+    write_dij,
+    write_dij_only_plan,
 )
 
 
@@ -581,6 +587,392 @@ class TestPlan:
             importer.load_plan("999")
 
 
+# ---------------------------------------------------------------------- dij
+
+
+class TestDijReader:
+    def test_values_structure_and_header(self, dataset):
+        path = dataset / "synth107_1.dij"
+        dij = rd.read_dij(path, str(path) + ".info")
+        entries = dij_entries(3, 107)
+        n_voxels = DIM_X * DIM_Y * DIM_Z
+        matrix = dij["matrix"]
+        assert matrix.format == "csc" and matrix.dtype == np.float32
+        assert matrix.shape == (n_voxels, 3) and matrix.indices.dtype == np.int32
+        assert dij["shape"] == (DIM_X, DIM_Y, DIM_Z) and dij["n_beamlets"] == 3
+        assert dij["bixel_width"] == (5.0, 5.0)
+        np.testing.assert_array_equal(dij["header"][:5], [-50.0, 0.0, 0.0, 5.0, 5.0])
+        e1, e2 = _machine_energies()
+        np.testing.assert_allclose(dij["x"], [0.0, 5.0, 0.0])
+        np.testing.assert_allclose(dij["y"], [0.0, 0.0, 0.0])
+        np.testing.assert_allclose(dij["energy"], [e1, e1, e2], rtol=1e-6)
+        for k, (indices, values, scale) in enumerate(entries):
+            column = matrix[:, k].tocoo()
+            order = np.argsort(column.row)
+            np.testing.assert_array_equal(column.row[order], indices)
+            np.testing.assert_array_equal(
+                column.data[order], values.astype(np.float32) * np.float32(scale)
+            )
+        np.testing.assert_array_equal(dij["counts"], [len(e[0]) for e in entries])
+
+    def test_header_only(self, dataset):
+        path = dataset / "synth107_1.dij"
+        header = rd.read_dij_header(path)
+        full = rd.read_dij(path)
+        assert "matrix" not in header
+        for key in ("x", "y", "energy", "scale", "counts"):
+            np.testing.assert_array_equal(header[key], full[key])
+
+    def test_info_mismatch(self, tmp_path):
+        path = tmp_path / "x.dij"
+        write_dij(path, [(0.0, 0.0, 6.0)], dij_entries(1, 3))
+        info = np.fromfile(str(path) + ".info", "<i4")
+        info[1] += 1
+        info.tofile(str(path) + ".info")
+        with pytest.raises(ValueError, match="do not match"):
+            rd.read_dij(path, str(path) + ".info")
+        rd.read_dij(path)
+
+    def test_info_shape_mismatch(self, tmp_path):
+        path = tmp_path / "x.dij"
+        write_dij(path, [(0.0, 0.0, 6.0)], dij_entries(1, 3))
+        np.asarray([2, 0, 0], "<i4").tofile(str(path) + ".info")
+        with pytest.raises(ValueError):
+            rd.read_dij(path, str(path) + ".info")
+
+    @pytest.mark.parametrize("cut", [-3, -100, 20])
+    def test_truncated(self, dataset, tmp_path, cut):
+        data = (dataset / "synth107_1.dij").read_bytes()
+        path = tmp_path / "t.dij"
+        path.write_bytes(data[:cut])
+        for reader in (rd.read_dij, rd.read_dij_header):
+            with pytest.raises(ValueError, match="truncated|too short"):
+                reader(path)
+
+    def test_trailing_data(self, dataset, tmp_path):
+        path = tmp_path / "t.dij"
+        path.write_bytes((dataset / "synth107_1.dij").read_bytes() + b"\0\0")
+        with pytest.raises(ValueError, match="unexpected bytes"):
+            rd.read_dij(path)
+
+    def test_unsorted_indices(self, tmp_path):
+        path = tmp_path / "u.dij"
+        indices, values, scale = dij_entries(1, 5)[0]
+        write_dij(path, [(0.0, 0.0, 6.0)], [(indices[::-1].copy(), values, scale)], info=False)
+        with pytest.raises(ValueError, match="strictly increasing"):
+            rd.read_dij(path)
+
+    def test_empty_beamlet(self, tmp_path):
+        path = tmp_path / "e.dij"
+        empty = (np.empty(0, "<u4"), np.empty(0, "<u2"), np.float32(1.0))
+        entries = [dij_entries(1, 1)[0], empty, dij_entries(2, 2)[1]]
+        write_dij(path, [(0.0, 0.0, 6.0)] * 3, entries)
+        dij = rd.read_dij(path, str(path) + ".info")
+        assert dij["matrix"].getnnz(axis=0).tolist() == [30, 0, 40]
+
+
+def _dij_folder(dataset, folder, steering=("synth107.pln", "synth107_1.stf", "synth107_1.bwf")):
+    folder.mkdir()
+    for name in ("synth000.hed", "synth000.hed.xml", "synth000.ctx", *steering):
+        (folder / name).write_bytes((dataset / name).read_bytes())
+    return folder
+
+
+class TestDij:
+    def test_columns_follow_the_bixel_order_of_the_stf(self, importer, ct):
+        imported = importer.load_plan("107", ct=ct)
+        dij = importer.load_dij("107", ct=ct, imported=imported)
+        assert isinstance(dij, Dij)
+        entries = dij_entries(3, 107)
+        order = imported["info"]["orders"][0]
+        assert order.tolist() == [0, 2, 1]
+        matrix = dij.physical_dose.flat[0]
+        fractions = imported["pln"].num_of_fractions
+        for column, row in enumerate(order):
+            indices, values, scale = entries[row]
+            expected = values.astype(np.float32) * np.float32(scale) / np.float32(fractions)
+            found = matrix[:, column].tocoo()
+            sort = np.argsort(found.row)
+            np.testing.assert_array_equal(found.row[sort], indices)
+            np.testing.assert_allclose(found.data[sort], expected, rtol=1e-6)
+
+    def test_structure(self, importer, ct):
+        dij = importer.load_dij("107", ct=ct)
+        assert dij.num_of_beams == 1
+        assert dij.total_num_of_bixels == 3
+        assert dij.beam_num.tolist() == [0, 0, 0]
+        assert dij.ray_num.tolist() == [0, 0, 1]
+        assert dij.bixel_num.tolist() == [0, 1, 0]
+        assert dij.physical_dose.flat[0].dtype == np.float32
+        assert dij.dose_grid == dij.ct_grid
+        assert tuple(dij.dose_grid.dimensions) == (DIM_X, DIM_Y, DIM_Z)
+        np.testing.assert_allclose(
+            [dij.dose_grid.resolution[a] for a in "xyz"], [PS, PS, DZ], rtol=1e-6
+        )
+
+    def test_forward_dose_is_the_total_dose_of_the_files(self, importer, ct):
+        imported = importer.load_plan("107", ct=ct, load_dij=True)
+        dij = imported["dij"]
+        weights = imported["result"].fluence
+        np.testing.assert_allclose(weights, [1.0, 3.0, 2.0])
+        expected = np.zeros(DIM_X * DIM_Y * DIM_Z)
+        for k, (indices, values, scale) in enumerate(dij_entries(3, 107)):
+            expected[indices] += (
+                np.float32(k + 1.0) * values.astype(np.float32) * np.float32(scale)
+            )
+        fractions = imported["pln"].num_of_fractions
+        assert fractions == 5
+        result = dij.compute_result_ct_grid(weights, num_of_fractions=fractions)
+        dose = sitk.GetArrayFromImage(result.physical_dose.values).ravel()
+        np.testing.assert_allclose(dose, expected, rtol=1e-5)
+
+    def test_load_data_does_not_load_the_dij(self, importer):
+        assert "dij" not in importer.load_data("107")
+        assert "dij" not in importer.load_plan("107")
+
+    def test_missing_field(self, importer, ct):
+        with pytest.raises(ValueError, match=r"No \.dij file for field\(s\) \[2\]"):
+            importer.load_dij("105", ct=ct)
+
+    def test_grid_mismatch(self, dataset, tmp_path):
+        folder = _dij_folder(dataset, tmp_path / "grid")
+        data = bytearray((dataset / "synth107_1.dij").read_bytes())
+        data[32:36] = np.int32(DIM_X + 1).tobytes()
+        (folder / "synth107_1.dij").write_bytes(bytes(data))
+        with pytest.raises(ValueError, match="differs from the CT grid"):
+            VoxelplanImporter(folder).load_dij("107")
+
+    def test_position_and_count_mismatch(self, dataset, tmp_path):
+        folder = _dij_folder(dataset, tmp_path / "pos")
+        rows = [(0.0, 0.0, 6.0), (10.0, 0.0, 6.0), (0.0, 0.0, 7.0)]
+        write_dij(folder / "synth107_1.dij", rows, dij_entries(3, 107))
+        with pytest.raises(ValueError, match="positions differ"):
+            VoxelplanImporter(folder).load_dij("107")
+        write_dij(folder / "synth107_1.dij", rows[:2], dij_entries(2, 107))
+        with pytest.raises(ValueError, match="2 beamlets"):
+            VoxelplanImporter(folder).load_dij("107")
+
+
+# ---------------------------------------------------------------------- dij isocenter
+
+TRUE_ISO = np.array([-10.0, -33.0, -1.0])
+TARGET_WORLD = np.array(ISO_IMAGE) + OFFSET
+DATA_ROOT = Path("U:/E0404/data")
+
+
+@pytest.fixture(scope="module")
+def lines(tmp_path_factory):
+    folder = write_dataset(tmp_path_factory.mktemp("voxelplan_lines"))
+    write_dij_only_plan(folder, TRUE_ISO)
+    write_dij_only_plan(folder, TRUE_ISO, number="112", with_pln=False)
+    return folder
+
+
+def _isocenters(imported):
+    return np.array([beam.iso_center for beam in imported["stf"].beams])
+
+
+def _line_inputs(folder):
+    importer = VoxelplanImporter(folder)
+    files = next(p["files"] for p in importer.list_plans() if p["plan"] == "111")
+    return files["dij"], importer.load_ct().cube_hu
+
+
+class TestDijIsocenter:
+    def test_estimate(self, lines):
+        dij_files, image = _line_inputs(lines)
+        iso, rms = dij_isocenter(dij_files, image, {1: (0.0, 0.0), 2: (90.0, 0.0)})
+        np.testing.assert_allclose(iso, TRUE_ISO, atol=1.5)
+        assert rms < 2.0
+
+    def test_wrong_angles_do_not_fit(self, lines):
+        dij_files, image = _line_inputs(lines)
+        _, rms = dij_isocenter(dij_files, image, {1: (0.0, 0.0), 2: (270.0, 0.0)})
+        assert rms > 3.0
+
+    def test_single_field_is_not_determined(self, lines):
+        dij_files, image = _line_inputs(lines)
+        with pytest.raises(ValueError, match="two fields"):
+            dij_isocenter(dij_files, image, {1: (0.0, 0.0)})
+
+    def test_auto_takes_the_dij_isocenter_and_warns(self, lines):
+        importer = VoxelplanImporter(lines)
+        with pytest.warns(UserWarning, match=r"computed around .* from the target point"):
+            imported = importer.load_plan("111")
+        np.testing.assert_allclose(_isocenters(imported), [TRUE_ISO] * 2, atol=1.5)
+        assert imported["info"]["isocenter"]["source"] == "dij"
+        assert any("computed around" in note for note in imported["info"]["notes"])
+        assert imported["pln"].prop_stf["iso_center"][0] == pytest.approx(
+            imported["stf"].beams[0].iso_center.tolist()
+        )
+
+    def test_pln_keeps_the_target_point(self, lines):
+        importer = VoxelplanImporter(lines)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            imported = importer.load_plan("111", isocenter="pln")
+        np.testing.assert_allclose(_isocenters(imported), [TARGET_WORLD] * 2)
+        assert imported["info"]["isocenter"]["source"] == "pln"
+
+    def test_explicit_vector_and_dij_mode(self, lines):
+        importer = VoxelplanImporter(lines)
+        imported = importer.load_plan("111", isocenter=[1.0, 2.0, 3.0])
+        np.testing.assert_allclose(_isocenters(imported), [[1.0, 2.0, 3.0]] * 2)
+        with pytest.raises(ValueError, match="vector"):
+            importer.load_plan("111", isocenter=[1.0, 2.0])
+        with pytest.raises(ValueError, match="Unknown isocenter"):
+            importer.load_plan("111", isocenter="nope")
+        found = importer.load_plan("111", isocenter="dij")
+        np.testing.assert_allclose(_isocenters(found), [TRUE_ISO] * 2, atol=1.5)
+
+    def test_dij_mode_needs_a_dij(self, importer, ct):
+        with pytest.raises(ValueError, match="no .dij files"):
+            importer.load_plan("108", ct=ct, isocenter="dij")
+
+    def test_plans_without_dij_use_the_target_point(self, importer, ct):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            imported = importer.load_plan("108", ct=ct)
+        np.testing.assert_allclose(_isocenters(imported), [TARGET_WORLD] * 2)
+
+    def test_the_estimate_is_cached(self, lines, monkeypatch):
+        from pyRadPlan.io.voxelplan import _import_plan as ip  # noqa: PLC0415
+
+        calls = []
+        original = ip.dij_isocenter
+        monkeypatch.setattr(
+            ip, "dij_isocenter", lambda *a, **k: calls.append(1) or original(*a, **k)
+        )
+        importer = VoxelplanImporter(lines)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            importer.load_plan("111")
+            importer.load_plan("111", machine="Generic")
+        assert len(calls) == 1
+
+    def test_dij_within_tolerance_snaps_to_the_target_point(self, tmp_path):
+        folder = write_dataset(tmp_path)
+        write_dij_only_plan(folder, TARGET_WORLD + [0.5, -0.4, 0.6])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            imported = VoxelplanImporter(folder).load_plan("111")
+        np.testing.assert_allclose(_isocenters(imported), [TARGET_WORLD] * 2)
+        assert imported["info"]["isocenter"]["source"] == "pln"
+
+    @staticmethod
+    def _select(estimate, pln_path=None):
+        pln = rd.read_pln(pln_path) if pln_path else None
+        notes = []
+        isos, info = select_isocenters(
+            [{"number": 1}], pln, OFFSET, None, "auto", lambda: estimate, notes, "x"
+        )
+        return isos, info, notes
+
+    def test_selection_snaps_to_the_world_origin(self, dataset):
+        estimate = (np.array([0.8, -0.5, 1.0]), 0.5)
+        with pytest.warns(UserWarning, match=r"around \(0.0, 0.0, 0.0\) mm"):
+            isos, info, _ = self._select(estimate, dataset / "synth105.pln")
+        np.testing.assert_array_equal(isos[0], np.zeros(3))
+        assert info["source"] == "origin"
+
+    def test_selection_with_an_uncertain_estimate_keeps_the_pln(self, dataset):
+        estimate = (np.array([5.0, 5.0, 5.0]), 4.0)
+        with pytest.warns(UserWarning, match="uncertain"):
+            isos, info, _ = self._select(estimate, dataset / "synth105.pln")
+        np.testing.assert_allclose(isos[0], TARGET_WORLD)
+        assert info["source"] == "pln"
+
+    def test_selection_without_pln_uses_the_estimate(self):
+        isos, info, notes = self._select((np.array([5.0, 6.0, 7.0]), 1.0))
+        np.testing.assert_allclose(isos[0], [5.0, 6.0, 7.0])
+        assert info["source"] == "dij" and notes
+
+
+class TestDijOnlyPlan:
+    def test_steering_from_the_dij_header(self, lines):
+        importer = VoxelplanImporter(lines)
+        with pytest.warns(UserWarning, match="computed around"):
+            imported = importer.load_plan("111")
+        beams = imported["stf"].beams
+        assert [b.gantry_angle for b in beams] == pytest.approx([0.0, 90.0])
+        assert [sum(len(r.beamlets) for r in b.rays) for b in beams] == [4, 3]
+        assert imported["weights"] is None and imported["result"] is None
+        notes = imported["info"]["notes"]
+        assert any("No weights" in note for note in notes)
+        assert any("taken from the .dij header" in note for note in notes)
+        assert imported["pln"].radiation_mode == "photons"
+        assert imported["info"]["fields"] == [1, 2]
+
+    def test_without_pln(self, lines):
+        importer = VoxelplanImporter(lines)
+        imported = importer.load_plan("112")
+        assert imported["info"]["isocenter"]["source"] == "dij"
+        np.testing.assert_allclose(_isocenters(imported), [TRUE_ISO] * 2, atol=1.5)
+        assert imported["pln"].num_of_fractions == 1
+        assert [b.gantry_angle for b in imported["stf"].beams] == pytest.approx([0.0, 90.0])
+
+    def test_pln_angle_wins_over_the_header(self, tmp_path):
+        folder = write_dataset(tmp_path)
+        write_dij_only_plan(folder, TRUE_ISO, pln_gantries=(10.0, 90.0))
+        with pytest.warns(UserWarning, match="differs from the pln angle"):
+            imported = VoxelplanImporter(folder).load_plan("111", isocenter="pln")
+        assert imported["stf"].beams[0].gantry_angle == pytest.approx(10.0)
+
+    def test_plans_are_listed_with_steering(self, lines):
+        plans = {p["plan"]: p for p in VoxelplanImporter(lines).list_plans()}
+        assert plans["111"]["has_steering"] and plans["111"]["has_dij"]
+        assert plans["111"]["complete"]
+        assert plans["112"]["has_steering"] and not plans["112"]["complete"]
+
+    def test_dij_columns_match_the_stf(self, lines):
+        importer = VoxelplanImporter(lines)
+        ct = importer.load_ct()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            imported = importer.load_plan("111", ct=ct)
+            dij = importer.load_dij("111", ct=ct, imported=imported)
+        assert dij.total_num_of_bixels == 7
+        assert dij.beam_num.tolist() == [0, 0, 0, 0, 1, 1, 1]
+        matrix = dij.physical_dose.flat[0]
+        info = imported["info"]
+        expected = []
+        for k, number in enumerate(info["fields"]):
+            header = rd.read_dij_header(lines / f"synth111_{number}.dij")
+            expected += [int(header["counts"][row]) for row in info["orders"][k]]
+        assert matrix.getnnz(axis=0).tolist() == expected
+
+    def test_bwf_rows_are_checked_against_the_dij(self, dataset, tmp_path):
+        steering = ("synth108.pln", "synth108_1.bwf", "synth108_2.bwf")
+        folder = _dij_folder(dataset, tmp_path / "bwf", steering=steering)
+        rows = [(0.0, 0.0, 6.0), (5.0, 0.0, 6.0)]
+        write_dij(folder / "synth108_1.dij", rows, dij_entries(2, 108))
+        with pytest.warns(UserWarning, match="do not match the bwf rows"):
+            imported = VoxelplanImporter(folder).load_plan("108")
+        assert imported["weights"] is not None
+
+
+@pytest.mark.skipif(not (DATA_ROOT / "PatA1").is_dir(), reason="real KonRad data not available")
+class TestRealData:
+    def test_pata1_dij_isocenter_is_the_world_origin(self):
+        importer = VoxelplanImporter(DATA_ROOT / "PatA1")
+        with pytest.warns(UserWarning, match=r"computed around \(0.0, 0.0, 0.0\) mm"):
+            imported = importer.load_plan(101)
+        info = imported["info"]["isocenter"]
+        assert info["source"] == "origin" and info["rms"] < 3.0
+        np.testing.assert_allclose(info["dij_estimate"], np.zeros(3), atol=2.0)
+        np.testing.assert_array_equal(_isocenters(imported), np.zeros((7, 3)))
+
+    def test_dij_only_plan(self):
+        if not (DATA_ROOT / "hn-20").is_dir():
+            pytest.skip("hn-20 not available")
+        importer = VoxelplanImporter(DATA_ROOT / "hn-20")
+        with pytest.warns(UserWarning, match="computed around"):
+            imported = importer.load_plan(101)
+        gantries = [b.gantry_angle for b in imported["stf"].beams]
+        assert gantries == pytest.approx([0, 50, 80, 155, 205, 280, 310])
+        assert imported["weights"] is None
+
+
 # ---------------------------------------------------------------------- dose
 
 
@@ -718,6 +1110,30 @@ class TestScan:
         assert plans["105"]["complete"] and plans["105"]["has_dose"]
         assert plans["108"]["has_steering"] and plans["108"]["complete"]
         assert not plans["109"]["complete"]
+
+    def test_classify_dij(self):
+        info = classify_file("PatA1101_1.dij")
+        assert (info["role"], info["kind"], info["num"], info["field"]) == (
+            "field",
+            "dij",
+            "101",
+            "1",
+        )
+        info = classify_file("PatA1101_12.dij.info")
+        assert (info["role"], info["kind"], info["field"]) == ("field", "dij.info", "12")
+
+    def test_dij_files_of_a_plan(self, dataset):
+        plans = list_patients(dataset)[0]["plans"]
+        assert list(plans["107"]["dij"]) == [1] and list(plans["107"]["dij_info"]) == [1]
+        assert plans["107"]["dij"][1].endswith("synth107_1.dij")
+        assert plans["107"]["dij_info"][1].endswith("synth107_1.dij.info")
+        assert plans["108"]["dij"] == {}
+
+    def test_list_plans_has_dij(self, importer):
+        plans = {p["plan"]: p for p in importer.list_plans()}
+        assert plans["107"]["has_dij"]
+        assert not plans["105"]["has_dij"]
+        assert not plans["108"]["has_dij"]
 
     def test_handles_directory(self, dataset, cube_only, tmp_path):
         assert VoxelplanImporter.handles_directory(dataset)
@@ -1002,6 +1418,29 @@ _DATA = Path(os.environ.get("PYRADPLAN_VOXELPLAN_DATA", "U:/E0404/data/quasimodo
 @pytest.fixture(scope="module")
 def real():
     return VoxelplanImporter(_DATA, patient="quasimodo")
+
+
+_PATA1 = Path("U:/E0404/data/PatA1")
+
+
+@pytest.mark.skipif(not _PATA1.is_dir(), reason="PatA1 example data not available")
+class TestPatA1Dij:
+    def test_header_matches_the_bwf_and_the_walk_ends_at_the_file_end(self):
+        header = rd.read_dij_header(_PATA1 / "PatA1101_1.dij")
+        bwf = rd.read_bwf(_PATA1 / "PatA1101_1.bwf")
+        assert header["n_beamlets"] == 595 == len(bwf["x"])
+        np.testing.assert_allclose(header["x"], bwf["x"], atol=1e-3)
+        np.testing.assert_allclose(header["y"], bwf["y"], atol=1e-3)
+        assert header["shape"] == (215, 152, 163)
+        info = rd.read_dij_info(_PATA1 / "PatA1101_1.dij.info")
+        np.testing.assert_array_equal(info.sum(axis=0), header["counts"])
+        size = (_PATA1 / "PatA1101_1.dij").stat().st_size
+        assert size == 52 + 20 * 595 + 6 * int(header["counts"].sum())
+
+    def test_scan(self):
+        plan = list_patients(_PATA1)[0]["plans"]["101"]
+        assert sorted(plan["dij"]) == sorted(plan["bwf"]) == [1, 2, 3, 4, 5, 6, 7]
+        assert sorted(plan["dij_info"]) == sorted(plan["dij"])
 
 
 @pytest.mark.skipif(not _DATA.is_dir(), reason="Voxelplan example data not available")

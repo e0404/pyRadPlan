@@ -112,6 +112,8 @@ Which file feeds which pyRadPlan object
        (always ``PHOTON``); the mode is inferred from the stf energies.
    * - Weights / :class:`~pyRadPlan.result.PlanResult`
      - ``.bwf``, only if it matches the stf exactly
+   * - :class:`~pyRadPlan.dij.Dij`
+     - ``_<n>.dij`` (+ ``.dij.info``), only on request (large)
    * - Doses
      - ``_dc.h5`` / ``_bc_dc.h5`` / ``_wc_dc.h5`` (nominal, best and worst case, in Gy) or
        ``.hed`` + ``.dos``
@@ -531,6 +533,119 @@ files match every ``.bwf`` position by position and borrows these with a warning
 with only ``.bwf`` files is rebuilt from the beamlet positions with the energy and angles of
 the ``.pln``.
 
+``.dij`` dose influence matrices (per field)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``S_<n>.dij`` holds the sparse dose influence matrix of field *n* and ``S_<n>.dij.info`` the
+number of its non-zero entries per CT slice. Both are little endian binary files (reverse
+engineered and verified on PatA1).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Part
+     - Content
+   * - Header (52 bytes)
+     - ``float32[8]`` (``-gantry``, couch?, collimator?, bixel width x and y, 0, 0, 0; kept
+       raw), ``int32`` nx, ny, nz (the CT grid, x fastest), ``int32`` number of beamlets,
+       ``float32`` ``-1``
+   * - Per beamlet (in the order of the ``.bwf`` / ``.stf`` rows)
+     - ``float32`` energy, ``float32`` x, ``float32`` y (as in the ``.bwf``), ``int32``
+       entry count *m*, ``float32`` scale, then *m* entries of ``uint32`` voxel index
+       (``x + nx * (y + ny * z)``, strictly increasing) and ``uint16`` value
+   * - ``.dij.info``
+     - ``int32`` number of beamlets, then ``int32`` counts of shape ``(n_slices, n_beamlets)``
+
+The dose of an entry is ``value * scale``, in Gy per unit ``.bwf`` weight **for the whole
+course**: the sum over all fields and beamlets of ``weight * value * scale`` equals the dose
+of KonRad (verified on PatA1 against its dose cube). The blocks end exactly at the end of the
+file; the reader raises a ``ValueError`` otherwise. A field is 100 to 200 MB (PatA1: 33
+million entries), a whole plan several GB.
+
+:meth:`~pyRadPlan.io.VoxelplanImporter.load_dij` (or ``load_plan(..., load_dij=True)``)
+returns a :class:`~pyRadPlan.dij.Dij`:
+
+* every field of the plan needs a ``.dij`` (no subsets: the matrix must belong to the whole
+  steering information);
+* the columns follow the bixel order of the imported steering information, i.e. the order of
+  its weights. For photons this is the row order of the files; for particle plans the rows are
+  grouped into rays, which permutes the columns. The beamlet positions and the number of
+  beamlets of every ``.dij`` are checked against the rows of the steering information (a
+  ``ValueError`` names the field);
+* the grid is the CT grid (also the dose grid); a ``.dij`` with other dimensions raises a
+  ``ValueError`` (no resampling);
+* the dij holds the dose **per fraction**: the values are divided by the number of fractions
+  of the plan (``dose_convention="total"``), so the ``.bwf`` weights as fluence give KonRad's
+  total dose, and ``Dij.compute_result_ct_grid(weights, num_of_fractions=pln.num_of_fractions)``
+  reproduces it;
+* the values are ``float32`` with ``int32`` indices; building the matrix needs about twice its
+  size in memory. ``load_data`` does not load it; the GUI import dialog offers it as an
+  unchecked option with the size of the files.
+
+``pyRadPlan.io.voxelplan._readers.read_dij`` and ``read_dij_header`` (header and beamlet
+blocks without the entries, for cheap checks) read a single file.
+
+.. _voxelplan_isocenter:
+
+Isocenter of a ``.dij``
+^^^^^^^^^^^^^^^^^^^^^^^
+
+The ``.dij`` header holds no isocenter, and KonRad does not always compute a matrix around the
+``Target Point`` of the ``.pln``. For PatA1 (plan 101, seven photon fields) the forward dose of
+a field correlates with the dose of its ``.dij`` at r = -0.23 to 0.44 with the target point of
+the ``.pln`` (world (-2.6, 62.7, 10.6) mm), but at r = 0.96 to 0.98 around the DICOM world
+origin (0, 0, 0). For hn-20 (a plan with ``.dij`` only) the target point is at (-2.1, -6.3, 0)
+and the matrices were computed around the origin as well. For the quasimodo plans (no ``.dij``)
+the target point of the ``.pln`` is right.
+
+The importer therefore estimates the isocenter from the ``.dij`` files
+(``pyRadPlan.io.voxelplan.dij_isocenter``). The dose of a beamlet lies on a line through the
+source, the line of the beamlet at the BEV position ``(x, y)`` passes through
+``isocenter + offset(x, y, gantry, couch)``. For the 12 beamlets closest to the beam axis of
+every field the voxels with more than 60% of the maximum are fitted by a weighted line, and
+the isocenter follows from a linear least squares problem. The result is reported with the rms
+distance of the lines (PatA1: isocenter (-0.9, 0.0, -0.1) mm, rms 1.0 mm; hn-20: (-0.1, 0.2,
+0.0) mm, rms 0.7 mm; with the opposite lateral sign the rms is 10 to 13 mm). The estimate needs
+at least two fields and reads about 100 small blocks per field (seconds over a network share);
+the importer keeps it per plan.
+
+``load_plan(..., isocenter=...)`` chooses the isocenter of the beams:
+
+``"auto"`` (default)
+    Plans with ``.dij`` files for their fields: the target point of the ``.pln`` if the
+    estimate lies within 2 mm of it, else the world origin if the estimate lies within 2 mm of
+    it, else the estimate. If the result differs from the target point by more than 2 mm, a
+    warning (shown in the GUI) and a note in ``info["notes"]`` say so. An estimate with an rms
+    above 3 mm keeps the target point (with a warning), and an estimate that is not possible (a
+    single field) is only noted. Plans without ``.dij`` use the target point, as before.
+``"pln"``
+    The target points of the ``.pln`` (one per field).
+``"dij"``
+    The estimate (``ValueError`` without ``.dij`` files).
+a 3-vector
+    The isocenter in world (LPS) coordinates in mm, for all beams.
+
+``info["isocenter"]`` holds the ``mode``, the ``source`` (``"pln"``, ``"origin"``, ``"dij"``,
+``"explicit"``), the estimate and its rms.
+
+``.dij``-only plans
+^^^^^^^^^^^^^^^^^^^
+
+About 35 KonRad folders (cervix, hn, prostate and others) have ``S_<n>.dij`` files but neither
+``.stf`` nor ``.bwf``. The header is then the only steering information: a field without
+``.stf`` and without ``.bwf`` takes its beamlets (``x``, ``y``, energy) from the ``.dij`` and
+its gantry angle from the first header float as ``(-header[0]) mod 360`` (PatA1: header -50 for
+gantry 50; hn-20: 0, 50, 80, 155, 205, 280, 310 as in the ``.pln``). The pln angle is
+preferred; a difference of more than 0.5 degree is warned about. The second header float is
+probably the couch angle; it is 0 in all data seen and is only used (with a warning, its sign
+is unverified) if it is non-zero and the ``.pln`` has no angle. Such plans import without
+weights; ``load_dij`` gives the matrix and the bixel order of the imported steering information,
+and ``has_steering`` is true for them in ``list_plans()`` and in the GUI catalog. For
+photon plans with ``.bwf`` and ``.dij`` the ``.bwf`` rows are kept and compared with the
+``.dij`` (a warning if they differ); a particle plan with ``.bwf`` and ``.dij`` but no ``.stf``
+takes the rows and energies of the ``.dij``.
+
 ``.dvh`` reference DVHs
 ^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -579,6 +694,12 @@ Machine ``siemens`` (protons)
     and ``protons_HITgantry``), at about every second HIT energy. Pass such a machine with
     ``machine=`` and ``energy_tolerance=0.5``. With pyRadPlan's Generic proton machine, the
     energies deviate by up to about 3 MeV (``energy_tolerance=5`` is needed).
+
+Isocenter of the dose influence matrices
+    Verified on PatA1 and hn-20 (see :ref:`voxelplan_isocenter`): the ``.dij`` files were
+    computed around the world origin, not the target point of the ``.pln``. The isocenter
+    estimate has a precision of about 1 mm and needs two or more fields with a ``.dij``; the
+    couch angle of ``.dij``-only plans is unverified (always 0 in the data seen).
 
 Forward dose with KonRad weights
     The forward dose of plan 108 with the KonRad weights correlates with KonRad's ``_dc.h5`` at

@@ -582,6 +582,174 @@ def read_bwf(path) -> dict:
     return out
 
 
+_DIJ_HEADER = np.dtype([("floats", "<f4", 8), ("shape", "<i4", 3), ("n", "<i4"), ("flag", "<f4")])
+_DIJ_BLOCK = np.dtype(
+    [("energy", "<f4"), ("x", "<f4"), ("y", "<f4"), ("m", "<i4"), ("scale", "<f4")]
+)
+_DIJ_ENTRY = np.dtype([("index", "<u4"), ("value", "<u2")])
+
+
+def _dij_header(f, path) -> dict:
+    raw = f.read(_DIJ_HEADER.itemsize)
+    if len(raw) < _DIJ_HEADER.itemsize:
+        raise ValueError(f"{path}: file too short for a .dij header.")
+    head = np.frombuffer(raw, _DIJ_HEADER)[0]
+    shape = tuple(int(v) for v in head["shape"])
+    if min(shape) < 1 or head["n"] < 0:
+        raise ValueError(
+            f"{path}: invalid .dij header (shape {shape}, {int(head['n'])} beamlets)."
+        )
+    floats = head["floats"].astype(float)
+    return {
+        "header": floats,
+        "angles": floats[:3],
+        "bixel_width": (float(floats[3]), float(floats[4])),
+        "shape": shape,
+        "n_beamlets": int(head["n"]),
+    }
+
+
+def _walk_dij_blocks(f, path, n_beamlets: int, read_entries: bool):
+    """Yield ``(block, indices, values)`` of each beamlet; entries are skipped if not read."""
+    size = os.fstat(f.fileno()).st_size
+    for k in range(n_beamlets):
+        raw = f.read(_DIJ_BLOCK.itemsize)
+        if len(raw) < _DIJ_BLOCK.itemsize:
+            raise ValueError(f"{path}: truncated in the header of beamlet {k}.")
+        block = np.frombuffer(raw, _DIJ_BLOCK)[0]
+        count = int(block["m"])
+        nbytes = count * _DIJ_ENTRY.itemsize
+        if count < 0 or f.tell() + nbytes > size:
+            raise ValueError(f"{path}: truncated in the entries of beamlet {k}.")
+        if read_entries:
+            yield block, np.fromfile(f, _DIJ_ENTRY, count)
+        else:
+            f.seek(nbytes, os.SEEK_CUR)
+            yield block, None
+    if f.tell() != size:
+        raise ValueError(
+            f"{path}: {size - f.tell()} unexpected bytes after the last of {n_beamlets} beamlets."
+        )
+
+
+def _dij_beamlets(blocks: list) -> dict:
+    table = np.array([b.item() for b in blocks], dtype=_DIJ_BLOCK)
+    return {
+        "energy": table["energy"].astype(float),
+        "x": table["x"].astype(float),
+        "y": table["y"].astype(float),
+        "scale": table["scale"],
+        "counts": table["m"].astype(np.int64),
+    }
+
+
+def read_dij_header(path) -> dict:
+    """Read the header and the beamlet block headers of a ``.dij`` without its entries.
+
+    Returns
+    -------
+    dict
+        ``header`` (the 8 raw floats), ``angles``, ``bixel_width`` ``(dx, dy)``, ``shape``
+        ``(nx, ny, nz)``, ``n_beamlets``, and per beamlet ``energy``, ``x``, ``y``, ``scale``
+        and ``counts`` (number of entries). The walk checks that the blocks end at the end
+        of the file.
+
+    Raises
+    ------
+    ValueError
+        If the file is truncated or has trailing data.
+    """
+    path = os.fspath(path)
+    with open(path, "rb") as f:
+        out = _dij_header(f, path)
+        blocks = [b for b, _ in _walk_dij_blocks(f, path, out["n_beamlets"], False)]
+    return {**out, **_dij_beamlets(blocks)}
+
+
+def read_dij_info(path) -> np.ndarray:
+    """Read a ``.dij.info``: the entry counts as ``(n_slices, n_beamlets)`` int32 array."""
+    raw = np.fromfile(path, "<i4")
+    if raw.size < 1 or raw[0] < 1 or (raw.size - 1) % raw[0]:
+        raise ValueError(f"{os.fspath(path)}: malformed .dij.info.")
+    return raw[1:].reshape(-1, int(raw[0]))
+
+
+def read_dij(path, info_path=None) -> dict:
+    """Read a ``.dij`` dose influence matrix of one field.
+
+    Parameters
+    ----------
+    path : str or os.PathLike
+        The ``.dij`` file.
+    info_path : str or os.PathLike, optional
+        The ``.dij.info``; if given, the entry counts of every beamlet in every slice are
+        verified against the file.
+
+    Returns
+    -------
+    dict
+        As :func:`read_dij_header` and ``matrix``, a ``scipy.sparse.csc_matrix`` of float32
+        values (``scale`` applied, Gy per unit beamlet weight) with ``nx * ny * nz`` rows
+        (x fastest) and one column per beamlet in the order of the file.
+
+    Raises
+    ------
+    ValueError
+        If the file is truncated, has unsorted or out-of-range voxel indices or does not match
+        the ``.dij.info``.
+    """
+    import scipy.sparse as sp  # noqa: PLC0415
+
+    path = os.fspath(path)
+    with open(path, "rb") as f:
+        out = _dij_header(f, path)
+        n = out["n_beamlets"]
+        blocks, indices, values = [], [], []
+        for block, entries in _walk_dij_blocks(f, path, n, True):
+            blocks.append(block)
+            indices.append(entries["index"])
+            values.append(entries["value"].astype(np.float32) * block["scale"])
+    beamlets = _dij_beamlets(blocks)
+    n_voxels = int(np.prod(out["shape"], dtype=np.int64))
+    index = np.concatenate(indices) if indices else np.empty(0, np.uint32)
+    if index.size and int(index.max()) >= n_voxels:
+        raise ValueError(f"{path}: voxel index outside the {out['shape']} grid.")
+    indptr = np.concatenate([[0], np.cumsum(beamlets["counts"])])
+    starts = np.zeros(index.size, dtype=bool)
+    starts[indptr[:-1][beamlets["counts"] > 0]] = True
+    if index.size > 1 and np.any((np.diff(index.astype(np.int64)) <= 0) & ~starts[1:]):
+        raise ValueError(f"{path}: voxel indices are not strictly increasing within a beamlet.")
+    data = np.concatenate(values) if values else np.empty(0, np.float32)
+    matrix = sp.csc_matrix(
+        (
+            data,
+            index.astype(np.int32),
+            indptr.astype(np.int64 if index.size > 2**31 - 1 else np.int32),
+        ),
+        shape=(n_voxels, n),
+    )
+    if info_path is not None:
+        _check_dij_info(path, info_path, out["shape"], index, indptr)
+    return {**out, **beamlets, "matrix": matrix}
+
+
+def _check_dij_info(path, info_path, shape, index: np.ndarray, indptr: np.ndarray) -> None:
+    counts = read_dij_info(info_path)
+    n_slices, n = counts.shape
+    if n_slices != shape[2] or n != len(indptr) - 1:
+        raise ValueError(
+            f"{os.fspath(info_path)}: {n_slices} slices x {n} beamlets, but {os.fspath(path)} "
+            f"has {shape[2]} slices x {len(indptr) - 1} beamlets."
+        )
+    column = np.repeat(np.arange(n), np.diff(indptr))
+    slice_of = index.astype(np.int64) // (shape[0] * shape[1])
+    found = np.bincount(slice_of * n + column, minlength=n_slices * n).reshape(n_slices, n)
+    if not np.array_equal(found, counts):
+        raise ValueError(
+            f"{os.fspath(info_path)}: the entry counts do not match {os.fspath(path)}."
+        )
+
+
 def read_dvh(path) -> dict:
     """Read a ``.dvh`` reference file.
 

@@ -355,6 +355,41 @@ def _machine_energies():
     return float(energies[10]), float(energies[20])
 
 
+def dij_entries(count, seed):
+    """Deterministic ``(indices, values, scale)`` of *count* beamlets on the synthetic CT grid."""
+    rng = np.random.default_rng(seed)
+    n_voxels = DIM_X * DIM_Y * DIM_Z
+    entries = []
+    for k in range(count):
+        indices = np.sort(rng.choice(n_voxels, 30 + 10 * k, replace=False)).astype("<u4")
+        values = rng.integers(1, 60000, indices.size).astype("<u2")
+        entries.append((indices, values, np.float32(1e-3 * (k + 1))))
+    return entries
+
+
+def write_dij(path, rows, entries, header=(-50.0, 0.0, 0.0, 5.0, 5.0, 0.0, 0.0, 0.0), info=True):
+    """Write a ``.dij`` (and ``.dij.info``) of beamlets ``rows = [(x, y, energy), ...]``."""
+    shape = (DIM_X, DIM_Y, DIM_Z)
+    path = str(path)
+    with open(path, "wb") as f:
+        f.write(np.asarray(header, "<f4").tobytes())
+        f.write(np.asarray([*shape, len(rows)], "<i4").tobytes())
+        f.write(np.float32(-1.0).tobytes())
+        for (x, y, energy), (indices, values, scale) in zip(rows, entries):
+            f.write(np.asarray([energy, x, y], "<f4").tobytes())
+            f.write(np.int32(indices.size).tobytes())
+            f.write(np.float32(scale).tobytes())
+            packed = np.empty(indices.size, dtype=[("i", "<u4"), ("v", "<u2")])
+            packed["i"], packed["v"] = indices, values
+            f.write(packed.tobytes())
+    if info:
+        counts = np.zeros((DIM_Z, len(rows)), "<i4")
+        for k, (indices, _, _) in enumerate(entries):
+            counts[:, k] = np.bincount(indices // (DIM_X * DIM_Y), minlength=DIM_Z)
+        with open(path + ".info", "wb") as f:
+            f.write(np.int32(len(rows)).tobytes() + counts.tobytes())
+
+
 def _write_plans(folder):
     e1, e2 = _machine_energies()
     w = lambda name, text: (folder / name).write_text(text)  # noqa: E731
@@ -368,6 +403,7 @@ def _write_plans(folder):
     w("synth105_2.stf", _stf(90.0, rows2))
     w("synth105_1.bwf", _bwf(0, [(x, y, i + 1.0) for i, (x, y, _) in enumerate(rows1)]))
     w("synth105_2.bwf", _bwf(1, [(x, y, 10.0 + i) for i, (x, y, _) in enumerate(rows2)]))
+    write_dij(folder / "synth105_1.dij", rows1, dij_entries(len(rows1), 105))
     _write_cube(folder / "synth105_ct.h5", _marker_cube(np.int16))
     _write_cube(folder / "synth105_dc.h5", _marker_cube(np.float32))
     _write_cube(folder / "synth105_bc_dc.h5", _marker_cube(np.float32) * 0.9)
@@ -394,6 +430,7 @@ def _write_plans(folder):
     w("synth107.pln", _pln("107", [(90.0, 0.0, 6.0)]))
     w("synth107_1.stf", _stf(90.0, particle_rows, machine="hcl"))
     w("synth107_1.bwf", _bwf(0, [(x, y, 1.0 + i) for i, (x, y, _) in enumerate(particle_rows)]))
+    write_dij(folder / "synth107_1.dij", particle_rows, dij_entries(3, 107))
 
     w("synth108.pln", _pln("108", [(0.0, 0.0, 6.0), (120.0, 0.0, 6.0)]))
     w("synth108_1.bwf", _bwf(0, [(-5.0, 0.0, 1.0), (0.0, 0.0, 2.0)]))
@@ -415,4 +452,55 @@ def write_dataset(folder):
     (folder / "synth.voi").write_bytes(_label_grid().tobytes())
     _write_voibits(folder / "synth.voibits", _bits_grid())
     _write_plans(folder)
+    return folder
+
+
+def _line_entries(image, beam, order, iso):
+    """Dij entries of the beamlets of a beam: the voxels on each beamlet axis through *iso*."""
+    direction = -np.asarray(beam.source_point, dtype=float)
+    direction /= np.linalg.norm(direction)
+    size = np.asarray(image.GetSize())
+    n_voxels = int(np.prod(size))
+    entries = [None] * len(order)
+    position = 0
+    for ray in beam.rays:
+        for _ in ray.beamlets:
+            origin = np.asarray(iso, dtype=float) + np.asarray(ray.ray_pos, dtype=float)
+            on_line = set()
+            for t in np.arange(-80.0, 80.0, 0.5):
+                point = tuple(float(v) for v in origin + t * direction)
+                index = np.rint(image.TransformPhysicalPointToContinuousIndex(point)).astype(int)
+                if np.all(index >= 0) and np.all(index < size):
+                    on_line.add(int(index[0] + size[0] * (index[1] + size[1] * index[2])))
+            tail = {i + 1 for i in on_line if i + 1 < n_voxels} - on_line
+            indices = np.array(sorted(on_line | tail), dtype="<u4")
+            values = np.where(np.isin(indices, list(on_line)), 60000, 1000).astype("<u2")
+            entries[order[position]] = (indices, values, np.float32(1e-3))
+            position += 1
+    return entries
+
+
+def write_dij_only_plan(folder, iso_world, number="111", pln_gantries=(0.0, 90.0), with_pln=True):
+    """Add a plan of ``.dij`` files only (no stf, no bwf) to a folder written by ``write_dataset``.
+
+    Its fields are those of plan 105 (gantry 0 and 90, the same beamlets), the beamlet lines of
+    the matrices pass through *iso_world* (world coordinates) and the headers hold the gantry
+    angles with the KonRad sign. With ``with_pln`` a ``.pln`` with *pln_gantries* is written.
+    """
+    from pyRadPlan.io.voxelplan import VoxelplanImporter  # noqa: PLC0415
+
+    importer = VoxelplanImporter(folder)
+    ct = importer.load_ct()
+    imported = importer.load_plan("105", ct=ct, isocenter="pln")
+    info = imported["info"]
+    for k, field in enumerate(info["fields"]):
+        x, y = info["rows"][k]
+        entries = _line_entries(ct.cube_hu, imported["stf"].beams[k], info["orders"][k], iso_world)
+        gantry = (0.0, 90.0)[k]
+        header = (-gantry, 0.0, 0.0, 5.0, 5.0, 0.0, 0.0, 0.0)
+        rows = [(float(a), float(b), 6.0) for a, b in zip(x, y)]
+        write_dij(folder / f"synth{number}_{field}.dij", rows, entries, header=header)
+    if with_pln:
+        fields = [(g, 0.0, 6.0) for g in pln_gantries]
+        (folder / f"synth{number}.pln").write_text(_pln(number, fields))
     return folder

@@ -2,8 +2,9 @@
 
 from .._factory import register_importer
 from ._importer import VoxelplanImporter
+from ._isocenter import dij_isocenter
 from ._scan import list_patients
 
 register_importer(VoxelplanImporter)
 
-__all__ = ["VoxelplanImporter", "list_patients"]
+__all__ = ["VoxelplanImporter", "dij_isocenter", "list_patients"]
