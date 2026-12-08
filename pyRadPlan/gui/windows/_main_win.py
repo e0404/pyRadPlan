@@ -75,19 +75,14 @@ class MainWindow(QMainWindow):
         Shared :class:`WorkspaceManager`.  Falls back to the singleton.
     """
 
-    #: Fraction of the default font size used throughout the window, keeping the
-    #: dense control panels readable without crowding.
-    _FONT_SCALE = 0.8
-
     def __init__(self, workspace: Optional[WorkspaceManager] = None) -> None:
         super().__init__()
         self.setWindowTitle("pyRadPlan (NOT FOR CLINICAL USE!)")
         self.setWindowIcon(QIcon(str(asset_path("logos", "pyradplan_logo_skull_square.svg"))))
         self.workspace = workspace or WorkspaceManager.instance()
 
-        # Slightly smaller base font; child widgets inherit it, shrinking both
-        # the text and the controls sized from font metrics by ~10%.
-        self._apply_compact_font()
+        # Font and colors of the web UI; the style sheet follows the light/dark switch.
+        self._apply_web_theme()
 
         # The viewer wires the slice renderer + its control widgets but does not
         # lay them out: we place its sub-widgets into the matRad-style panels.
@@ -131,22 +126,21 @@ class MainWindow(QMainWindow):
         self._build_layout()
         self._build_menu_bar()
 
-    def _apply_compact_font(self) -> None:
-        # Set on the application, not the window: widgets with a style sheet (or whose
-        # style sheet is cleared again) fall back to the application font.
-        app = QApplication.instance()
-        if app.property("compact_font_applied"):
-            return
-        font = app.font()
-        point = font.pointSizeF()
-        if point > 0:
-            font.setPointSizeF(point * self._FONT_SCALE)
-        else:
-            pixel = font.pixelSize()
-            if pixel > 0:
-                font.setPixelSize(max(1, round(pixel * self._FONT_SCALE)))
-        app.setFont(font)
-        app.setProperty("compact_font_applied", True)
+    def _apply_web_theme(self) -> None:
+        from pyRadPlan.gui._theme import apply_app_font, apply_style_sheet  # noqa: PLC0415
+        from pyRadPlan.gui.menus._view import _color_scheme_switch  # noqa: PLC0415
+
+        # The font is set on the application, not the window: widgets with a style sheet
+        # (or whose style sheet is cleared again) fall back to the application font.
+        apply_app_font(QApplication.instance())
+        switch = _color_scheme_switch()
+        apply_style_sheet(self, switch.dark)
+        switch.changed.connect(self._on_scheme_changed)
+
+    def _on_scheme_changed(self, dark: bool) -> None:
+        from pyRadPlan.gui._theme import apply_style_sheet  # noqa: PLC0415
+
+        apply_style_sheet(self, dark)
 
     def apply_ui_mode_setting(self) -> None:
         """Push the configured ``settings.gui.ui_mode`` to the widgets and the File menu."""

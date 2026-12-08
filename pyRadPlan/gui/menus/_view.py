@@ -71,7 +71,7 @@ _FALLBACK_COLORS = {
         QPalette.ColorRole.WindowText: "#f0f0f0",
         QPalette.ColorRole.Base: "#2a2a2a",
         QPalette.ColorRole.AlternateBase: "#424242",
-        QPalette.ColorRole.Button: "#353535",
+        QPalette.ColorRole.Button: "#404040",
         QPalette.ColorRole.ButtonText: "#f0f0f0",
         QPalette.ColorRole.Text: "#f0f0f0",
         QPalette.ColorRole.BrightText: "#ff5555",
@@ -83,23 +83,23 @@ _FALLBACK_COLORS = {
         QPalette.ColorRole.Link: "#56a0e8",
     },
     False: {
-        QPalette.ColorRole.Window: "#efefef",
-        QPalette.ColorRole.WindowText: "#000000",
+        QPalette.ColorRole.Window: "#f0f0f0",
+        QPalette.ColorRole.WindowText: "#1b1b1b",
         QPalette.ColorRole.Base: "#ffffff",
         QPalette.ColorRole.AlternateBase: "#f7f7f7",
-        QPalette.ColorRole.Button: "#efefef",
-        QPalette.ColorRole.ButtonText: "#000000",
-        QPalette.ColorRole.Text: "#000000",
+        QPalette.ColorRole.Button: "#fdfdfd",
+        QPalette.ColorRole.ButtonText: "#1b1b1b",
+        QPalette.ColorRole.Text: "#1b1b1b",
         QPalette.ColorRole.BrightText: "#ffffff",
-        QPalette.ColorRole.PlaceholderText: "#7f7f7f",
+        QPalette.ColorRole.PlaceholderText: "#6b6b6b",
         QPalette.ColorRole.ToolTipBase: "#ffffdc",
-        QPalette.ColorRole.ToolTipText: "#000000",
-        QPalette.ColorRole.Highlight: "#308cc6",
+        QPalette.ColorRole.ToolTipText: "#1b1b1b",
+        QPalette.ColorRole.Highlight: "#005fb8",
         QPalette.ColorRole.HighlightedText: "#ffffff",
-        QPalette.ColorRole.Link: "#0000ff",
+        QPalette.ColorRole.Link: "#005fb8",
     },
 }
-_FALLBACK_DISABLED_TEXT = {True: "#7f7f7f", False: "#bebebe"}
+_FALLBACK_DISABLED_TEXT = {True: "#7f7f7f", False: "#a3a3a3"}
 
 
 def _fallback_palette(dark: bool) -> QPalette:
