@@ -141,7 +141,7 @@ def build_voi(
         return _mask_cube_to_voi(cube_xyz, name, ct, None, voi_type)
     voi = _mask_cube_to_voi(cube_xyz, name, ct, organ["color"], organ_voi_type(organ))
     if organ["priority_used"]:
-        voi.overlap_priority = organ["priority"]
+        voi.overlap_priority = organ["overlap_priority"]
     voi.objectives = organ_objectives(organ)
     return voi
 

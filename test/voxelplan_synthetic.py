@@ -108,11 +108,12 @@ def _organ(number, oid, name, cls, body, color, extra=""):
 </CST:OrganNumber>"""
 
 
-def _cst(plan_id, organs):
+def _cst(plan_id, organs, created_by="KonRad Inverse Planning v2.2.23 SP2"):
     body = "\n".join(organs)
     return f"""<?xml version="1.0"?>
 <CST:OCS xmlns:CST="www.siemensmedical.com">
 <CST:CST val="1.0" ConstraintSetOID="{plan_id}">
+<CST:CreatedBy val="{created_by}"/>
 <CST:PatientID val="synth"/>
 <CST:NumberOfOrgans val="{len(organs)}">
 {body}
@@ -158,7 +159,7 @@ def _plan_cst():
     return _cst(
         "synth105",
         [
-            _organ(1, "CONTOUR_0", "BODY", "IGNORED", "TRUE", (255, 204, 127)),
+            _organ(1, "CONTOUR_0", "BODY", "IGNORED", "TRUE", (255, 204, 127), {"Priority": 1}),
             _organ(
                 2,
                 "TARGET_1",
@@ -166,12 +167,19 @@ def _plan_cst():
                 "TARGET",
                 "FALSE",
                 (201, 1, 1),
-                {"MinDose": 70, "MinPenalty": 10, "Priority": 0},
+                {"MinDose": 70, "MinPenalty": 10, "Priority": 3},
             ),
             _organ(
-                3, "OAR_2", "CORD", "OAR", "FALSE", (10, 20, 30), {"MaxDose": 25, "MaxPenalty": 5}
+                3,
+                "OAR_2",
+                "CORD",
+                "OAR",
+                "FALSE",
+                (10, 20, 30),
+                {"MaxDose": 25, "MaxPenalty": 5, "Priority": 2},
             ),
         ],
+        "DynaPlan Interactive Dose Shaping",
     )
 
 

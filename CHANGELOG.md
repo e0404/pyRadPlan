@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `plot_slice` labels its axes with the LPS coordinate plotted on each
 - Load Folder decides by a fixed priority what a folder holds: DICOM, then Voxelplan / KonRad, then image files (`FOLDER_KINDS` of the app layer; `pyRadPlan.io.detect_format` follows DICOM, Voxelplan, then the registration order). A folder that is several at once is imported as the first kind
 - GUI: warnings of an importer (user warnings raised by pyRadPlan while a file loads, such as skipped structures or a plan that could not be imported) are shown after any load, once each and in one message, and logged as `log` events of the session. A plan that cannot be imported no longer makes the Voxelplan import fail or silently disappear: the CT, structures and doses load and the reason is reported
+- Voxelplan import: the overlap priorities of `.cst` files not written by KonRad (DynaPlan, hand-written) are inverted, since in these files the higher `Priority` wins overlapping voxels. Before, their targets were overlapped by organs and the body
 - A loaded plan result no longer discards a dose that comes with it (a KonRad dose next to its weights): the dose is kept as the additional result `imported`, and a `doses` mapping adds one result per name
 
 ### Security

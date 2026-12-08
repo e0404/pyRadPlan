@@ -337,9 +337,11 @@ def read_cst(path) -> dict:
     Returns
     -------
     dict
-        ``plan_id``, ``patient_id``, ``plan_file`` and ``organs``, a list of dicts with the
-        organ ``index`` (suffix of the ConstraintOID), ``name``, ``color``, ``organ_class``,
-        dose/penalty constraints, ``priority`` and the dose-volume points ``dvps``.
+        ``plan_id``, ``patient_id``, ``plan_file``, ``created_by`` and ``organs``, a list
+        of dicts with the organ ``index`` (suffix of the ConstraintOID), ``name``,
+        ``color``, ``organ_class``, dose/penalty constraints, the ``priority`` of the file,
+        the ``overlap_priority`` (pyRadPlan convention, lower wins) and the dose-volume
+        points ``dvps``.
     """
     root = ET.parse(path).getroot()
     for element in root.iter():
@@ -349,12 +351,32 @@ def read_cst(path) -> dict:
         raise ValueError(f"{os.fspath(path)} is not a Voxelplan constraint file.")
     organs = [_cst_organ(o, i) for i, o in enumerate(cst.findall("NumberOfOrgans/OrganNumber"))]
     _scale_cst_colors(organs)
+    created_by = str(_cst_val(cst, "CreatedBy", "") or "")
+    _set_overlap_priorities(organs, created_by)
     return {
         "plan_id": cst.get("ConstraintSetOID"),
         "patient_id": _cst_val(cst, "PatientID"),
         "plan_file": _cst_val(cst, "PlanFile"),
+        "created_by": created_by,
         "organs": organs,
     }
+
+
+def priority_higher_wins(created_by: str) -> bool:
+    """Whether a higher ``Priority`` wins overlapping voxels in a cst of this creator.
+
+    Files written by KonRad rank the organs (0 wins; the body comes last). Files of other
+    writers, such as DynaPlan or hand-written ones, count the other way: their labelmaps
+    give overlapping voxels to the organ with the higher number.
+    """
+    return "konrad" not in created_by.lower()
+
+
+def _set_overlap_priorities(organs: list[dict], created_by: str) -> None:
+    top = max((o["priority"] for o in organs), default=0)
+    higher_wins = priority_higher_wins(created_by)
+    for organ in organs:
+        organ["overlap_priority"] = top - organ["priority"] if higher_wins else organ["priority"]
 
 
 def _scale_cst_colors(organs: list[dict]) -> None:

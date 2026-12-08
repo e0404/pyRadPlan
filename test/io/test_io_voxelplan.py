@@ -198,6 +198,18 @@ class TestReaders:
         assert organs[0]["color"] == (26, 255, 255)
         assert organs[1]["color"] == (255, 255, 0)
 
+    def test_cst_priority_direction_by_creator(self, dataset):
+        """KonRad ranks the organs (0 wins); in DynaPlan files the higher number wins."""
+        konrad = rd.read_cst(dataset / "synth000.cst")
+        assert [o["priority"] for o in konrad["organs"]] == [3, 1, 0]
+        assert [o["overlap_priority"] for o in konrad["organs"]] == [3, 1, 0]
+        dynaplan = rd.read_cst(dataset / "synth105.cst")
+        assert dynaplan["created_by"] == "DynaPlan Interactive Dose Shaping"
+        assert [o["priority"] for o in dynaplan["organs"]] == [1, 3, 2]
+        assert [o["overlap_priority"] for o in dynaplan["organs"]] == [2, 0, 1]
+        assert rd.priority_higher_wins("")
+        assert not rd.priority_higher_wins("MRC KonRad v1.1.4")
+
     def test_vdx(self, dataset):
         vdx = rd.read_vdx(dataset / "synth000.vdx")
         assert vdx["version"] == "2.0"
@@ -420,6 +432,8 @@ class TestStructures:
         assert ptv.objectives[0].d_min == 70
         assert _voi(cst, "CORD").objectives[0].d_max == 25
         assert ptv.color == (201, 1, 1)
+        priorities = [_voi(cst, n).overlap_priority for n in ("PTV", "CORD", "BODY")]
+        assert priorities == [0, 1, 2]
 
     def test_plan_labelmap(self, importer, ct):
         cst = importer.load_cst(ct, plan="105")
