@@ -20,6 +20,14 @@ Columns:
 
 ## Code shared with the Qt GUI
 
+The Qt and web themes follow the brand colors in `docs/_static/css/custom.css`: blue
+(`#0971b9`) for selections and focus, deeper blue (`#11528b`) for light-mode headings,
+and cyan (`#0acbea`) for dark-mode headings. Panels and logos share one surface, with a
+distinct background for editable fields. Keep `pyRadPlan/gui/_theme.py`, `web/src/styles.css`
+and `web/src/theme.css` aligned; `test/gui/test_theme.py` checks the color contract and
+Qt rendering with each installed native style. Qt spin buttons have explicit geometry
+and bundled arrows so Windows 11 cannot draw them over the values.
+
 The Qt GUI runs on the same `pyRadPlan.app` session (see `docs/development/app_layer.md`, "The Qt
 GUI on the session"), so the rules behind most rows below are one implementation for both
 frontends rather than a web copy of Qt code: the workflow steps, loads and the merge of loaded

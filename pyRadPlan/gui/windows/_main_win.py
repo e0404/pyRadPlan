@@ -13,7 +13,6 @@ without an implementation are present but disabled.
 
 from __future__ import annotations
 
-import sys
 from typing import Optional
 
 from PySide6.QtWidgets import (
@@ -30,6 +29,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QIcon
 
 from pyRadPlan._settings import get_settings
+from pyRadPlan.gui.apps import _get_application
 from pyRadPlan.gui.assets import asset_path
 from pyRadPlan.gui.menus import (
     BaseDataMenu,
@@ -291,7 +291,7 @@ def launch_main_window(
         Startup splash to advance while the window is built; it closes once the
         window is shown.
     """
-    app = QApplication.instance() or QApplication(sys.argv)
+    app = _get_application()
     if splash is not None:
         splash.step("Building main window…", BUILD_WINDOW_WEIGHT)
     win = MainWindow(workspace)

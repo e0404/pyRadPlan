@@ -1,15 +1,18 @@
-"""Application font and style sheet matching the look of the web UI (``web/src/styles.css``).
+"""Application palette, font and style sheet shared visually with the web UI.
 
-The colors are the web UI's design tokens, for the light and the dark scheme.  The style sheet
-sets explicit colors, so the look does not depend on the (possibly very dark) native palette.
+Brand colors follow ``docs/_static/css/custom.css``. Keep the design tokens aligned with
+``web/src/styles.css`` and ``web/src/theme.css``. Containers use the documentation's surface
+color; editable fields use its background color. The palette also covers unstyled children.
 """
 
 from __future__ import annotations
 
 from typing import Mapping
 
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import QApplication, QWidget
+
+from pyRadPlan.gui.assets import asset_path
 
 #: Base font of the web UI: 12 px (= 9 pt at 96 dpi) Segoe UI.
 FONT_FAMILIES = ("Segoe UI", "Helvetica Neue", "Arial")
@@ -18,15 +21,16 @@ FONT_POINT_SIZE = 9.0
 #: Design tokens of ``styles.css`` (light) and ``theme.css`` (dark).
 TOKENS: Mapping[bool, Mapping[str, str]] = {
     False: {
-        "window": "#f0f0f0",
-        "panel": "#f7f7f7",
+        "window": "#f4f6f8",
+        "panel": "#f4f6f8",
         "base": "#ffffff",
-        "text": "#1b1b1b",
+        "text": "#222222",
         "text_dim": "#6b6b6b",
         "disabled": "#a3a3a3",
         "border": "#c9c9c9",
-        "accent": "#005fb8",
-        "accent_soft": "#cce4f7",
+        "accent": "#0971b9",
+        "accent_text": "#11528b",
+        "accent_soft": "#dcecf7",
         "button": "#fdfdfd",
         "button_hover": "#f6f6f6",
         "button_active": "#ebebeb",
@@ -35,20 +39,21 @@ TOKENS: Mapping[bool, Mapping[str, str]] = {
         "button_disabled": "#f9f9f9",
         "button_disabled_border": "#e3e3e3",
         "input_border": "#d1d1d1",
-        "header": "#f3f3f3",
+        "header": "#e7eef4",
         "edge": "#e0e0e0",
         "track": "#e2e2e2",
     },
     True: {
-        "window": "#353535",
-        "panel": "#3a3a3a",
-        "base": "#2a2a2a",
-        "text": "#f0f0f0",
+        "window": "#1e1e1e",
+        "panel": "#1e1e1e",
+        "base": "#121212",
+        "text": "#eeeeee",
         "text_dim": "#a0a0a0",
         "disabled": "#7f7f7f",
         "border": "#555555",
-        "accent": "#2a82da",
-        "accent_soft": "#1f4f80",
+        "accent": "#0971b9",
+        "accent_text": "#0acbea",
+        "accent_soft": "#163c4a",
         "button": "#404040",
         "button_hover": "#4a4a4a",
         "button_active": "#363636",
@@ -57,7 +62,7 @@ TOKENS: Mapping[bool, Mapping[str, str]] = {
         "button_disabled": "#333333",
         "button_disabled_border": "#444444",
         "input_border": "#5a5a5a",
-        "header": "#3c3c3c",
+        "header": "#23343b",
         "edge": "#4a4a4a",
         "track": "#484848",
     },
@@ -80,15 +85,14 @@ QGroupBox {{
     border-radius: 4px;
     margin-top: 8px;
     padding: 6px 4px 4px 4px;
-    font-weight: 600;
 }}
 QGroupBox::title {{
     subcontrol-origin: margin;
     left: 8px;
     padding: 0 4px;
-}}
-QGroupBox QLabel, QGroupBox QCheckBox, QGroupBox QRadioButton {{
-    font-weight: normal;
+    color: {accent_text};
+    background: {window};
+    font-weight: 600;
 }}
 QLabel, QCheckBox, QRadioButton {{
     color: {text};
@@ -121,6 +125,9 @@ QPushButton:checked, QToolButton:checked {{
 QPushButton:default {{
     border-color: {accent};
 }}
+QPushButton:focus, QToolButton:focus {{
+    border-color: {accent_text};
+}}
 QPushButton:disabled, QToolButton:disabled {{
     background: {button_disabled};
     border-color: {button_disabled_border};
@@ -148,6 +155,47 @@ QLineEdit:disabled, QAbstractSpinBox:disabled, QComboBox:disabled {{
     background: {button_disabled};
     border-color: {button_disabled_border};
 }}
+/* Reserve space independently of native Windows 11's side-by-side spin buttons. */
+QAbstractSpinBox {{
+    padding-right: 3px;
+}}
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{
+    subcontrol-origin: border;
+    width: 18px;
+    border-left: 1px solid {input_border};
+    background: {button};
+}}
+QAbstractSpinBox::up-button {{
+    subcontrol-position: top right;
+    border-bottom: 1px solid {input_border};
+    border-top-right-radius: 3px;
+}}
+QAbstractSpinBox::down-button {{
+    subcontrol-position: bottom right;
+    border-bottom-right-radius: 3px;
+}}
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {{
+    background: {accent_soft};
+}}
+QAbstractSpinBox::up-button:pressed, QAbstractSpinBox::down-button:pressed {{
+    background: {header};
+}}
+QAbstractSpinBox::up-arrow {{
+    image: url("{spin_up}");
+    width: 8px;
+    height: 5px;
+}}
+QAbstractSpinBox::down-arrow {{
+    image: url("{spin_down}");
+    width: 8px;
+    height: 5px;
+}}
+QAbstractSpinBox::up-arrow:disabled, QAbstractSpinBox::up-arrow:off {{
+    image: url("{spin_up_disabled}");
+}}
+QAbstractSpinBox::down-arrow:disabled, QAbstractSpinBox::down-arrow:off {{
+    image: url("{spin_down_disabled}");
+}}
 QComboBox QAbstractItemView, QListView, QTreeView, QTableView {{
     background: {base};
     alternate-background-color: {panel};
@@ -158,7 +206,7 @@ QComboBox QAbstractItemView, QListView, QTreeView, QTableView {{
 }}
 QHeaderView::section {{
     background: {header};
-    color: {text};
+    color: {accent_text};
     border: none;
     border-right: 1px solid {edge};
     border-bottom: 1px solid {edge};
@@ -178,8 +226,9 @@ QTabBar::tab {{
     padding: 3px 10px;
 }}
 QTabBar::tab:selected {{
-    background: {panel};
-    color: {text};
+    background: {accent_soft};
+    color: {accent_text};
+    border-top-color: {accent};
 }}
 QProgressBar {{
     background: {track};
@@ -261,7 +310,48 @@ QScrollBar::add-page, QScrollBar::sub-page {{
 
 def build_stylesheet(dark: bool) -> str:
     """Return the application style sheet for the dark (True) or light (False) scheme."""
-    return _TEMPLATE.format(**TOKENS[dark])
+    variant = "dark" if dark else "light"
+    icons = {
+        f"spin_{direction}{suffix}": asset_path(
+            "icons", f"spin-{direction}-{color}.svg"
+        ).as_posix()
+        for direction in ("up", "down")
+        for suffix, color in (("", variant), ("_disabled", "disabled"))
+    }
+    return _TEMPLATE.format(**TOKENS[dark], **icons)
+
+
+def build_palette(dark: bool) -> QPalette:
+    """Return matching colors for native controls, container backgrounds and plots."""
+    colors = TOKENS[dark]
+    # Derive the bevel shades that native styles use from the same surface colors.
+    palette = QPalette(QColor(colors["button"]), QColor(colors["window"]))
+    for role, token in {
+        QPalette.ColorRole.Window: "window",
+        QPalette.ColorRole.WindowText: "text",
+        QPalette.ColorRole.Base: "base",
+        QPalette.ColorRole.AlternateBase: "panel",
+        QPalette.ColorRole.Button: "button",
+        QPalette.ColorRole.ButtonText: "text",
+        QPalette.ColorRole.Text: "text",
+        QPalette.ColorRole.PlaceholderText: "text_dim",
+        QPalette.ColorRole.ToolTipBase: "base",
+        QPalette.ColorRole.ToolTipText: "text",
+        QPalette.ColorRole.Highlight: "accent",
+        QPalette.ColorRole.Link: "accent_text",
+    }.items():
+        palette.setColor(role, QColor(colors[token]))
+    # Native Qt >= 6.6 controls may use Accent instead of Highlight.
+    if hasattr(QPalette.ColorRole, "Accent"):
+        palette.setColor(QPalette.ColorRole.Accent, QColor(colors["accent"]))
+    palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+    for role in (
+        QPalette.ColorRole.WindowText,
+        QPalette.ColorRole.Text,
+        QPalette.ColorRole.ButtonText,
+    ):
+        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(colors["disabled"]))
+    return palette
 
 
 def apply_app_font(app: QApplication) -> None:
@@ -281,4 +371,5 @@ def apply_style_sheet(widget: QWidget, dark: bool) -> None:
     Set on the window, not the application: an application style sheet wraps the application
     style, which hides its name from the dark mode fallback.
     """
+    widget.setPalette(build_palette(dark))
     widget.setStyleSheet(build_stylesheet(dark))

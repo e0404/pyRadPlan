@@ -202,7 +202,7 @@ class AdaptiveDoubleSpinBox(QDoubleSpinBox):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         super().setDecimals(self._INTERNAL_DECIMALS)
-        self.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.PlusMinus)
+        self.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.UpDownArrows)
         self.setAlignment(Qt.AlignRight)
         self.setMinimumWidth(90)
         # Emit valueChanged only on commit (focus-out/Enter/steps), not per

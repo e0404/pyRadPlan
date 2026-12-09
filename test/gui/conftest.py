@@ -2,6 +2,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from pyRadPlan.ct import validate_ct
@@ -13,6 +14,9 @@ from pyRadPlan.cst import validate_cst
 def qapp():
     app = QApplication.instance()
     if app is None:
+        QApplication.setAttribute(
+            Qt.ApplicationAttribute.AA_UseStyleSheetPropagationInWidgetStyles
+        )
         app = QApplication([])
     yield app
 

@@ -17,10 +17,10 @@ export interface PlotColors {
 const GRID_WEIGHT = 0.3;
 
 export const LIGHT_PLOT_COLORS: PlotColors = {
-  figure: [240, 240, 240],
+  figure: [244, 246, 248],
   axes: [255, 255, 255],
-  foreground: [27, 27, 27],
-  grid: blend([27, 27, 27], [255, 255, 255], GRID_WEIGHT),
+  foreground: [34, 34, 34],
+  grid: blend([34, 34, 34], [255, 255, 255], GRID_WEIGHT),
 };
 
 function blend(fg: Rgb, bg: Rgb, weight: number): Rgb {

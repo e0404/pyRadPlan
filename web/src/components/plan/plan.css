@@ -233,6 +233,7 @@ label.check.invalid {
 .qt-group > legend {
   padding: 0 4px;
   font-weight: 600;
+  color: var(--accent-text);
 }
 
 .solver-note {

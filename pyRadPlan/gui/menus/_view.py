@@ -11,8 +11,10 @@ from __future__ import annotations
 from typing import Optional, Sequence
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QGuiApplication, QPalette
+from PySide6.QtGui import QAction, QGuiApplication, QPalette
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
+
+from pyRadPlan.gui._theme import build_palette
 
 #: (label, tooltip) for each not-yet-implemented view action.
 _STUBS = (
@@ -64,59 +66,9 @@ class ViewMenu(QMenu):
         switch.changed.connect(self.dark_mode_action.setChecked)
 
 
-#: Palette colors of the Fusion fallback, for dark (True) and light (False) mode.
-_FALLBACK_COLORS = {
-    True: {
-        QPalette.ColorRole.Window: "#353535",
-        QPalette.ColorRole.WindowText: "#f0f0f0",
-        QPalette.ColorRole.Base: "#2a2a2a",
-        QPalette.ColorRole.AlternateBase: "#424242",
-        QPalette.ColorRole.Button: "#404040",
-        QPalette.ColorRole.ButtonText: "#f0f0f0",
-        QPalette.ColorRole.Text: "#f0f0f0",
-        QPalette.ColorRole.BrightText: "#ff5555",
-        QPalette.ColorRole.PlaceholderText: "#a0a0a0",
-        QPalette.ColorRole.ToolTipBase: "#353535",
-        QPalette.ColorRole.ToolTipText: "#f0f0f0",
-        QPalette.ColorRole.Highlight: "#2a82da",
-        QPalette.ColorRole.HighlightedText: "#ffffff",
-        QPalette.ColorRole.Link: "#56a0e8",
-    },
-    False: {
-        QPalette.ColorRole.Window: "#f0f0f0",
-        QPalette.ColorRole.WindowText: "#1b1b1b",
-        QPalette.ColorRole.Base: "#ffffff",
-        QPalette.ColorRole.AlternateBase: "#f7f7f7",
-        QPalette.ColorRole.Button: "#fdfdfd",
-        QPalette.ColorRole.ButtonText: "#1b1b1b",
-        QPalette.ColorRole.Text: "#1b1b1b",
-        QPalette.ColorRole.BrightText: "#ffffff",
-        QPalette.ColorRole.PlaceholderText: "#6b6b6b",
-        QPalette.ColorRole.ToolTipBase: "#ffffdc",
-        QPalette.ColorRole.ToolTipText: "#1b1b1b",
-        QPalette.ColorRole.Highlight: "#005fb8",
-        QPalette.ColorRole.HighlightedText: "#ffffff",
-        QPalette.ColorRole.Link: "#005fb8",
-    },
-}
-_FALLBACK_DISABLED_TEXT = {True: "#7f7f7f", False: "#a3a3a3"}
-
-
 def _fallback_palette(dark: bool) -> QPalette:
-    colors = _FALLBACK_COLORS[dark]
-    # Derives the bevel shades (Light, Mid, Dark, Shadow) Fusion draws with.
-    palette = QPalette(
-        QColor(colors[QPalette.ColorRole.Button]), QColor(colors[QPalette.ColorRole.Window])
-    )
-    for role, color in colors.items():
-        palette.setColor(role, QColor(color))
-    for role in (
-        QPalette.ColorRole.WindowText,
-        QPalette.ColorRole.Text,
-        QPalette.ColorRole.ButtonText,
-    ):
-        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(_FALLBACK_DISABLED_TEXT[dark]))
-    return palette
+    """Use the same palette for the Fusion fallback and the styled windows."""
+    return build_palette(dark)
 
 
 def _reported_dark(scheme: Optional[Qt.ColorScheme] = None) -> Optional[bool]:
