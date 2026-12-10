@@ -8,6 +8,7 @@ conversion to world-referenced images.
 import gzip
 import os
 import re
+import warnings
 import xml.etree.ElementTree as ET
 from typing import Optional
 
@@ -351,7 +352,13 @@ def read_cst(path) -> dict:
         raise ValueError(f"{os.fspath(path)} is not a Voxelplan constraint file.")
     organs = [_cst_organ(o, i) for i, o in enumerate(cst.findall("NumberOfOrgans/OrganNumber"))]
     _scale_cst_colors(organs)
-    created_by = str(_cst_val(cst, "CreatedBy", "") or "")
+    created_by = str(_cst_val(cst, "CreatedBy", "") or "").strip()
+    if not created_by:
+        warnings.warn(
+            f"{os.fspath(path)} has no CreatedBy; assuming the overlap priorities of KonRad "
+            "(the lower Priority wins).",
+            stacklevel=2,
+        )
     _set_overlap_priorities(organs, created_by)
     return {
         "plan_id": cst.get("ConstraintSetOID"),
@@ -365,11 +372,12 @@ def read_cst(path) -> dict:
 def priority_higher_wins(created_by: str) -> bool:
     """Whether a higher ``Priority`` wins overlapping voxels in a cst of this creator.
 
-    Files written by KonRad rank the organs (0 wins; the body comes last). Files of other
-    writers, such as DynaPlan or hand-written ones, count the other way: their labelmaps
-    give overlapping voxels to the organ with the higher number.
+    Files written by KonRad and older Voxelplan versions rank the organs (0 wins; the body
+    comes last). Files of DynaPlan, which came later, count the other way: their labelmaps
+    give overlapping voxels to the organ with the higher number. Any other creator, also a
+    missing one, is taken as KonRad.
     """
-    return "konrad" not in created_by.lower()
+    return "dynaplan" in created_by.lower()
 
 
 def _set_overlap_priorities(organs: list[dict], created_by: str) -> None:

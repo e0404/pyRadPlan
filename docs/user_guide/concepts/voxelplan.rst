@@ -405,12 +405,13 @@ The organ index is the integer suffix of the ``ConstraintOID`` after the last ``
 
 The direction of ``Priority`` depends on the program that wrote the file (``CreatedBy``).
 KonRad (``MRC KonRad v1.1``, ``KonRad Inverse Planning v2.2``) ranks the organs: 0 wins, the
-body comes last and the targets first. DynaPlan (``DynaPlan Interactive Dose Shaping``) and
-hand-written files count the other way: the labelmaps (``.voi``) written with these files
-give every voxel shared by two contours to the organ with the higher number (checked on
-prost2, prostate-35, -36, -47 and PATIENT6). pyRadPlan's ``overlap_priority`` lets the
-lower number win, so the priorities of a file not written by KonRad are inverted on import
-(``max - Priority``).
+body comes last and the targets first. DynaPlan (``DynaPlan Interactive Dose Shaping``), which
+came later, counts the other way: the labelmaps (``.voi``) written with its files give every
+voxel shared by two contours to the organ with the higher number (checked on prost2,
+prostate-35, -36, -47 and PATIENT6). pyRadPlan's ``overlap_priority`` lets the lower number
+win, so the priorities of a DynaPlan file are inverted on import (``max - Priority``). Files
+of any other creator are read like KonRad files, as are files without ``CreatedBy`` (older
+Voxelplan versions), the latter with a warning.
 
 ``.vdx`` contours
 ^^^^^^^^^^^^^^^^^

@@ -207,8 +207,17 @@ class TestReaders:
         assert dynaplan["created_by"] == "DynaPlan Interactive Dose Shaping"
         assert [o["priority"] for o in dynaplan["organs"]] == [1, 3, 2]
         assert [o["overlap_priority"] for o in dynaplan["organs"]] == [2, 0, 1]
-        assert rd.priority_higher_wins("")
         assert not rd.priority_higher_wins("MRC KonRad v1.1.4")
+        assert not rd.priority_higher_wins("Niklas Wahl (Manually)")
+
+    def test_cst_without_creator_is_konrad_and_warns(self, dataset, tmp_path):
+        text = (dataset / "synth105.cst").read_text()
+        path = tmp_path / "anonymous105.cst"
+        path.write_text(re.sub(r"<CST:CreatedBy [^>]*/>\n", "", text))
+        with pytest.warns(UserWarning, match="no CreatedBy"):
+            cst = rd.read_cst(path)
+        assert cst["created_by"] == ""
+        assert [o["overlap_priority"] for o in cst["organs"]] == [1, 3, 2]
 
     def test_vdx(self, dataset):
         vdx = rd.read_vdx(dataset / "synth000.vdx")
