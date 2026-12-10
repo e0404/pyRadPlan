@@ -17,7 +17,7 @@ from pydantic import (
     model_validator,
 )
 
-from numpydantic import NDArray, Shape
+from numpydantic import NDArray
 from ..core.xp_utils.typing import Array, ArrayNamespace
 
 import array_api_compat
@@ -27,8 +27,9 @@ import SimpleITK as sitk
 import scipy.sparse as sp
 
 from pyRadPlan.core import Grid
-from pyRadPlan.core import PyRadPlanBaseModel
+from pyRadPlan.core import PyRadPlanBaseModel, decode_input
 from pyRadPlan.biology.models import BiologicalModel, ConstantRBEModel, create_bio_model
+from pyRadPlan.result import create_result, PlanResult
 from pyRadPlan.scenarios import ScenarioModel, ScenarioSet
 from pyRadPlan.util import swap_orientation_sparse_matrix
 
@@ -36,7 +37,9 @@ from ..core.xp_utils import to_namespace
 from ..core.xp_utils.helpers import _rebuild_scipy_csc_in_namespace
 
 InfluenceMatrixArray = Union[Array, sp.spmatrix, sp.sparray]
-InfluenceMatrixContainer = NDArray[Shape["*, ..."], object]
+# Any shape instead of Shape["*, ..."], which numpydantic 2.0 cannot validate on Python 3.12.3
+# (Ubuntu 24.04's system Python); the validator requires at least one dimension.
+InfluenceMatrixContainer = NDArray[Any, object]
 
 _QUANTITY_FIELDS: tuple[str, ...] = (
     "physical_dose",
@@ -232,12 +235,29 @@ def _matrad_cells_to_flat(value: Any, scenarios: Optional[ScenarioSet]) -> np.nd
             raise ValueError(f"matRad cell of scenario {i} at {tuple(position[i])} is empty")
         flat[i] = entry
         used += 1
-    num_filled = sum(not _is_empty_cell(c) for c in cells.flat)
+    # An alias is exported into its own cell too; its slot shares the referenced matrix.
+    derived = {tuple(position[i]) for i, basis in enumerate(scenarios.bases) if basis is not None}
+    num_filled = sum(
+        not _is_empty_cell(cells[index])
+        for index in np.ndindex(cells.shape)
+        if index not in derived
+    )
     if num_filled != used:
         raise ValueError(
             f"matRad cell array holds {num_filled} matrices, but the scenario set computes {used}"
         )
     return flat
+
+
+def _matrad_cell_layout(value: Any) -> tuple[tuple[int, ...], list[tuple[int, ...]]]:
+    """Shape of a matRad cell array and the cell of every entry of its flat container."""
+    cells = _nested_to_object_array(value)
+    positions = [
+        tuple(int(i) for i in np.unravel_index(k, cells.shape, order="F"))
+        for k, cell in enumerate(cells.flatten(order="F"))
+        if not _is_empty_cell(cell)
+    ]
+    return cells.shape, positions
 
 
 def _flat_to_matrad_cells(container: np.ndarray, scenarios: ScenarioSet) -> np.ndarray:
@@ -276,6 +296,10 @@ class Dij(PyRadPlanBaseModel):
 
     dose_grid: Annotated[Grid, Field(default=None)]
     ct_grid: Annotated[Grid, Field(default=None)]
+
+    #: Cell layout per quantity of an import from matRad without a scenario set, for
+    #: :meth:`attach_scenarios`: the set decides which cell belongs to which slot.
+    _matrad_cells: Optional[dict] = None
 
     scenarios: Optional[ScenarioSet] = Field(
         default=None,
@@ -354,6 +378,8 @@ class Dij(PyRadPlanBaseModel):
     def _check_scenarios(self, info: ValidationInfo) -> Self:
         """Attach a scenario set from the validation context and check the containers."""
         context = info.context or {}
+        if "matrad_cells" in context:
+            self._matrad_cells = context["matrad_cells"]
         if self.scenarios is None and context.get("scenario_model") is not None:
             object.__setattr__(self, "scenarios", _as_scenario_set(context["scenario_model"]))
         if self.scenarios is not None:
@@ -438,9 +464,27 @@ class Dij(PyRadPlanBaseModel):
         """
         scenarios = _as_scenario_set(scenarios)
         if scenarios is not None:
+            self._arrange_matrad_cells(scenarios)
             self._check_scenario_consistency(scenarios)
         self.scenarios = scenarios
         return self
+
+    def _arrange_matrad_cells(self, scenarios: ScenarioSet) -> None:
+        """Move matrices imported from matRad cells without a set to the set's flat slots."""
+        if not self._matrad_cells:
+            return
+        arranged = {}
+        for field, (shape, positions) in self._matrad_cells.items():
+            container = getattr(self, field)
+            cells = np.empty(shape, dtype=object)
+            for index in np.ndindex(shape):
+                cells[index] = np.zeros((0, 0))
+            for entry, position in zip(container.flat, positions):
+                cells[position] = entry
+            arranged[field] = _matrad_cells_to_flat(cells, scenarios)
+        for field, container in arranged.items():
+            object.__setattr__(self, field, container)
+        self._matrad_cells = None
 
     def extend_scenarios(self, other: "Dij") -> "Dij":
         """
@@ -605,9 +649,12 @@ class Dij(PyRadPlanBaseModel):
             isinstance(v, (list, tuple))
             or (isinstance(v, np.ndarray) and v.dtype == np.dtype(object))
         ):
-            v = _matrad_cells_to_flat(
-                v, _as_scenario_set((info.context or {}).get("scenario_model"))
-            )
+            scenarios = _as_scenario_set(info.context.get("scenario_model"))
+            if scenarios is None:
+                info.context.setdefault("matrad_cells", {})[info.field_name] = _matrad_cell_layout(
+                    v
+                )
+            v = _matrad_cells_to_flat(v, scenarios)
 
         if not (isinstance(v, np.ndarray) and v.dtype == np.dtype(object)) and (
             isinstance(v, (sp.spmatrix, sp.sparray, np.ndarray))
@@ -621,6 +668,8 @@ class Dij(PyRadPlanBaseModel):
 
         # Starting here, it should be a NDArray of objects
         v: InfluenceMatrixContainer = handler(v)  # run any other validators
+        if v.ndim == 0:
+            raise ValueError("An influence matrix container needs at least one dimension")
 
         [_check_influence_matrix(v.flat[i], info) for i in range(v.size) if v.flat[i] is not None]
 
@@ -699,6 +748,9 @@ class Dij(PyRadPlanBaseModel):
         """
         if not isinstance(v, np.ndarray) and isinstance(v, int):
             v = np.array([v])
+        from_matrad = bool(info.context and info.context.get("from_matRad"))
+        if from_matrad and isinstance(v, np.ndarray) and v.ndim == 2 and 1 in v.shape:
+            v = v.ravel()
         # Check if the numbering arrays have the correct shape
         if info.data.get("physical_dose") is not None:
             dij_matrices = cast(np.ndarray, info.data["physical_dose"])
@@ -716,8 +768,8 @@ class Dij(PyRadPlanBaseModel):
                             "Numbering arrays shape inconsistent with number of bixels"
                         )
 
-        if info.context and "from_matRad" in info.context and info.context["from_matRad"]:
-            v -= 1
+        if from_matrad:
+            v = v - 1
         return v
 
     @field_validator(
@@ -827,7 +879,7 @@ class Dij(PyRadPlanBaseModel):
     ) -> np.ndarray:
         context = info.context
         if context and context.get("matRad") == "mat-file":
-            return value.reshape(-1, 1)
+            return (np.asarray(value) + 1).reshape(-1, 1)
         return value
 
     def to_matrad(self, context: str = "mat-file") -> Any:
@@ -929,6 +981,7 @@ class Dij(PyRadPlanBaseModel):
         scenario_index: Optional[int] = None,
         num_of_fractions: int = 1,
         scenarios: Union[bool, Sequence[int]] = False,
+        scenario_quantities: Optional[Sequence[str]] = None,
     ) -> dict[str, Any]:
         """
         Compute result arrays from an intensity vector.
@@ -945,10 +998,12 @@ class Dij(PyRadPlanBaseModel):
         scenarios : bool or sequence of int
             Additionally compute the results per scenario. ``True`` selects every scenario
             with influence matrices (computed scenarios and aliases), a sequence the given
-            flat indices. When this selects more than one scenario, every full (non-beam)
-            result ``"<key>"`` gets a list ``"<key>_scenario"`` with one entry per scenario
-            slot of the Dij (``None`` for scenarios not selected), so that the list index is
-            the flat scenario index.
+            flat indices. Every full (non-beam) result ``"<key>"`` then gets a list
+            ``"<key>_scenario"`` with one entry per scenario slot of the Dij (``None`` for
+            scenarios not selected), so that the list index is the flat scenario index. ``True``
+            adds no lists if it selects a single scenario, which the unsuffixed results hold.
+        scenario_quantities : sequence of str, optional
+            Result keys that get a ``"<key>_scenario"`` list; all if omitted.
 
         Returns
         -------
@@ -960,8 +1015,13 @@ class Dij(PyRadPlanBaseModel):
             scenario_index = self.nominal_scenario_index()
         out = self._result_arrays(intensity, scenario_index)
         indices = self._result_scenario_indices(scenarios)
-        if len(indices) > 1:
-            full_keys = [k for k, v in out.items() if not isinstance(v, list)]
+        if len(indices) > 1 or (indices and scenarios is not True):
+            full_keys = [
+                k
+                for k, v in out.items()
+                if not isinstance(v, list)
+                and (scenario_quantities is None or k in scenario_quantities)
+            ]
             per_scenario: list[Optional[dict[str, Any]]] = [None] * self.num_of_scenarios
             for i in indices:
                 if i == scenario_index:
@@ -1131,7 +1191,8 @@ class Dij(PyRadPlanBaseModel):
         scenario_index: Optional[int] = None,
         num_of_fractions: int = 1,
         scenarios: Union[bool, Sequence[int]] = False,
-    ) -> dict[str, Any]:
+        scenario_quantities: Optional[Sequence[str]] = None,
+    ) -> PlanResult:
         """
         Compute results on the dose grid from intensity vector.
 
@@ -1146,20 +1207,24 @@ class Dij(PyRadPlanBaseModel):
             Report doses for this many identical fractions (1 = per-fraction dose of the
             influence matrix). See ``Plan.dose_convention`` / ``Plan.result_dose_factor``.
         scenarios : bool or sequence of int
-            Additionally compute ``"<key>_scenario"`` lists, see
+            Additionally compute per-scenario results (``result.scenario_quantities``), see
             :meth:`get_result_arrays_from_intensity`.
+        scenario_quantities : sequence of str, optional
+            See :meth:`get_result_arrays_from_intensity`.
 
         Returns
         -------
-        dict[str, Any]
-            Result images by name; ``"<key>_beam"`` and ``"<key>_scenario"`` entries are lists
-            of images (``None`` for scenarios not computed).
+        PlanResult
+            A PlanResult object containing the quantity distributions on the dose grid.
+            Per-scenario results hold ``None`` for scenarios not computed and come with
+            ``scenario_labels``.
         """
         out = self.get_result_arrays_from_intensity(
             intensities,
             scenario_index=scenario_index,
             num_of_fractions=num_of_fractions,
             scenarios=scenarios,
+            scenario_quantities=scenario_quantities,
         )
 
         def to_image(value: Any) -> Optional[sitk.Image]:
@@ -1176,7 +1241,10 @@ class Dij(PyRadPlanBaseModel):
                 out[key] = [to_image(v) for v in value]
             else:
                 out[key] = to_image(value)
-        return out
+
+        if any(key.endswith("_scenario") for key in out):
+            out["scenario_labels"] = tuple(self.scenario_labels())
+        return create_result(out, fluence=intensities)
 
     def compute_result_ct_grid(
         self,
@@ -1184,7 +1252,8 @@ class Dij(PyRadPlanBaseModel):
         scenario_index: Optional[int] = None,
         num_of_fractions: int = 1,
         scenarios: Union[bool, Sequence[int]] = False,
-    ) -> dict[str, Any]:
+        scenario_quantities: Optional[Sequence[str]] = None,
+    ) -> PlanResult:
         """
         Compute results on the CT grid from intensity vector.
 
@@ -1199,37 +1268,41 @@ class Dij(PyRadPlanBaseModel):
             Report doses for this many identical fractions (1 = per-fraction dose of the
             influence matrix). See ``Plan.dose_convention`` / ``Plan.result_dose_factor``.
         scenarios : bool or sequence of int
-            Additionally compute ``"<key>_scenario"`` lists, see
+            Additionally compute per-scenario results (``result.scenario_quantities``), see
             :meth:`get_result_arrays_from_intensity`.
+        scenario_quantities : sequence of str, optional
+            See :meth:`get_result_arrays_from_intensity`.
 
         Returns
         -------
-        dict[str, Any]
-            Result images by name; ``"<key>_beam"`` and ``"<key>_scenario"`` entries are lists
-            of images (``None`` for scenarios not computed).
+        PlanResult
+            A PlanResult object containing the quantity distributions on the CT grid.
+            Per-scenario results hold ``None`` for scenarios not computed and come with
+            ``scenario_labels``.
         """
-        out = self.compute_result_dose_grid(
+        result = self.compute_result_dose_grid(
             intensities,
             scenario_index=scenario_index,
             num_of_fractions=num_of_fractions,
             scenarios=scenarios,
+            scenario_quantities=scenario_quantities,
         )
-        resampler = sitk.ResampleImageFilter()
-        resampler.SetInterpolator(sitk.sitkLinear)
-        resampler.SetOutputDirection(self.ct_grid.direction.ravel())
-        resampler.SetOutputOrigin(self.ct_grid.origin)
-        resampler.SetOutputSpacing(self.ct_grid.resolution_vector)
-        resampler.SetSize(self.ct_grid.dimensions)
+        grid = self.ct_grid
 
-        def resample(image: Optional[sitk.Image]) -> Optional[sitk.Image]:
-            return None if image is None else resampler.Execute(image)
+        def resample(quantity):
+            return None if quantity is None else quantity.resample_to_grid(grid)
 
-        for key, value in out.items():
-            if isinstance(value, list):
-                out[key] = [resample(v) for v in value]
-            else:
-                out[key] = resample(value)
-        return out
+        return create_result(
+            quantities={k: resample(q) for k, q in result.quantities.items()},
+            beam_quantities={
+                k: [resample(q) for q in qs] for k, qs in result.beam_quantities.items()
+            },
+            scenario_quantities={
+                k: [resample(q) for q in qs] for k, qs in result.scenario_quantities.items()
+            },
+            scenario_labels=result.scenario_labels,
+            fluence=intensities,
+        )
 
     def share_scenario_structure(self) -> Self:
         """
@@ -1486,6 +1559,7 @@ def create_dij(
                 data.attach_scenarios(scenario_model)
             return data
 
+        data = decode_input(data)
         if "beamNum" in data and np.min(data["beamNum"]) != 0:
             # add context when from matRad
             context = {"from_matRad": True}

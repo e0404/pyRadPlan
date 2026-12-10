@@ -9,12 +9,14 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtGui import QDesktopServices
 
+from pyRadPlan.app._about import IMPRINT_URL, PRIVACY_URL
 from pyRadPlan.gui.menus import HelpMenu
 from pyRadPlan.gui.menus._help import (
     DOCUMENTATION_URL,
     NO_LICENSE_TEXT,
     SOURCE_URL,
     AboutDialog,
+    QuickstartDialog,
     ThirdPartyLicensesDialog,
     license_text,
 )
@@ -28,7 +30,13 @@ def test_help_menu_is_last_in_menu_bar(qapp):
     assert titles.index("&Help") == len(titles) - 1
     assert titles.index("&Help") > titles.index("&Settings")
     labels = [a.text() for a in win._help_menu.actions() if a.text()]
-    assert labels == ["Documentation", "Source Code", "Third-party Licenses…", "About pyRadPlan…"]
+    assert labels == [
+        "Quickstart",
+        "Documentation",
+        "Source Code",
+        "Third-party Licenses…",
+        "About pyRadPlan…",
+    ]
 
 
 def test_help_menu_actions_open_urls(qapp, monkeypatch):
@@ -51,6 +59,12 @@ def test_about_dialog_contains_version_and_disclaimer(qapp):
     assert "research and education" in text
     assert "not for clinical use" in text.lower()
     assert "must not be used for clinical treatment planning" in text
+
+
+def test_about_dialog_links_imprint_and_privacy_policy(qapp):
+    text = AboutDialog().text()
+    assert f'<a href="{IMPRINT_URL}">Imprint</a>' in text
+    assert f'<a href="{PRIVACY_URL}">Privacy policy</a>' in text
 
 
 def test_licenses_dialog_lists_numpy_and_shows_its_license(qapp):
@@ -113,3 +127,10 @@ def test_license_text_missing_returns_none(tmp_path):
         "Name: pkg\nVersion: 1.0\nLicense: MIT\n", encoding="utf-8"
     )
     assert license_text(metadata.PathDistribution(dist_info)) is None
+
+
+def test_quickstart_dialog_mentions_tg119_and_workflow(qapp):
+    text = QuickstartDialog().text()
+    assert "TG119" in text
+    assert "Calc. Dose Influence" in text
+    assert "Optimize" in text

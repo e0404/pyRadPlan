@@ -57,8 +57,9 @@ autosummary_generate = True
 # unchanged (they opt out of execution in their metadata), and replaced by a conversion without
 # outputs, with a warning, once their script changed. PYRADPLAN_DOCS_NB_EXECUTION=cache is a
 # local opt-in to execute the notebooks without outputs with myst-nb (cached in
-# _build/.jupyter_cache); examples needing tools a build system lacks (Qt display, FRED/TOPAS,
-# MATLAB/Octave, AI credentials, see execute_examples.SKIP) are never executed.
+# _build/.jupyter_cache); examples needing tools or data a build system lacks (Qt display,
+# FRED/TOPAS, MATLAB/Octave, AI credentials, model downloads, phantoms and models that are not
+# shipped, see execute_examples.SKIP) are never executed.
 execute_examples.set_example_environment()  # kernels inherit it: no GUI, inline figures
 nb_execution_mode = os.environ.get("PYRADPLAN_DOCS_NB_EXECUTION", "off")
 nb_execution_cache_path = str(DOCS_DIR / "_build" / ".jupyter_cache")
@@ -69,6 +70,7 @@ nb_execution_timeout = 1800  # per cell; guards the build against a hanging exam
 nb_execution_raise_on_error = False  # a failing example is reported, the build goes on
 nb_execution_show_tb = True
 nb_output_stderr = "remove"
+nb_merge_streams = True  # the kernel may split one print into several stream outputs
 
 templates_path = ["_templates"]
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
@@ -114,6 +116,7 @@ html_theme_options = {
             "icon": "fa-solid fa-globe",
         },
     ],
+    "footer_center": ["legal-links"],
     "navigation_depth": 5,
     "collapse_navigation": True,
     "show_toc_level": 2,

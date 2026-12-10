@@ -14,9 +14,10 @@ overrides, see :func:`~pyRadPlan.core.replace_nested`.
 
 from __future__ import annotations
 
-import dataclasses
+import functools
 import json
 import logging
+import queue
 import types
 from copy import deepcopy
 from typing import (
@@ -28,11 +29,10 @@ from typing import (
     Union,
     get_args,
     get_origin,
-    get_type_hints,
 )
 
 from pydantic import BaseModel, ValidationError
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -48,24 +48,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pyRadPlan.app._forms import field_label
+from pyRadPlan.app._forms import merged_mapping as _merged_mapping
+from pyRadPlan.app._forms import nested_fields as _nested_fields
+from pyRadPlan.app._forms import unwrap_optional as _unwrap_optional
+from pyRadPlan.app._forms import valid_entries
 from pyRadPlan.core import field_constraints, is_nested_instance, replace_nested
-from ._base import AdaptiveDoubleSpinBox, parse_number_list
+from ._base import AdaptiveDoubleSpinBox, parse_number_list, run_in_background
 
 logger = logging.getLogger(__name__)
 
 _INT_LIMIT = 2**31 - 1
 _FLOAT_LIMIT = 1e12
 _UNION_TYPES = (Union, types.UnionType)
-
-
-def _unwrap_optional(annotation: Any) -> tuple[Any, bool]:
-    """Strip Optional[...] from an annotation, returning (inner, was_optional)."""
-    if get_origin(annotation) in _UNION_TYPES:
-        args = [a for a in get_args(annotation) if a is not type(None)]
-        if len(args) == 1:
-            return args[0], True
-        return annotation, type(None) in get_args(annotation)
-    return annotation, False
 
 
 def _literal_choices(annotation: Any) -> tuple[tuple, bool]:
@@ -75,39 +70,6 @@ def _literal_choices(annotation: Any) -> tuple[tuple, bool]:
     members = get_args(annotation)
     choices = tuple(c for m in members if get_origin(m) is Literal for c in get_args(m))
     return choices, str in members
-
-
-def _nested_fields(obj: Any) -> list[tuple[str, Any, dict]]:
-    """Editable fields of a dataclass or pydantic model: ``(name, annotation, constraints)``."""
-    if isinstance(obj, BaseModel):
-        return [
-            (name, info.annotation, field_constraints(info))
-            for name, info in type(obj).model_fields.items()
-        ]
-    try:
-        hints = get_type_hints(type(obj))
-    except Exception:  # noqa: BLE001 - unresolvable hints only cost the dedicated widgets
-        hints = {}
-    return [
-        (field.name, hints.get(field.name, Any), {})
-        for field in dataclasses.fields(obj)
-        if field.init
-    ]
-
-
-def _merged_mapping(base: Any, overrides: Mapping[str, Any]) -> dict:
-    """Plain mapping of *base* (a dataclass or pydantic model) with *overrides* applied.
-
-    Built for re-validation: the mapping is merged from the base's dump rather than dumped
-    from the updated instance, so an invalid override never has to be serialized.
-    """
-    mapping = base.model_dump() if isinstance(base, BaseModel) else dataclasses.asdict(base)
-    for key, value in overrides.items():
-        if isinstance(value, Mapping) and isinstance(mapping.get(key), dict):
-            mapping[key] = _merged_mapping(getattr(base, key), value)
-        else:
-            mapping[key] = value
-    return mapping
 
 
 class _CollapsibleSection(QWidget):
@@ -158,6 +120,9 @@ class ConfigFormWidget(QWidget):
         that are edited elsewhere).
     parent:
         Optional Qt parent widget.
+    choices:
+        Suggested values per field name, shown in an editable combo box so a
+        value outside the list can still be typed.
     defaults:
         Values shown for fields absent from *initial*, e.g. the effective
         defaults of an algorithm instance where the class declares none.
@@ -175,11 +140,13 @@ class ConfigFormWidget(QWidget):
         initial: Optional[Mapping[str, Any]] = None,
         exclude: Optional[set[str]] = None,
         parent: Optional[QWidget] = None,
+        choices: Optional[Mapping[str, list]] = None,
         defaults: Optional[Mapping[str, Any]] = None,
     ) -> None:
         super().__init__(parent)
         self._model_cls = model_cls
         self._exclude = set(exclude or ())
+        self._choices = dict(choices or {})
         self._editors: dict[str, QWidget] = {}
         #: Overrides of each dataclass- or model-valued field, edited through its sub-form.
         self._nested: dict[str, dict] = {}
@@ -228,26 +195,15 @@ class ConfigFormWidget(QWidget):
         model_cls: type[BaseModel], values: dict[str, Any], log: bool
     ) -> dict[str, Any]:
         """Validate entries of *values* by field name, dropping invalid ones."""
-        try:
-            validated = model_cls.model_validate(values)
-        except ValidationError as exc:
-            if log:
-                logger.info(
-                    "Some initial values are invalid for %s and will be ignored: %s",
-                    model_cls.__name__,
-                    exc,
-                )
-        else:
-            return {name: getattr(validated, name) for name in validated.model_fields_set}
 
-        entries = {}
-        for key, value in values.items():
-            try:
-                validated = model_cls.model_validate({key: value})
-            except ValidationError:
-                continue
-            entries.update({name: getattr(validated, name) for name in validated.model_fields_set})
-        return entries
+        def _log(exc: ValidationError) -> None:
+            logger.info(
+                "Some initial values are invalid for %s and will be ignored: %s",
+                model_cls.__name__,
+                exc,
+            )
+
+        return valid_entries(model_cls, values, on_invalid=_log if log else None)
 
     # ------------------------------------------------------------------
     # Public API
@@ -287,7 +243,7 @@ class ConfigFormWidget(QWidget):
         meta = field_constraints(info).get("param_meta")
         if meta is not None and meta.label:
             return meta.label
-        return name.replace("_", " ").capitalize() + ":"
+        return f"{field_label(name)}:"
 
     def _create_editor(self, name: str, info) -> Optional[QWidget]:
         constraints = field_constraints(info)
@@ -301,14 +257,11 @@ class ConfigFormWidget(QWidget):
             editor = self._make_nested_editor(name, value, self._label_for(name, info), hidden)
         else:
             annotation, optional = _unwrap_optional(info.annotation)
-            editor = self._editor_for(
-                name,
-                annotation,
-                value,
-                optional,
-                constraints,
-                lambda v, name=name: self._set_value(name, v),
-            )
+            commit = functools.partial(self._set_value, name)
+            if self._choices.get(name):
+                editor = self._make_suggestion_editor(value, self._choices[name], optional, commit)
+            else:
+                editor = self._editor_for(name, annotation, value, optional, constraints, commit)
 
         if constraints.get("description"):
             editor.setToolTip(constraints["description"])
@@ -417,6 +370,78 @@ class ConfigFormWidget(QWidget):
             combo.setCurrentText(str(value))
         combo.currentTextChanged.connect(commit)
         return combo
+
+    def _make_suggestion_editor(
+        self, value: Any, choices: list, optional: bool, commit: Callable[[Any], None]
+    ) -> QComboBox:
+        """Editable combo box: pick a known value or type another one."""
+        combo = QComboBox()
+        combo.setEditable(True)
+        combo.addItems([""] if optional else [])
+        combo.addItems(list(dict.fromkeys(str(c) for c in choices)))
+        combo.setCurrentText(str(value) if value is not None else "")
+        combo.currentTextChanged.connect(lambda text: commit(text or None if optional else text))
+        combo.setProperty("suggestions", True)
+        return combo
+
+    def set_choices(self, name: str, choices: list) -> bool:
+        """Add suggested values to a field after the form was built.
+
+        A field already showing suggestions gets the new ones appended (no duplicates); a
+        text field becomes an editable combo box. What the field shows or the user typed
+        meanwhile is kept, as is the empty entry of an optional field. Other editors (spin
+        boxes, check boxes, fixed choices, nested fields) are left as they are.
+
+        Returns
+        -------
+        bool
+            Whether the field now offers the suggestions.
+        """
+        editor = self._editors.get(name)
+        info = self._model_cls.model_fields.get(name)
+        if editor is None or info is None or name in self._nested_base:
+            return False
+        items = [str(c) for c in choices]
+        if editor.property("suggestions"):
+            known = {editor.itemText(i) for i in range(editor.count())}
+            new = [item for item in dict.fromkeys(items) if item not in known]
+            if new:
+                text, line = editor.currentText(), editor.lineEdit()
+                cursor = line.cursorPosition()
+                editor.blockSignals(True)
+                editor.addItems(new)
+                # Adding to an empty combo box selects the first item; restore the text.
+                if editor.currentText() != text:
+                    editor.setCurrentIndex(editor.findText(text))
+                    editor.setEditText(text)
+                    line.setCursorPosition(cursor)
+                editor.blockSignals(False)
+            self._choices[name] = [*self._choices.get(name, []), *new]
+            return True
+        if type(editor) is not QLineEdit or not items:
+            return False
+
+        _, optional = _unwrap_optional(info.annotation)
+        text, focused, cursor = editor.text(), editor.hasFocus(), editor.cursorPosition()
+        combo = self._make_suggestion_editor(
+            text, items, optional, lambda v, name=name: self._set_value(name, v)
+        )
+        combo.setToolTip(editor.toolTip())
+        combo.setStyleSheet(editor.styleSheet())
+        editor.blockSignals(True)
+        self.layout().replaceWidget(editor, combo)
+        editor.hide()
+        editor.deleteLater()
+        self._editors[name] = combo
+        self._choices[name] = items
+        if focused:
+            combo.setFocus()
+            combo.lineEdit().setCursorPosition(cursor)
+        # The text field commits when editing finishes, which it no longer will.
+        current = getattr(self._draft, name)
+        if text != ("" if current is None else str(current)):
+            self._set_value(name, text or None if optional else text)
+        return True
 
     def _make_str_editor(
         self, value: Any, optional: bool, commit: Callable[[Any], None]
@@ -606,7 +631,14 @@ class ConfigFormDialog(QDialog):
         Window title (e.g. ``"Configure SVD Pencil Beam"``).
     parent:
         Optional Qt parent widget.
+    choices:
+        Suggested values per field name, see :class:`ConfigFormWidget`.
+    exclude:
+        Field names not shown (nor reported by :meth:`values`).
     """
+
+    #: Emitted with the suggestions of :meth:`load_choices` once they were added to the form.
+    choices_loaded = Signal(dict)
 
     def __init__(
         self,
@@ -614,12 +646,14 @@ class ConfigFormDialog(QDialog):
         initial: Optional[Mapping[str, Any]] = None,
         title: str = "Configure",
         parent: Optional[QWidget] = None,
+        choices: Optional[Mapping[str, list]] = None,
+        exclude: Optional[set[str]] = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
 
         root = QVBoxLayout(self)
-        self._form = ConfigFormWidget(model_cls, initial=initial)
+        self._form = ConfigFormWidget(model_cls, initial=initial, exclude=exclude, choices=choices)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -643,6 +677,10 @@ class ConfigFormDialog(QDialog):
         root.addWidget(buttons)
 
         self.resize(420, min(120 + 28 * len(self._form._editors), 600))
+        self._choices_box: Optional[queue.SimpleQueue] = None
+        self._choices_timer = QTimer(self)
+        self._choices_timer.setInterval(30)
+        self._choices_timer.timeout.connect(self._poll_choices)
 
     @property
     def form(self) -> ConfigFormWidget:
@@ -652,3 +690,44 @@ class ConfigFormDialog(QDialog):
     def values(self) -> dict[str, Any]:
         """Get the entries that were set initially or edited by the user."""
         return self._form.values()
+
+    def load_choices(self, fn: Callable[..., Mapping[str, list]], *args: Any) -> None:
+        """Look up suggested values in the background and add them to the form on arrival.
+
+        For lookups that may be slow, such as an algorithm's ``config_choices`` listing
+        models online: the dialog opens and stays responsive meanwhile. *fn* is called
+        with *args* and returns suggestions per field name, which
+        :meth:`ConfigFormWidget.set_choices` merges without touching what the user entered.
+        A failing lookup only costs the suggestions, and a result arriving after the dialog
+        closed is dropped.
+        """
+        self._choices_box = run_in_background(fn, *args)
+        self._choices_timer.start()
+
+    @Slot()
+    def _poll_choices(self) -> None:
+        if self._choices_box is None:
+            self._choices_timer.stop()
+            return
+        try:
+            choices = self._choices_box.get_nowait()
+        except queue.Empty:
+            return
+        self._choices_box = None
+        self._choices_timer.stop()
+        if not isinstance(choices, Mapping):
+            return
+        merged = {}
+        for name, values in choices.items():
+            try:
+                if self._form.set_choices(name, list(values)):
+                    merged[name] = list(values)
+            except Exception as exc:  # noqa: BLE001 - suggestions are optional
+                logger.debug("Could not add the suggestions for %s: %s", name, exc)
+        self.choices_loaded.emit(merged)
+
+    def done(self, result: int) -> None:  # noqa: N802 (Qt override)
+        # A lookup still running finishes on its own; its result is no longer wanted.
+        self._choices_box = None
+        self._choices_timer.stop()
+        super().done(result)

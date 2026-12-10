@@ -81,6 +81,58 @@ def test_get_objective_matrad_dict_not_mutated():
     assert desc["parameters"] == [30.0]  # caller's input untouched
 
 
+def test_get_objective_matrad_eud_without_f_diff():
+    """The matRad EUD stores only ``EUD^{ref}`` and ``k``; ``f_diff`` keeps its default."""
+    obj = get_objective(
+        {"className": "DoseObjectives.matRad_EUD", "parameters": [0, 5], "penalty": 100}
+    )
+    assert isinstance(obj, EUD)
+    assert obj.eud_ref == 0.0
+    assert obj.k == 5.0
+    assert obj.f_diff == "quadratic"
+    assert obj.priority == 100.0
+
+
+@pytest.mark.parametrize(
+    "f_diff, expected",
+    [(1, "linear"), (2.0, "quadratic"), (np.uint8(2), "quadratic"), ("Linear", "linear")],
+)
+def test_get_objective_matrad_choice_parameter(f_diff, expected):
+    """Choice parameters are stored by matRad as one-based indices into their options."""
+    obj = get_objective(
+        {"className": "DoseObjectives.matRad_MeanDose", "parameters": [0, f_diff], "penalty": 1}
+    )
+    assert obj.f_diff == expected
+
+
+@pytest.mark.parametrize(
+    "params, d_ref, f_diff",
+    [
+        ([-5.0, 1], 0.0, "linear"),
+        ([2.0, 3], 2.0, "quadratic"),
+        ([2.0, 1.5], 2.0, "quadratic"),
+        ([2.0, "cubic"], 2.0, "quadratic"),
+        (["abc", 1], 0.0, "linear"),
+    ],
+)
+def test_get_objective_matrad_invalid_parameter_uses_default(params, d_ref, f_diff, caplog):
+    """An invalid matRad parameter value falls back to the field default with a warning."""
+    obj = get_objective(
+        {"className": "DoseObjectives.matRad_MeanDose", "parameters": params, "penalty": 1}
+    )
+    assert (obj.d_ref, obj.f_diff) == (d_ref, f_diff)
+    assert "invalid value" in caplog.text
+
+
+@pytest.mark.parametrize("f_diff, index", [("linear", 1), ("quadratic", 2)])
+def test_to_matrad_choice_parameter_roundtrip(f_diff, index):
+    """Choice parameters export as matRad indices and import back unchanged."""
+    obj = MeanDose(d_ref=1.0, f_diff=f_diff)
+    exported = obj.to_matrad()
+    assert exported["parameters"] == [1.0, index]
+    assert get_objective(exported).f_diff == f_diff
+
+
 def test_get_objective_numpy_struct_scalar():
     """A scipy-loaded numpy structured scalar validates like a dict."""
     desc = np.array(
@@ -412,3 +464,59 @@ def test_variance_keeps_float32_on_cupy():
     values = cp.stack([cp.linspace(0.0, 2.0, 200_000, dtype=cp.float32) * s for s in (1, 2, 3)])
     assert Variance().compute_objective(values).dtype == cp.float32
     assert Variance().compute_gradient(values).dtype == cp.float32
+
+
+@pytest.mark.parametrize("dtype", [xp.float32, xp.float64])
+def test_SquaredOverdosing_value_gradient_and_dtype(dtype):
+    dose = xp.asarray([10.0, 30.0, 35.0, 50.0], dtype=dtype)
+    obj = SquaredOverdosing(d_max=30.0)
+
+    value = obj.compute_objective(dose)
+    gradient = obj.compute_gradient(dose)
+
+    assert value.dtype == dtype
+    assert gradient.dtype == dtype
+    assert float(value) == pytest.approx((25.0 + 400.0) / 4)
+    np.testing.assert_allclose(np.asarray(gradient), [0.0, 0.0, 2.5, 10.0])
+
+
+@pytest.mark.parametrize("dtype", [xp.float32, xp.float64])
+def test_SquaredUnderdosing_value_gradient_and_dtype(dtype):
+    dose = xp.asarray([10.0, 55.0, 60.0, 80.0], dtype=dtype)
+    obj = SquaredUnderdosing(d_min=60.0)
+
+    value = obj.compute_objective(dose)
+    gradient = obj.compute_gradient(dose)
+
+    assert value.dtype == dtype
+    assert gradient.dtype == dtype
+    assert float(value) == pytest.approx((2500.0 + 25.0) / 4)
+    np.testing.assert_allclose(np.asarray(gradient), [-25.0, -2.5, 0.0, 0.0])
+
+
+def test_objectives_created_in_code_are_registered_but_not_selectable():
+    from pyRadPlan.optimization.objectives import Objective, get_objectives_union
+
+    created_in_code = {"Outcome Model", "Outcome LR", "Outcome scikit-learn"}
+    available = get_available_objectives()
+    selectable = get_available_objectives(selectable_only=True)
+    assert Objective.selectable is True
+    assert created_in_code <= set(available)
+    assert set(available) - set(selectable) == created_in_code
+    assert all(not available[name].selectable for name in created_in_code)
+
+    def names(union):
+        return {cls.model_fields["name"].default for cls in union.__args__[0].__args__}
+
+    assert names(get_objectives_union()) == set(available)
+    assert names(get_objectives_union(selectable_only=True)) == set(selectable)
+    llm = names(get_objectives_union(exclude_image_references=True, selectable_only=True))
+    assert llm == set(selectable) - {"Squared Mimicking"}
+
+
+def test_llm_output_schema_leaves_out_objectives_created_in_code():
+    agents = pytest.importorskip("pyRadPlan.ai.agents._cst_agents")
+
+    schema = str(agents._create_output_model(("PTV",)).model_json_schema())
+    assert "Squared Deviation" in schema
+    assert "Outcome" not in schema

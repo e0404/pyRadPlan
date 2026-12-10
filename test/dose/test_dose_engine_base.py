@@ -20,7 +20,7 @@ from pyRadPlan.core import Grid
 from pyRadPlan.dose.engines import (
     DoseEngineBase,
 )
-from pyRadPlan.scenarios import NominalScenario
+from pyRadPlan.scenarios import NominalScenarioModel
 
 
 @pytest.fixture
@@ -30,6 +30,8 @@ def fake_dij(test_data_protons):
 
     dij_matRad.physical_dose = np.empty((1,), dtype=object)
     dij_matRad.physical_dose[0] = dose_mat
+    dij_matRad.let_dose = np.empty((1,), dtype=object)
+    dij_matRad.let_dose[0] = dose_mat
     return dij_matRad
 
 
@@ -54,7 +56,7 @@ def test_DoseEngineBase_init(test_data_protons):
     assert dose_engine.is_dose_engine == True
     assert dose_engine.dose_grid["resolution"] == {"x": 10, "y": 10, "z": 10}
     assert dose_engine._ct_grid == None
-    assert isinstance(dose_engine.mult_scen, NominalScenario)
+    assert isinstance(dose_engine.mult_scen, NominalScenarioModel)
 
 
 def test_assign_properties_from_pln(test_data_protons):
@@ -76,13 +78,23 @@ def test_calc_dose_forward(test_data_protons, fake_dij):
     dose_engine = DummyDoseEngine(pln, fake_dij=fake_dij)
     result_py = dose_engine.calc_dose_forward(ct, cst, stf, w=None)
 
-    assert isinstance(result_py["physical_dose"], sitk.Image)
-    assert isinstance(result_py["let"], sitk.Image)
+    assert isinstance(result_py.physical_dose.values, sitk.Image)
+    assert isinstance(result_py.let.values, sitk.Image)
 
-    result_py = sitk.GetArrayFromImage(result_py["physical_dose"])
+    arr = sitk.GetArrayFromImage(result_py.physical_dose.values)
 
-    assert result_py.shape == (10, 20, 10)
-    assert np.all(result_py == 12)
+    assert arr.shape == (10, 20, 10)
+    assert np.all(arr == 12)
+
+
+def test_calc_dose_forward_stores_the_applied_weights(test_data_protons, fake_dij):
+    pln, ct, cst, stf, _, _ = test_data_protons
+    dose_engine = DummyDoseEngine(pln, fake_dij=fake_dij)
+    w = np.full(stf.total_number_of_bixels, 2.0)
+
+    result = dose_engine.calc_dose_forward(ct, cst, stf, w=w)
+
+    assert result.fluence is w
 
 
 def test_calc_dose_influence(test_data_protons, fake_dij):

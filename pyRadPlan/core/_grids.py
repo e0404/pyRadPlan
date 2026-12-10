@@ -3,8 +3,8 @@ from typing_extensions import Self
 from pydantic import (
     Field,
     field_validator,
-    model_validator,
     computed_field,
+    model_validator,
 )
 from numpydantic import NDArray, Shape
 import numpy as np
@@ -235,7 +235,25 @@ class Grid(PyRadPlanBaseModel):
 
         return value
 
-    # TODO: validate for additional fields if, e.g., loaded from matRad
+    # This here is necessary for dij matrad import. Origin is not natively saved in dij (but CubeCoordOffset).
+    # matrad takes x[0], y[0], z[0] as origin and pyRadPlan (0,0,0) as origin.
+    @model_validator(mode="before")
+    @classmethod
+    def _set_origin_from_xyz(cls, values: dict[str, Any]) -> dict[str, Any]:
+        """
+        If the user passed x, y, z but no origin.
+
+        Set origin = (x[0], y[0], z[0]).
+        """
+        if "origin" not in values and all(k in values for k in ("x", "y", "z")):
+            if "cubeCoordOffset" in values:
+                values.pop("cubeCoordOffset")
+            x_arr, y_arr, z_arr = values["x"], values["y"], values["z"]
+            try:
+                values["origin"] = np.array([x_arr[0], y_arr[0], z_arr[0]])
+            except Exception as exc:
+                raise ValueError("Cannot derive origin from provided x, y, z") from exc
+        return values
 
     def to_matrad(self, context: str = "mat-file") -> Any:
         grid_dict4matrad = super().to_matrad(context=context)
@@ -346,6 +364,10 @@ class Grid(PyRadPlanBaseModel):
         """
         Create a resampled grid covering the original grid in new resolution.
 
+        The number of voxels per dimension is rounded up, and the centers of the new voxels are
+        centered on the centers of the original voxels (the geometric center of the grid is
+        preserved).
+
         Parameters
         ----------
         target_resolution : Union[dict[str, float], np.ndarray, tuple, list]
@@ -383,18 +405,12 @@ class Grid(PyRadPlanBaseModel):
             np.array(self.dimensions) * self.resolution_vector / target_resolution
         ).astype(int)
 
-        # Now calculate the width of the grid in the new resolution
-        old_grid_size = np.array(self.dimensions) * self.resolution_vector
-        new_grid_size = new_dimensions * target_resolution
-        diff_size = new_grid_size - old_grid_size
-
-        # find the origin of the new image such that it is centered above the old image. The origin
-        # is in the center of the first voxel
-        origin_shift = diff_size / 2.0
-
-        # now we need to respect the origin and direction to correctly shift the new grid into
-        # position
-        origin_shift = np.matmul(self.direction, origin_shift)
+        # The origin is the center of the first voxel, so the centers of the new voxels are
+        # centered on the centers of the old voxels by shifting the extent between first and last
+        # voxel center, expressed in the grid's direction.
+        old_center_extent = (np.array(self.dimensions) - 1) * self.resolution_vector
+        new_center_extent = (new_dimensions - 1) * target_resolution
+        origin_shift = np.matmul(self.direction, (new_center_extent - old_center_extent) / 2.0)
         new_origin = self.origin - origin_shift
 
         return Grid(

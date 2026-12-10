@@ -8,6 +8,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QToolBar
 
+from pyRadPlan.gui._theme import FONT_POINT_SIZE
 from pyRadPlan.gui.windows._main_win import MainWindow
 from pyRadPlan.gui.workspace import WorkspaceManager
 
@@ -155,8 +156,161 @@ def test_view_menu_stubs_disabled(qapp):
     win = MainWindow(WorkspaceManager())
     actions = {a.text(): a for a in win._view_menu.actions() if a.text()}
 
-    for stub in ("Screenshot", "Zoom In", "Pan", "Toggle Dark Mode"):
+    for stub in ("Screenshot", "Zoom In", "Pan"):
         assert not actions[stub].isEnabled()
+
+
+@pytest.fixture
+def ignored_color_scheme_requests(qapp, monkeypatch):
+    """Record scheme requests to a platform ignoring them, reporting none, rendering light."""
+    from PySide6.QtGui import QStyleHints
+
+    from pyRadPlan.gui.menus import _view
+
+    requested = []
+    monkeypatch.setattr(QStyleHints, "setColorScheme", lambda self, s: requested.append(s))
+    monkeypatch.setattr(QStyleHints, "colorScheme", lambda self: Qt.ColorScheme.Unknown)
+    monkeypatch.setattr(_view, "_palette_dark", lambda palette: False)
+    _view._color_scheme_switch()._follow_platform()
+    yield requested
+    _view._color_scheme_switch()._follow_platform()
+
+
+@pytest.fixture
+def dark_native_palette(monkeypatch, ignored_color_scheme_requests):
+    """Like ``ignored_color_scheme_requests``, with a dark native palette."""
+    from pyRadPlan.gui.menus import _view
+
+    monkeypatch.setattr(_view, "_palette_dark", lambda palette: True)
+    _view._color_scheme_switch()._follow_platform()
+    return ignored_color_scheme_requests
+
+
+def _is_dark(qapp):
+    from PySide6.QtGui import QPalette
+
+    return qapp.palette().color(QPalette.ColorRole.Window).lightness() < 128
+
+
+def test_view_menu_toggles_dark_mode(qapp, ignored_color_scheme_requests):
+    win = MainWindow(WorkspaceManager())
+    action = win._view_menu.dark_mode_action
+
+    action.trigger()
+    action.trigger()
+
+    assert ignored_color_scheme_requests == [Qt.ColorScheme.Dark, Qt.ColorScheme.Light]
+
+
+def test_view_menu_follows_os_color_scheme_without_pinning_it(qapp, ignored_color_scheme_requests):
+    win = MainWindow(WorkspaceManager())
+    action = win._view_menu.dark_mode_action
+    hints = qapp.styleHints()
+
+    hints.colorSchemeChanged.emit(Qt.ColorScheme.Dark)
+    assert action.isChecked()
+    hints.colorSchemeChanged.emit(Qt.ColorScheme.Light)
+    assert not action.isChecked()
+    assert ignored_color_scheme_requests == []
+
+
+def test_dark_mode_falls_back_to_fusion_where_the_platform_ignores_it(
+    qapp, ignored_color_scheme_requests
+):
+    from pyRadPlan.gui.menus import ViewMenu
+
+    native_style = qapp.style().name()
+    win = MainWindow(WorkspaceManager())
+    other_window_menu = ViewMenu()
+
+    win._view_menu.dark_mode_action.trigger()
+    assert qapp.style().name() == "fusion"
+    assert _is_dark(qapp)
+    assert other_window_menu.dark_mode_action.isChecked()
+
+    win._view_menu.dark_mode_action.trigger()
+    assert qapp.style().name() == native_style
+    assert not other_window_menu.dark_mode_action.isChecked()
+
+
+def test_dark_mode_fallback_ends_when_the_platform_catches_up(qapp, ignored_color_scheme_requests):
+    native_style = qapp.style().name()
+    win = MainWindow(WorkspaceManager())
+    action = win._view_menu.dark_mode_action
+    action.trigger()
+
+    qapp.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Light)
+    assert qapp.style().name() == "fusion"  # the user's choice overrides the platform
+    assert action.isChecked()
+
+    qapp.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Dark)
+    assert qapp.style().name() == native_style
+    assert action.isChecked()
+
+
+def test_dark_mode_choice_outlasts_the_platform_changing_back(qapp, ignored_color_scheme_requests):
+    native_style = qapp.style().name()
+    win = MainWindow(WorkspaceManager())
+    action = win._view_menu.dark_mode_action
+    action.trigger()
+    hints = qapp.styleHints()
+
+    hints.colorSchemeChanged.emit(Qt.ColorScheme.Dark)
+    assert qapp.style().name() == native_style
+    hints.colorSchemeChanged.emit(Qt.ColorScheme.Light)
+
+    assert qapp.style().name() == "fusion"
+    assert _is_dark(qapp)
+    assert action.isChecked()
+
+
+def test_palette_darkness(qapp, dark_palette):
+    from PySide6.QtGui import QColor, QPalette
+
+    from pyRadPlan.gui.menus._view import _palette_dark
+
+    light = QPalette()
+    light.setColor(QPalette.ColorRole.Window, QColor("#efefef"))
+    light.setColor(QPalette.ColorRole.WindowText, QColor("#000000"))
+
+    assert _palette_dark(dark_palette[0])
+    assert not _palette_dark(light)
+
+
+def test_dark_mode_judges_an_unreported_scheme_by_the_native_palette(qapp, dark_native_palette):
+    from pyRadPlan.gui.menus import ViewMenu
+
+    native_style = qapp.style().name()
+    menu = ViewMenu()
+    assert menu.dark_mode_action.isChecked()
+
+    menu.dark_mode_action.trigger()
+    assert qapp.style().name() == "fusion"
+    assert not _is_dark(qapp)
+
+    menu.dark_mode_action.trigger()
+    assert qapp.style().name() == native_style
+    assert menu.dark_mode_action.isChecked()
+
+
+def test_start_hint_until_something_is_loaded(qapp, test_data_photons):
+    ws = WorkspaceManager()
+    win = MainWindow(ws)
+    file_menu = win._file_menu
+    phantom_action = file_menu._phantom_menu.menuAction()
+    assert file_menu.start_hint
+    assert win.menuBar().hint_action is file_menu.menuAction()
+    assert phantom_action.font().bold()
+    tg119 = [a for a in file_menu._phantom_menu.actions() if a.data() == "TG119"]
+    assert tg119 and tg119[0].font().bold()
+    assert not file_menu._act_load_file.font().bold()
+    win.menuBar().grab()  # paints the tint
+
+    ct, cst, _ = test_data_photons
+    ws.set_many(ct=ct, cst=cst)
+    assert not file_menu.start_hint
+    assert win.menuBar().hint_action is None
+    assert not phantom_action.font().bold()
 
 
 def test_file_menu_opens_phantoms_from_all_folders(qapp, tmp_path, monkeypatch):
@@ -222,11 +376,31 @@ def test_file_menu_opens_phantoms_from_all_folders(qapp, tmp_path, monkeypatch):
 #     assert not fm._act_save_result.isEnabled()  # still no result
 
 
-def test_compact_font_is_smaller(qapp):
+def test_app_font_matches_web_ui(qapp):
     win = MainWindow(WorkspaceManager())
-    default = qapp.font().pointSizeF()
-    if default > 0:
-        assert win.font().pointSizeF() < default
+    assert qapp.property("app_font_applied")
+    assert qapp.font().pointSizeF() == FONT_POINT_SIZE
+    qapp.processEvents()
+    assert win.font() == qapp.font()
+
+
+def test_style_sheet_keeps_app_font(qapp):
+    win = MainWindow(WorkspaceManager())
+    btn = win.plan_widget._btn_apply
+    btn.setStyleSheet("font-weight: bold;")
+    btn.setStyleSheet("")
+    assert btn.font().pointSizeF() == qapp.font().pointSizeF()
+
+
+def test_style_sheet_follows_color_scheme(qapp, ignored_color_scheme_requests):
+    from pyRadPlan.gui._theme import TOKENS
+
+    win = MainWindow(WorkspaceManager())
+    action = win._view_menu.dark_mode_action
+    action.trigger()
+    assert TOKENS[True]["window"] in win.styleSheet()
+    action.trigger()
+    assert TOKENS[False]["window"] in win.styleSheet()
 
 
 def test_settings_dialog_shows_subconfig_tabs(qapp):

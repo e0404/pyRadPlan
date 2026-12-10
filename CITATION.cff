@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 title: pyRadPlan
-version: 0.6.1
-date-released: '2026-10-30'
+version: 0.10.2
+date-released: '2026-12-06'
 message: >-
   If you use this software, please cite it using the
   metadata from this file.
@@ -56,6 +56,10 @@ authors:
     family-names: Ortkamp
     email: tim.ortkamp@kit.edu
     affiliation: Karlsruhe Institute of Technology (KIT)
+  - given-names: Leopold
+    family-names: Reiche
+    email: leopold.reiche@dkfz-heidelberg.de
+    affiliation: German Cancer Research Center (DKFZ)
   - given-names: Victoria
     family-names: Santiago Aguilar
     email: victoria.santiagoaguilar@dkfz-heidelberg.de
@@ -67,6 +71,10 @@ authors:
   - given-names: Goran
     family-names: Stanic
     email: goran.stanic@dkfz-heidelberg.de
+    affiliation: German Cancer Research Center (DKFZ)
+  - given-names: Linus
+    family-names: Stöckmann
+    email: linus.stoeckmann@gmail.com
     affiliation: German Cancer Research Center (DKFZ)
   - given-names: Wilfrid
     family-names: Wangon Zekou

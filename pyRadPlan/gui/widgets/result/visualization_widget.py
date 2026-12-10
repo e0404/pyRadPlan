@@ -44,6 +44,7 @@ class VisualizationWidget(QWidget):
     isolines_set = Signal(list)  # list of float levels
     recenter_requested = Signal()
     show_analysis_requested = Signal()
+    show_sequence_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -119,7 +120,7 @@ class VisualizationWidget(QWidget):
         quantity_row = QHBoxLayout()
         quantity_row.setContentsMargins(0, 0, 0, 0)
         quantity_row.setSpacing(4)
-        quantity_row.addWidget(QLabel("Overlay Quantity:"))
+        quantity_row.addWidget(QLabel("Overlay quantity:"))
         self.quantity_selector = QuantitySelector()
         self.quantity_selector.key_changed.connect(self.quantity_changed)
         quantity_row.addWidget(self.quantity_selector, 1)
@@ -127,7 +128,7 @@ class VisualizationWidget(QWidget):
 
     def _build_buttons(self, parent_layout: QVBoxLayout) -> None:
         """Create the isolines/recenter button row and the DVH button."""
-        self.set_isolines_btn = QPushButton("Set Isolines")
+        self.set_isolines_btn = QPushButton("Set isolines")
         self.set_isolines_btn.setToolTip("Set custom isoline levels (e.g. 30 50 95)")
         self.set_isolines_btn.clicked.connect(self._on_set_isolines)
 
@@ -142,11 +143,24 @@ class VisualizationWidget(QWidget):
         btn_row.addWidget(self.recenter_btn)
         parent_layout.addLayout(btn_row)
 
-        self.dvh_btn = QPushButton("Show DVH / QI")
-        self.dvh_btn.setToolTip("Show DVH and QI analysis window")
+        self.dvh_btn = QPushButton("Analyze plan")
+        self.dvh_btn.setToolTip("Open the plan analysis: DVHs, quality indicators and gamma index")
         self.dvh_btn.setEnabled(True)
         self.dvh_btn.clicked.connect(self.show_analysis_requested)
         parent_layout.addWidget(self.dvh_btn)
+
+        self.sequence_btn = QPushButton("Show Sequence")
+        self.sequence_btn.setToolTip(
+            "Show the sequence viewer for the sequenced plan (requires sequencing "
+            "to have been run)"
+        )
+        self.sequence_btn.setEnabled(False)
+        self.sequence_btn.clicked.connect(self.show_sequence_requested)
+        parent_layout.addWidget(self.sequence_btn)
+
+    def set_sequence_enabled(self, enabled: bool) -> None:
+        """Enable/disable the sequence viewer button (whether a sequence is available)."""
+        self.sequence_btn.setEnabled(enabled)
 
     def set_beams_available(self, available: bool) -> None:
         """Enable the beam toggle only while the workspace defines beam angles."""
@@ -160,13 +174,16 @@ class VisualizationWidget(QWidget):
         """Update the selectable result keys, grouped by quantity and beam."""
         self.quantity_selector.set_keys(quantities, active)
 
-    def set_scenario_labels(self, labels: list[str]) -> None:
-        """Label the scenario components of the quantity selector by flat scenario index."""
+    def set_scenario_labels(self, labels: list[str] | dict[str, list[str]]) -> None:
+        """Label the scenario components of the quantity selector by flat scenario index.
+
+        A mapping gives the labels of each result by its tag.
+        """
         self.quantity_selector.set_scenario_labels(labels)
 
     def _on_set_isolines(self) -> None:
         dialog = QDialog(self)
-        dialog.setWindowTitle("Set Isolines")
+        dialog.setWindowTitle("Set isolines")
         layout = QVBoxLayout(dialog)
 
         layout.addWidget(QLabel("Enter isoline levels (Gy) separated by space:"))

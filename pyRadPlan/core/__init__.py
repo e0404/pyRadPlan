@@ -1,7 +1,19 @@
 """Core classes and functions for pyRadPlan."""
 
+from typing import TYPE_CHECKING
+
+from .._lazy import attach_lazy
 from ._exceptions import PyRadPlanError
-from .datamodel import PyRadPlanBaseModel
+from .datamodel import PyRadPlanBaseModel, decode_input
+from ._serialization import (
+    ARRAY_TAG,
+    decode_tree,
+    encode_tree,
+    is_array_leaf,
+    json_leaf_decoder,
+    json_leaf_encoder,
+    to_json_tree,
+)
 from ._configurable import (
     AlgorithmConfig,
     AlgorithmParameterMetadata,
@@ -10,7 +22,6 @@ from ._configurable import (
     is_nested_instance,
     replace_nested,
 )
-from .resample import resample_image, resample_numpy_array
 from ._paths import DEFAULT_DATA_DIR, get_data_dir, get_data_subdir
 from ._base_data import (
     BASE_DATA_KINDS,
@@ -30,6 +41,16 @@ from ._base_data import (
     user_base_data_dir,
 )
 from ._grids import Grid
+
+# Settings initialization imports core paths. Loading resampling here would import
+# xp_utils, which itself needs the settings singleton before it is constructed.
+if TYPE_CHECKING:
+    from .resample import (
+        resample_image as resample_image,
+        resample_array as resample_array,
+        resample_numpy_array as resample_numpy_array,
+        ArrayBackendGridResampler as ArrayBackendGridResampler,
+    )
 from ._progress import (
     ComputeCancelledError,
     ComputeControl,
@@ -39,16 +60,27 @@ from ._progress import (
     ProgressReporter,
     StatusReport,
     WarningReport,
+    checkpoint,
     observe_control,
     observe_reports,
 )
 
 __all__ = [
+    "ARRAY_TAG",
+    "decode_tree",
+    "encode_tree",
+    "is_array_leaf",
+    "json_leaf_decoder",
+    "json_leaf_encoder",
+    "to_json_tree",
+    "decode_input",
     "PyRadPlanBaseModel",
     "PyRadPlanError",
     "Grid",
+    "ArrayBackendGridResampler",
     "np2sitk",
     "resample_image",
+    "resample_array",
     "resample_numpy_array",
     "DEFAULT_DATA_DIR",
     "get_data_dir",
@@ -86,4 +118,17 @@ __all__ = [
     "ComputeControl",
     "observe_reports",
     "observe_control",
+    "checkpoint",
 ]
+
+_RESAMPLE_EXPORTS = (
+    "resample_image",
+    "resample_array",
+    "resample_numpy_array",
+    "ArrayBackendGridResampler",
+)
+__getattr__, __dir__, __all__ = attach_lazy(
+    __name__,
+    {".resample": _RESAMPLE_EXPORTS},
+    eager=(name for name in __all__ if name not in _RESAMPLE_EXPORTS),
+)

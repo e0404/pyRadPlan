@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QComboBox, QDoubleSpinBox
 from pyRadPlan.io import load_tg119
 from pyRadPlan.gui.workspace import WorkspaceManager
 from pyRadPlan.gui.widgets.optimization import OptimizationWidget
+from pyRadPlan.gui.widgets._display_names import select_identifier
 from pyRadPlan.optimization.objectives import Objective, get_objective
 
 
@@ -253,17 +254,36 @@ def test_robustness_column_writes_through(qapp, tg119):
     voi_idx = next(i for i, v in enumerate(ws.cst.vois) if _objectives(v))
     obj = _objectives(ws.cst.vois[voi_idx])[0]
     cmb = _robustness_combo(widget, voi_idx)
-    options = [cmb.itemText(i) for i in range(cmb.count())]
+    options = [cmb.itemData(i) for i in range(cmb.count())]
     assert options == type(obj).available_robustness()
-    assert cmb.currentText() == "none"
+    assert cmb.currentData() == "none"
+    assert cmb.currentText() == "None"
+    assert cmb.itemText(options.index("voxel_worst_case")) == "Voxel-wise worst case"
     assert cmb.isEnabled()
     assert "nominal scenario only" in cmb.toolTip()
 
     new = next(name for name in options if name != "none")
-    cmb.setCurrentText(new)
+    select_identifier(cmb, new)
     assert _objectives(ws.cst.vois[voi_idx])[0].robustness == new
     # the edit does not rebuild the table, so the combo stays in place
     assert _robustness_combo(widget, voi_idx) is cmb
+
+
+def test_long_names_do_not_widen_the_columns(qapp, tg119):
+    """The closed combo boxes elide long labels, their open popups show them in full."""
+    ct, cst = tg119
+    ws = WorkspaceManager()
+    widget = OptimizationWidget(workspace=ws)
+    ws.set_many(ct=ct, cst=cst)
+
+    voi_idx = next(i for i, v in enumerate(ws.cst.vois) if _objectives(v))
+    cmb = _robustness_combo(widget, voi_idx)
+    longest = max(cmb.fontMetrics().horizontalAdvance(cmb.itemText(i)) for i in range(cmb.count()))
+    # the closed combo elides the longest label, the open popup shows it in full
+    assert cmb.sizeHint().width() < longest
+    cmb.showPopup()
+    assert cmb.view().width() > longest
+    cmb.hidePopup()
 
 
 def test_objective_type_change_keeps_robustness(qapp, tg119):
@@ -273,7 +293,7 @@ def test_objective_type_change_keeps_robustness(qapp, tg119):
     ws.set_many(ct=ct, cst=cst)
 
     voi_idx = next(i for i, v in enumerate(ws.cst.vois) if _objectives(v))
-    _robustness_combo(widget, voi_idx).setCurrentText("expected_value")
+    select_identifier(_robustness_combo(widget, voi_idx), "expected_value")
     current = _objectives(ws.cst.vois[voi_idx])[0].name
     other = next(name for name in widget._available if name != current)
     widget._on_objective_changed(voi_idx, 0, other)
@@ -281,7 +301,7 @@ def test_objective_type_change_keeps_robustness(qapp, tg119):
     obj = _objectives(ws.cst.vois[voi_idx])[0]
     assert obj.name == other
     assert obj.robustness == "expected_value"
-    assert _robustness_combo(widget, voi_idx).currentText() == "expected_value"
+    assert _robustness_combo(widget, voi_idx).currentData() == "expected_value"
 
 
 def test_scenario_aware_objectives_show_their_single_robustness(qapp, tg119, monkeypatch):
@@ -297,7 +317,7 @@ def test_scenario_aware_objectives_show_their_single_robustness(qapp, tg119, mon
     widget._rebuild_table(ws.cst)
 
     cmb = _robustness_combo(widget, voi_idx)
-    assert [cmb.itemText(i) for i in range(cmb.count())] == ["scenario_stack"]
+    assert [cmb.itemData(i) for i in range(cmb.count())] == ["scenario_stack"]
     assert not cmb.isEnabled()
 
 
@@ -393,6 +413,7 @@ def _image_reference_combos(widget):
 def mimicking_workspace(qapp, tg119):
     """Workspace with a Squared Mimicking objective and one result dose."""
     import SimpleITK as sitk
+    from pyRadPlan.result import create_result
 
     ct, cst = tg119
     ws = WorkspaceManager()
@@ -404,7 +425,7 @@ def mimicking_workspace(qapp, tg119):
     ]
 
     ref = sitk.Image([4, 4, 4], sitk.sitkFloat32)
-    ws.set_many(ct=ct, cst=cst, result={"physical_dose": ref})
+    ws.set_many(ct=ct, cst=cst, result=create_result({"physical_dose": ref}))
     return ws, widget, voi_idx, ref
 
 
@@ -435,21 +456,22 @@ def test_image_reference_selection_writes_through(mimicking_workspace):
     assert not any(label.startswith("Custom") for label in labels)
 
 
-def test_image_reference_accepts_imported_numpy_dose(mimicking_workspace):
-    import numpy as np
-
-    ws, widget, voi_idx, ref = mimicking_workspace
+def test_image_reference_accepts_imported_dose(mimicking_workspace):
     import SimpleITK as sitk
 
-    cube = sitk.GetArrayFromImage(ws.ct.cube_hu).astype(float)
-    ws.result = {**ws.result, "import_measured": cube}
+    ws, widget, voi_idx, ref = mimicking_workspace
+
+    # An imported dose is a result of its own and keeps its own grid.
+    measured = sitk.Image([8, 8, 8], sitk.sitkFloat32)
+    measured.SetSpacing((2.0, 2.0, 2.0))
+    ws.add_result("measured", {"physical_dose": measured})
 
     cmb = _image_reference_combos(widget)[0]
-    cmb.setCurrentIndex(cmb.findText("import_measured"))
+    cmb.setCurrentIndex(cmb.findText("dose (measured)"))
 
     d_ref = _objectives(ws.cst.vois[voi_idx])[-1].d_ref
-    assert isinstance(d_ref, tuple)
-    assert d_ref[0] is cube
+    assert d_ref is ws.results["measured"].quantities["physical_dose"].values
+    assert d_ref.GetSize() == (8, 8, 8)
 
 
 def _tg119_dose_image(ct):
@@ -549,3 +571,111 @@ def test_robustness_change_guards_and_rejections(qapp, tg119):
 
     assert _objectives(ws.cst.vois[voi_idx])[0].robustness == before
     assert "Rejected robustness" in widget._lbl_status.text()
+
+
+def test_edits_reach_the_row_of_a_structure_named_like_another(qapp, tg119):
+    """Rows are bound to positions: a second structure of the same name keeps its own."""
+    from pyRadPlan.cst import recreate_voi
+
+    ct, cst = tg119
+    vois = list(cst.vois)
+    vois[1] = recreate_voi(vois[1], name=vois[0].name)
+    cst.vois = vois
+    ws = WorkspaceManager()
+    widget = OptimizationWidget(workspace=ws)
+    ws.set_many(ct=ct, cst=cst)
+    first_before = [o.priority for o in _objectives(ws.cst.vois[0])]
+
+    widget._cmb_voi.setCurrentIndex(widget._cmb_voi.findData(1))
+    widget._on_add_objective()
+    added = len(_objectives(ws.cst.vois[1])) - 1
+    widget._on_penalty_changed(1, added, 42.0)
+
+    assert [o.priority for o in _objectives(ws.cst.vois[0])] == first_before
+    assert _objectives(ws.cst.vois[1])[added].priority == 42.0
+
+
+def test_a_rejected_edit_is_shown_and_leaves_the_objective(qapp, tg119):
+    ct, cst = tg119
+    ws = WorkspaceManager()
+    widget = OptimizationWidget(workspace=ws)
+    ws.set_many(ct=ct, cst=cst)
+    voi = next(i for i, v in enumerate(ws.cst.vois) if _objectives(v))
+    before = _objectives(ws.cst.vois[voi])[0].priority
+
+    widget._on_penalty_changed(voi, 0, -1.0)
+
+    assert widget._lbl_status.text().startswith("Ignored invalid penalty -1.0: ")
+    assert _objectives(ws.cst.vois[voi])[0].priority == before
+
+
+def _scripted_objective(monkeypatch):
+    """Register an objective only code can create: it needs a ``handle`` no editor has."""
+    from typing import Any, ClassVar, Literal
+
+    from pydantic import Field, model_validator
+
+    from pyRadPlan.optimization.objectives import Objective
+    from pyRadPlan.optimization.objectives._factory import OBJECTIVES
+
+    class Scripted(Objective):
+        name: Literal["Scripted"] = "Scripted"
+        selectable: ClassVar[bool] = False
+        loads: ClassVar[int] = 0
+        model: str
+        handle: Any = Field(default=None, exclude=True)
+
+        @model_validator(mode="before")
+        @classmethod
+        def _load(cls, data: Any) -> Any:
+            if isinstance(data, dict) and data.get("handle") is None:
+                Scripted.loads += 1
+                data = {**data, "handle": object()}
+            return data
+
+        def compute_objective(self, values):
+            return values.sum()
+
+        def compute_gradient(self, values):
+            return values
+
+    monkeypatch.setitem(OBJECTIVES, "Scripted", Scripted)
+    return Scripted
+
+
+def test_objectives_created_in_code_are_shown_but_not_offered(qapp, tg119, monkeypatch):
+    from pyRadPlan.optimization.objectives import get_available_objectives
+
+    scripted = _scripted_objective(monkeypatch)
+    ct, cst = tg119
+    voi = next(i for i, v in enumerate(cst.vois) if _objectives(v))
+    cst.vois[voi].objectives = [scripted(model="some model"), *cst.vois[voi].objectives]
+    ws = WorkspaceManager()
+    widget = OptimizationWidget(workspace=ws)
+    ws.set_many(ct=ct, cst=cst)
+
+    assert widget._available == list(get_available_objectives(selectable_only=True))
+    assert not {"Scripted", "Outcome Model", "Outcome LR"} & set(widget._available)
+
+    combos = [
+        widget._table.cellWidget(row, widget._COL_OBJECTIVE)
+        for row in range(widget._table.rowCount())
+    ]
+    row = next(i for i, cmb in enumerate(combos) if cmb.currentText() == "Scripted")
+    assert combos[row].count() == 1 and not combos[row].isEnabled()
+    other = combos[row + 1]
+    assert other.isEnabled()
+    assert [other.itemText(i) for i in range(other.count())] == widget._available
+
+    widget._on_penalty_changed(voi, 0, 9.0)
+    stored = _objectives(ws.cst.vois[voi])[0]
+    assert isinstance(stored, scripted) and stored.priority == 9.0
+    assert scripted.loads == 1
+
+    widget._on_objective_changed(voi, 0, "Max DVH")
+    assert "cannot be changed" in widget._lbl_status.text()
+    assert _objectives(ws.cst.vois[voi])[0].name == "Scripted"
+
+    widget._on_objective_changed(voi, 1, "Scripted")
+    assert "cannot be selected" in widget._lbl_status.text()
+    assert _objectives(ws.cst.vois[voi])[1].name != "Scripted"

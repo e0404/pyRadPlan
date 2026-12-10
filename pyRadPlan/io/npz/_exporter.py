@@ -8,6 +8,7 @@ import SimpleITK as sitk
 
 from pyRadPlan.ct import CT
 from pyRadPlan.cst import StructureSet
+from pyRadPlan.result import PlanResult
 
 from ..base import BaseExporter
 from ._serialize import FORMAT_VERSION, image_to_array_geom
@@ -20,6 +21,7 @@ class NpzExporter(BaseExporter):
     name: ClassVar[str] = "NumPy Exporter"
     extensions: ClassVar[tuple[str, ...]] = (".npz",)
     container: ClassVar[bool] = True
+    supports: ClassVar[frozenset[str]] = frozenset({"ct", "cst", "dose"})
 
     def save(
         self,
@@ -27,8 +29,11 @@ class NpzExporter(BaseExporter):
         ct: Optional[CT] = None,
         cst: Optional[StructureSet] = None,
         dose: Optional[sitk.Image] = None,
+        result: Optional[PlanResult] = None,
         **extra,
     ) -> None:
+        # The archive stores a single dose cube, not a full result.
+        dose = self.resolve_dose(dose, result)
         if ct is None and cst is None and dose is None:
             raise ValueError("Nothing to export: provide at least one of ct, cst, dose.")
 
@@ -64,6 +69,7 @@ class NpzExporter(BaseExporter):
                         "beta_x": voi.tissue_properties.beta_x,
                         "tissue_properties": voi.tissue_properties.model_dump(),
                         "overlap_priority": voi.overlap_priority,
+                        "overlap_handling": voi.overlap_handling,
                         "visible": voi.visible,
                         "color": list(voi.color),
                         "indices_array": key,
