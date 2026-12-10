@@ -57,13 +57,32 @@ Available quantities
    * - :class:`~pyRadPlan.quantities.LinearPOLO`
      - ``"linear_polo"``
      - Linear predictor :math:`\eta` of the POLO model, before the sigmoid. Voxels below
-       the model's dose threshold are returned as ``-inf``.
+       the model's dose threshold are returned as ``-inf``. See :ref:`polo_model`.
    * - :class:`~pyRadPlan.quantities.POLO`
      - ``"polo"``
      - Probability of lesion origin per voxel of the dose grid, volume-corrected from the
        voxel size the model was fitted on. Derived from ``physical_dose`` and ``let_dose``, evaluated on the course
        dose (``num_of_fractions`` times the per-fraction dose). Fitted on conventional
        fractionation (1.8-2 Gy per fraction); there is no correction for fraction size.
+       See :ref:`polo_model`.
+
+.. _polo_model:
+
+The POLO model
+~~~~~~~~~~~~~~
+
+The probability of lesion origin (POLO) estimates, per voxel, how likely a late
+contrast-enhancing brain lesion is to originate there after proton therapy. It is a
+logistic model of the course dose, the dose-averaged LET and whether the voxel lies in
+the periventricular region (the structure named by ``risk_voi_name``, by default
+``"Ventricles_4mm"``), fitted on low-grade glioma patients by Bahn et al., Int. J.
+Radiat. Oncol. Biol. Phys. 107 (2020) 571
+(`doi:10.1016/j.ijrobp.2020.03.013 <https://doi.org/10.1016/j.ijrobp.2020.03.013>`_).
+``linear_polo`` is the model's linear predictor :math:`\eta`. ``polo`` is the probability
+:math:`p = 1 / (1 + e^{-\eta})`, corrected for the voxel size of the dose grid as
+:math:`1 - (1 - p)^k`, where :math:`k` is the ratio of the dose grid voxel volume to the
+voxel volume of the fit (1.08 mm³). Objectives on both are listed in
+:ref:`concept_optimization`.
 
 Selecting a quantity for optimization
 --------------------------------------

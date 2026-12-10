@@ -194,6 +194,16 @@ Available objectives
      - Equivalent Uniform Dose penalty (generalized EUD formulation).
    * - :class:`~pyRadPlan.optimization.objectives.SquaredMimicking`
      - Penalizes deviation from a reference dose distribution (plan mimicking).
+   * - :class:`~pyRadPlan.optimization.objectives.NTCPPOLO`
+     - NTCP from the POLO model, :math:`1 - \prod_i (1 - p_i)` (Ortkamp et al., Med. Phys.
+       53 (2026) e70395, `doi:10.1002/mp.70395 <https://doi.org/10.1002/mp.70395>`_; also
+       for the three below). See :ref:`polo_model`.
+   * - :class:`~pyRadPlan.optimization.objectives.HellingerPOLO`
+     - Sum of the POLO voxel probabilities.
+   * - :class:`~pyRadPlan.optimization.objectives.LogSumExpConvPOLO`
+     - Smooth maximum (log-sum-exp) of the POLO linear predictor; convex in the fluence.
+   * - :class:`~pyRadPlan.optimization.objectives.HellingerConvPOLO`
+     - Sum of the POLO linear predictor; affine in the fluence.
 
 Objectives on a probability predicted by an outcome model (e.g. NTCP) are described in
 :ref:`concept_outcome_objectives`.
