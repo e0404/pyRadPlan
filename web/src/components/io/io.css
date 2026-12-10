@@ -260,9 +260,11 @@ input.indented {
 }
 
 .tabs .tab.active {
-  background: var(--panel);
+  background: var(--accent-soft);
+  color: var(--accent-text);
   border-color: var(--border);
-  border-bottom: 1px solid var(--panel);
+  border-top-color: var(--accent);
+  border-bottom: 1px solid var(--accent-soft);
 }
 
 .tab-panel {

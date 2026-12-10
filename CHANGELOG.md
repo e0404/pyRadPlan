@@ -36,11 +36,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Qt and web GUIs use the documentation's blue/cyan accents for panel headings, selections and focus, with a uniform background behind panels and logos in both light and dark mode
 - Loading a model (`load_model`, the AI beamlet engine) decides by where the model came from whether its code may run, not by how it is named. A model folder you placed yourself now runs without `trust_remote_code` also when it is loaded by id, and is never refreshed from the Hub (an unpinned load by id could overwrite it before). `load_model` raises `UntrustedModelError`, a `ValueError`, for downloaded code that is not trusted
 - **Breaking:** the `photonSingleBixel` steering generator no longer has the options `blds`, `field_shape` and `field_based`; fields are given as `beam_sequences` (see Added), and a plan that still sets one of the old options is refused with an error
 - Steering generators warn about and ignore `prop_stf` entries they do not have; before, the warning never appeared and the value was stored unused
 - A jaw with descending positions (upper edge first) is refused, and field-based photon beamlets refuse a beam limiting device with a collimator angle (`device_angle`), which they would have ignored
 - `plot_slice` labels its axes with the LPS coordinate plotted on each
+
+### Fixed
+
+- Qt numeric controls reserve space for compact arrow buttons; on Windows 11 the penalty controls in Objectives and constraints no longer overlap their numbers
+- Qt panel title styling preserves explicit widget fonts, including the bold, enlarged Gamma Analysis pass rate
 
 ### Security
 
