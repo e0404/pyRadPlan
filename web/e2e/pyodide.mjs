@@ -829,6 +829,37 @@ try {
     expect(s.results.names.includes("imported"), `the RTDOSE is the result 'imported' (${s.results.names.join(", ")})`);
     await memory("dicom");
     await shot("dicom-imported");
+
+    // Compressed CT: the browser has no JPEG decoder, so the import warns with the way out.
+    const jpegDir = join(here, "downloads", "dicom-tg119-jpeg");
+    if (!existsSync(join(jpegDir, "RTSTRUCT.dcm"))) {
+      const python = process.env.PYTHON ?? "python";
+      const code = [
+        "import os, shutil, sys, pydicom",
+        "from pydicom.encaps import encapsulate",
+        "from pydicom.uid import JPEGLosslessSV1",
+        "src, dst = sys.argv[1:3]",
+        "shutil.copytree(src, dst, dirs_exist_ok=True)",
+        "for n in os.listdir(dst):",
+        "    if n.startswith('CT'):",
+        "        p = os.path.join(dst, n); ds = pydicom.dcmread(p)",
+        "        ds.file_meta.TransferSyntaxUID = JPEGLosslessSV1",
+        "        ds.PixelData = encapsulate([b'\\xff\\xd8 not decoded here \\xff\\xd9']); ds['PixelData'].VR = 'OB'",
+        "        ds.save_as(p)",
+      ].join("\n");
+      const made = spawnSync(python, ["-c", code, dir, jpegDir], { stdio: "inherit" });
+      if (made.status !== 0) throw new Error("could not write the compressed DICOM copy");
+    }
+    await chooseFile(() => tid("btn-load-folder").click(), jpegDir);
+    await tid("dicom-import-dialog").waitFor({ timeout: 5 * 60 * 1000 });
+    await tid("dicom-import-ok").click();
+    await tid("dicom-decoder-warning").waitFor({ timeout: 5 * 60 * 1000 });
+    const warning = (await tid("dicom-decoder-warning").textContent()) ?? "";
+    expect(/JPEG Lossless/.test(warning) && /web version/.test(warning) && !/pip install/.test(warning), `compressed CT gives the browser's decoder warning: ${warning.replace(/\s+/g, " ").slice(0, 160)}`);
+    expect(!(await tid("error-dialog").count()), "no error dialog for compressed CT, only the warning");
+    await shot("dicom-decoder-warning", tid("dicom-decoder-warning"));
+    await tid("msg-ok").click();
+    expect((await state()).ct.shape.join("x") === "129x167x167", "the patient imported before stays loaded");
   });
 } finally {
   console.log(`\nmetrics: ${JSON.stringify(metrics)}`);

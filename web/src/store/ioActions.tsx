@@ -205,7 +205,12 @@ export async function loadDicomFolder(files: File[]): Promise<boolean> {
     void call("data.discard_dicom", {}).catch(() => undefined);
     return false;
   }
-  return storeInternals.run("Importing DICOM", "data.import_dicom", selection, "data");
+  return storeInternals.run("Importing DICOM", "data.import_dicom", selection, "data", (err) => {
+    if (!(err instanceof BackendError && err.code === "dicom_decoder_missing")) return false;
+    log("warning", `Import DICOM: ${err.message}`);
+    void showWarning("Import DICOM", err.message, "dicom-decoder-warning");
+    return true;
+  });
 }
 
 /** The File menu / Load Folder button: folder chooser, then {@link loadDicomFolder}. */

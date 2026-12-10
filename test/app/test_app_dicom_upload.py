@@ -1,14 +1,14 @@
 """The browser's DICOM folder upload: ``data.scan_dicom`` / ``data.import_dicom``."""
 
+import io
 from pathlib import Path
 
 import numpy as np
+import pydicom
 import pytest
 import SimpleITK as sitk
 
 from pyRadPlan import load_tg119, save_data
-
-pytest.importorskip("pydicom")
 
 
 @pytest.fixture(scope="module")
@@ -106,3 +106,38 @@ def test_duplicate_names_are_kept_apart():
         "upload",
         "y.dcm",
     ]
+
+
+def test_compressed_ct_without_decoder_is_a_precondition(client, dicom_files, monkeypatch):
+    """Without the 'dicom-codecs' extra a compressed CT gives a warning with what to install."""
+    import pydicom.pixels
+    from pydicom.encaps import encapsulate
+    from pydicom.uid import JPEGLosslessSV1, RLELossless
+
+    files = []
+    for name, data in dicom_files[0]:
+        if Path(name).name.startswith("CT"):
+            ds = pydicom.dcmread(io.BytesIO(data))
+            ds.file_meta.TransferSyntaxUID = JPEGLosslessSV1
+            ds.PixelData = encapsulate([b"\xff\xd8\xff\xc3 not a JPEG \xff\xd9"])
+            ds["PixelData"].VR = "OB"
+            buffer = io.BytesIO()
+            ds.save_as(buffer)
+            data = buffer.getvalue()
+        files.append((name, data))
+    original = pydicom.pixels.get_decoder
+
+    class NoDecoder:
+        is_available = False
+
+    monkeypatch.setattr(
+        pydicom.pixels,
+        "get_decoder",
+        lambda uid: NoDecoder() if uid.is_compressed and uid != RLELossless else original(uid),
+    )
+    params, buffers = _upload(files)
+    client.ok("data.scan_dicom", params, buffers=buffers)
+    response = client.call("data.import_dicom", {"struct_file": "RTSTRUCT.dcm"})
+    assert response["error"]["code"] == "dicom_decoder_missing"
+    assert "pyRadPlan[dicom-codecs]" in response["error"]["message"]
+    assert client.manager.get(client.session)._dicom_upload is None

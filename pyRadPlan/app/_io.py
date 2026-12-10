@@ -15,6 +15,7 @@ read with pydicom).
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import os
@@ -623,7 +624,8 @@ def load_path_data(path: Any, allow_pickle: bool = True) -> dict:
 
     check_pickle_load(path, allow_pickle)
     try:
-        return load_data(path)
+        with _dicom_decoder_precondition():
+            return load_data(path)
     except ValueError:
         if not os.fspath(path).lower().endswith(".npz"):
             raise
@@ -943,6 +945,20 @@ def prepare_import_binary(
     return Operation("import_binary", "Importing binary data", compute, session._commit_loaded)
 
 
+@contextlib.contextmanager
+def _dicom_decoder_precondition():
+    """Report compressed DICOM without a decoder as ``PreconditionError("dicom_decoder_missing")``.
+
+    The GUIs show it as a warning (what to install or do) rather than as a failure.
+    """
+    from pyRadPlan.io.dicom import DicomDecoderMissingError  # noqa: PLC0415
+
+    try:
+        yield
+    except DicomDecoderMissingError as exc:
+        raise PreconditionError(str(exc), "dicom_decoder_missing") from exc
+
+
 def dicom_catalog(importer: Any) -> dict[str, list]:
     """Return the CT series, structure sets and doses of a DICOM folder (headers only)."""
     return {
@@ -986,6 +1002,10 @@ def prepare_import_dicom(session: Any, importer: Any, selection: Mapping[str, An
     sel = dict(selection)
 
     def compute() -> dict:
+        with _dicom_decoder_precondition():
+            return _import_selection()
+
+    def _import_selection() -> dict:
         # One step per object, so the progress reflects the whole import and each loader's
         # own progress advances it by that step's share.
         steps = 1 + bool(sel.get("struct_file")) + bool(sel.get("load_dose"))

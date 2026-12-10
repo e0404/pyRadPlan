@@ -5,13 +5,16 @@ them: origin at the first slice's ``ImagePositionPatient``, x and y along the ro
 directions of ``ImageOrientationPatient`` and z along the slice order (the slice normal, or its
 opposite when the slices run against it). Pixel decoding is pydicom's: uncompressed, deflated
 and RLE data work everywhere; JPEG, JPEG-LS and JPEG 2000 need one of pydicom's pixel data
-plugins (e.g. ``python-gdcm`` or ``pylibjpeg``), which the browser runtime does not have.
+plugins, e.g. ``python-gdcm`` from the ``dicom-codecs`` extra (``pip install "pyRadPlan[dicom-codecs]"``,
+built into the standalone app). The browser runtime has none; there, and natively without a
+plugin, such files raise :class:`DicomDecoderMissingError`.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import sys
 import warnings
 from typing import Callable, Mapping, Optional, Sequence
 
@@ -21,14 +24,39 @@ import SimpleITK as sitk
 
 logger = logging.getLogger(__name__)
 
-#: Transfer syntaxes pydicom decodes without plugins.
-_NATIVE_SYNTAXES = {
-    pydicom.uid.ImplicitVRLittleEndian,
-    pydicom.uid.ExplicitVRLittleEndian,
-    pydicom.uid.ExplicitVRBigEndian,
-    pydicom.uid.DeflatedExplicitVRLittleEndian,
-    pydicom.uid.RLELossless,
-}
+
+class DicomDecoderMissingError(RuntimeError):
+    """Compressed DICOM pixel data that no installed pydicom plugin decodes."""
+
+
+def _decoder_missing_message(syntax: pydicom.uid.UID, path: Optional[str]) -> str:
+    where = f"{os.path.basename(path)} is" if path else "The pixel data is"
+    head = f"{where} compressed ({syntax.name}), and no installed decoder reads it."
+    if sys.platform == "emscripten":
+        return (
+            f"{head} The web version reads uncompressed and RLE DICOM only: decompress the "
+            "files first (e.g. `gdcmconv --raw`) or import them in the desktop version."
+        )
+    return (
+        f"{head} Install the decoder of pyRadPlan's 'dicom-codecs' extra "
+        '(pip install "pyRadPlan[dicom-codecs]", which adds python-gdcm) or decompress the files '
+        "first (e.g. `gdcmconv --raw`)."
+    )
+
+
+def check_decodable(ds: pydicom.Dataset, path: Optional[str] = None) -> None:
+    """Raise :class:`DicomDecoderMissingError` if no installed plugin decodes *ds*'s pixels."""
+    syntax = getattr(getattr(ds, "file_meta", None), "TransferSyntaxUID", None)
+    if syntax is None or not syntax.is_compressed:
+        return
+    from pydicom.pixels import get_decoder  # noqa: PLC0415
+
+    try:
+        available = get_decoder(syntax).is_available
+    except NotImplementedError:
+        available = False
+    if not available:
+        raise DicomDecoderMissingError(_decoder_missing_message(syntax, path))
 
 
 def _orientation(ds: pydicom.Dataset) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -69,20 +97,9 @@ def _image(array: np.ndarray, origin, spacing, x, y, z) -> sitk.Image:
 
 
 def pixel_array(ds: pydicom.Dataset, path: Optional[str] = None) -> np.ndarray:
-    """Decode the stored pixel values of *ds*, with a clear error for unsupported compression."""
-    try:
-        return ds.pixel_array
-    except Exception as exc:
-        syntax = getattr(getattr(ds, "file_meta", None), "TransferSyntaxUID", None)
-        if syntax is not None and syntax not in _NATIVE_SYNTAXES:
-            where = f" of {os.path.basename(path)}" if path else ""
-            raise RuntimeError(
-                f"Cannot decode the compressed pixel data{where} ({syntax.name}): {exc}. "
-                "Install a pydicom pixel data plugin (e.g. python-gdcm or pylibjpeg) or "
-                "decompress the files first, e.g. with `gdcmconv --raw`; the browser version "
-                "reads uncompressed and RLE data only."
-            ) from exc
-        raise
+    """Decode the stored pixel values of *ds* (see :func:`check_decodable`)."""
+    check_decodable(ds, path)
+    return ds.pixel_array
 
 
 def sort_slices(

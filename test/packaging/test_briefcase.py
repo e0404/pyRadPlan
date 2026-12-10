@@ -23,12 +23,15 @@ def _load_run_briefcase():
     return module
 
 
-def test_bundle_requires_match_gui_extra():
+def test_bundle_requires_match_gui_and_dicom_extras():
     root = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))
     bundle = tomllib.loads((ROOT / "packaging/briefcase/pyproject.toml").read_text("utf-8"))
     requires = bundle["tool"]["briefcase"]["app"]["pyradplan_app"]["requires"]
+    extras = root["project"]["optional-dependencies"]
 
-    assert set(root["project"]["optional-dependencies"]["gui"]) <= set(requires)
+    assert set(extras["gui"]) <= set(requires)
+    # The app decodes compressed DICOM; its users cannot install the extra themselves.
+    assert set(extras["dicom-codecs"]) <= set(requires)
 
 
 def test_app_loads_qt_before_simpleitk(monkeypatch):

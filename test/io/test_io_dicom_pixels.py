@@ -1,5 +1,6 @@
 """The pydicom pixel reader of the DICOM import against SimpleITK's GDCM reader."""
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -9,6 +10,7 @@ import SimpleITK as sitk
 from pydicom.encaps import encapsulate
 from pydicom.uid import JPEGLosslessSV1, RLELossless, generate_uid
 
+from pyRadPlan.io.dicom import DicomDecoderMissingError
 from pyRadPlan.io.dicom._pixels import read_dose, read_series, sort_slices
 
 DICOM_DIR = Path(__file__).resolve().parents[1] / "data" / "dicom"
@@ -130,15 +132,86 @@ def test_read_dose_matches_simpleitk(path):
     _assert_same(expected, read_dose(str(path)))
 
 
-def test_compressed_data_without_decoder_names_the_way_out(series, tmp_path):
-    ds = pydicom.dcmread(series[0])
+def _fake_jpeg(source, target) -> str:
+    """Copy *source* with JPEG Lossless syntax and undecodable pixel data."""
+    ds = pydicom.dcmread(source)
     ds.file_meta.TransferSyntaxUID = JPEGLosslessSV1
     ds.PixelData = encapsulate([b"\xff\xd8\xff\xc3 not a JPEG \xff\xd9"])
     ds["PixelData"].VR = "OB"
-    target = tmp_path / "jpeg.dcm"
     ds.save_as(target)
-    with pytest.raises(RuntimeError, match="gdcmconv --raw"):
-        read_series([str(target)])
+    return str(target)
+
+
+class _NoDecoder:
+    is_available = False
+
+
+@pytest.fixture
+def no_decoder(monkeypatch):
+    """Pretend no pixel data plugin is installed (as without the 'dicom-codecs' extra)."""
+    import pydicom.pixels
+
+    original = pydicom.pixels.get_decoder
+
+    def get_decoder(uid):
+        needs_plugin = uid.is_compressed and uid != RLELossless
+        return _NoDecoder() if needs_plugin else original(uid)
+
+    monkeypatch.setattr(pydicom.pixels, "get_decoder", get_decoder)
+
+
+def test_missing_decoder_names_the_extra(series, tmp_path, no_decoder):
+    path = _fake_jpeg(series[0], tmp_path / "jpeg.dcm")
+    with pytest.raises(
+        DicomDecoderMissingError, match=r"pyRadPlan\[dicom-codecs\].*gdcmconv --raw"
+    ):
+        read_series([path])
+
+
+def test_missing_decoder_in_the_browser_points_to_the_desktop(
+    series, tmp_path, no_decoder, monkeypatch
+):
+    path = _fake_jpeg(series[0], tmp_path / "jpeg.dcm")
+    monkeypatch.setattr(sys, "platform", "emscripten")
+    with pytest.raises(DicomDecoderMissingError, match="web version.*desktop version") as err:
+        read_series([path])
+    assert "pip install" not in str(err.value)
+
+
+def test_uncompressed_and_rle_need_no_decoder(series, tmp_path, no_decoder):
+    files = sort_slices([str(f) for f in series])
+    ds = pydicom.dcmread(files[0])
+    ds.compress(RLELossless)
+    ds.save_as(tmp_path / "rle.dcm")
+    read_series(files)
+    read_series([str(tmp_path / "rle.dcm")])
+
+
+@pytest.mark.parametrize(
+    "syntax", ["JPEGLosslessProcess14_1", "JPEGLSLossless", "JPEG2000Lossless"]
+)
+def test_compressed_series_with_gdcm(series, tmp_path, syntax):
+    """With the 'dicom-codecs' extra (python-gdcm), compressed series read like uncompressed ones."""
+    gdcm = pytest.importorskip("gdcm")
+    files = sort_slices([str(f) for f in series])
+    compressed = []
+    for i, path in enumerate(files):
+        reader = gdcm.ImageReader()
+        reader.SetFileName(path)
+        assert reader.Read()
+        change = gdcm.ImageChangeTransferSyntax()
+        change.SetTransferSyntax(gdcm.TransferSyntax(getattr(gdcm.TransferSyntax, syntax)))
+        change.SetInput(reader.GetImage())
+        assert change.Change()
+        writer = gdcm.ImageWriter()
+        writer.SetFile(reader.GetFile())
+        writer.SetImage(change.GetOutput())
+        target = tmp_path / f"{i}.dcm"
+        writer.SetFileName(str(target))
+        assert writer.Write()
+        compressed.append(str(target))
+    assert pydicom.dcmread(compressed[0]).file_meta.TransferSyntaxUID.is_compressed
+    _assert_same(read_series(files), read_series(compressed))
 
 
 def test_multiframe_ct_is_refused(series, tmp_path):

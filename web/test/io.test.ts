@@ -381,6 +381,8 @@ describe("DICOM folder upload", () => {
     await backend.request("data.discard_dicom", {}, session);
     await expect(backend.request("data.import_dicom", {}, session)).rejects.toMatchObject({ code: "no_dicom_upload" });
     await expect(backend.request("data.scan_dicom", { files: [file("notes.txt")] }, session)).rejects.toMatchObject({ code: "no_dicom" });
+    await backend.request("data.scan_dicom", { files: [file("CT_jpeg_0001.dcm"), file("CT_jpeg_0002.dcm")] }, session);
+    await expect(backend.request("data.import_dicom", {}, session)).rejects.toMatchObject({ code: "dicom_decoder_missing" });
   });
 });
 

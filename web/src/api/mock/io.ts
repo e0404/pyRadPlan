@@ -47,7 +47,7 @@ export function mockRuntime(): MockRuntime {
 // ---------------------------------------------------------------------------
 
 /** Uploaded DICOM files awaiting `data.import_dicom`, per session. */
-const mockDicomUploads = new WeakMap<MockSession, { structs: string[]; doses: string[] }>();
+const mockDicomUploads = new WeakMap<MockSession, { structs: string[]; doses: string[]; compressed: boolean }>();
 
 export const BROWSER_REASONS = {
   image_file_io: "Image files need SimpleITK file IO, which the browser runtime does not provide.",
@@ -698,7 +698,7 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
         if (!slices.length && !structs.length && !doses.length) {
           throw precondition("No DICOM CT series, structure set or dose was found in the uploaded files", "no_dicom");
         }
-        mockDicomUploads.set(s, { structs, doses });
+        mockDicomUploads.set(s, { structs, doses, compressed: slices.some((n) => /jpeg/i.test(n)) });
         return {
           series: slices.length ? [{ series_uid: "1.2.826.0.1.3680043.8.498.1", description: "Mock CT", num_slices: slices.length }] : [],
           structs: structs.map((file) => ({ file, modality: "RTSTRUCT", label: "Mock structures", structure_names: ["Core", "OuterTarget", "BODY"] })),
@@ -721,6 +721,13 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
       return ctx.run(s, "Importing DICOM data", async () => {
         ctx.progress(s, "Importing DICOM", null);
         await ctx.sleep(300);
+        // CT slices named "*jpeg*" stand in for compressed pixel data without a decoder.
+        if (upload.compressed) {
+          throw precondition(
+            "CT_0001.dcm is compressed (JPEG Lossless), and no installed decoder reads it. The web version reads uncompressed and RLE DICOM only: decompress the files first (e.g. `gdcmconv --raw`) or import them in the desktop version.",
+            "dicom_decoder_missing",
+          );
+        }
         ctx.loadPhantom(s, "TG119");
         if (params.load_dose !== false && upload.doses.length) addMockDoseResult(s, "imported");
         ctx.log(s, "info", "Mock backend: the DICOM import stands in the TG119 phantom");

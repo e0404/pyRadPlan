@@ -210,11 +210,14 @@ structure set and dose, `data.import_dicom` imports them. TG119 (133 files): sca
 1.8 s; the Pyodide heap grew from 155 to 322 MB.
 
 **What pydicom decodes.** Uncompressed, deflated and RLE data everywhere. JPEG, JPEG-LS and
-JPEG 2000 need a pixel data plugin (`python-gdcm`, `pylibjpeg`): natively the user can install
-one, in Pyodide there is none (Pyodide's Pillow decodes JPEG baseline but not JPEG 2000, and
-JPEG Lossless, the common compressed CT syntax, has no decoder at all). Such files fail with an
-error naming the transfer syntax and the way out (a plugin, or `gdcmconv --raw`). Natively this
-is a change: SimpleITK's GDCM decoded them without plugins.
+JPEG 2000 need a pixel data plugin: natively python-gdcm from pyRadPlan's `dicom-codecs` extra (built
+into the standalone app; verified on JPEG Lossless, JPEG-LS and JPEG 2000 copies of a CT series,
+identical to the uncompressed one). Pyodide has none: python-gdcm is compiled C++ without a
+WebAssembly build, Pyodide's Pillow decodes JPEG baseline but not JPEG 2000, and JPEG Lossless,
+the common compressed CT syntax, has no decoder at all. Such files give
+`DicomDecoderMissingError`, which the app turns into `PreconditionError("dicom_decoder_missing")`;
+both GUIs show it as a warning naming the transfer syntax and the way out (in the browser:
+decompress, e.g. `gdcmconv --raw`, or use the desktop version).
 
 **ITK-Wasm, evaluated and dropped.** A first version read the pixels in the browser through
 the ITK-Wasm pipeline `read-image-dicom-file-series` (`@itk-wasm/dicom` 7.6.4) behind the
