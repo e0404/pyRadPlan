@@ -564,8 +564,8 @@ renderer maps LPS to voxels with the CT direction matrix.
 
 ## Not in v1 (stubs; see `web/docs/parity.md`)
 
-Image file import (Import Image, Import Binary Patient), label-map and image exports, DICOM folder
-import, Monte Carlo engines, GPU / backend settings, IPOPT, AI features, pause / resume under
+Image file import (Import Image, Import Binary Patient), label-map and image exports, image
+folders (DICOM folders: amendment 32), Monte Carlo engines, GPU / backend settings, IPOPT, AI features, pause / resume under
 Pyodide, opening host folders. Their entries stay visible and disabled with the reason from
 `app.info.capabilities`.
 
@@ -914,3 +914,18 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
       The numbers come from `pyRadPlan.app._analysis.gamma_region_stats` and
       `gamma_histogram`, which the Qt gamma tab uses as well. The dose difference view needs no
       method: the frontend computes `evaluated - reference` from `view.volume`.
+32. 2026-12-10 (DICOM folder upload): **added** the browser's Load Folder for DICOM data, the
+    Qt Import DICOM flow over uploaded files (`prepare_scan_dicom_upload` /
+    `prepare_import_dicom_upload` in `pyRadPlan.app._io`, on `prepare_scan_dicom` /
+    `prepare_import_dicom`, which Qt runs on a folder path).
+
+    | Method | Cost | Params | Result |
+    |---|---|---|---|
+    | `data.scan_dicom` | long | `{files: [{name, data}]}` (`name` may carry a relative path; files are stored flat, a clashing name gets a numeric suffix) | `{series: [{series_uid, description, num_slices}], structs: [{file, modality, label, structure_names}], doses: [{file, summation, description}]}`; the upload stays on the session until `data.import_dicom`, `data.discard_dicom`, the next scan or `session.close`. `PreconditionError(code="no_dicom")` when the files hold no CT series, structure set or dose; `code="not_available"` without DICOM import (`capabilities.features.dicom_import`) |
+    | `data.import_dicom` | long | `{series_uid?: string \| null, struct_file?: string \| null, load_dose?: boolean = true, dose_file?: string \| null}` (`file` names from the scan; `struct_file: null` skips structures, `dose_file: null` lets the importer pick the plan's physical dose) | `SessionState`, merged as a load is (a dose becomes the result `imported`). Deletes the upload, also when it fails. `PreconditionError(code="no_dicom_upload")` without a scan |
+    | `data.discard_dicom` | write | `{}` | `{}` |
+
+    The DICOM import reads everything with pydicom (pixel data included,
+    `pyRadPlan/io/dicom/_pixels.py`), so `capabilities.features.dicom_import` is available in
+    the browser too; compressed pixel data needs a pydicom plugin, which the browser lacks
+    (uncompressed and RLE work).

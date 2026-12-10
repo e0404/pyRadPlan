@@ -55,12 +55,12 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 
 | Capability | Check | Result |
 |---|---|---|
-| SimpleITK image file IO | `grep sitk.ReadImage/WriteImage/ImageSeriesReader pyRadPlan/` (outside gui): `io/sitk_based/_binary_import.py:68,98,179`, `io/sitk_based/base/_serialize.py:33,38`, `io/dicom/_import_ct.py:44`, `io/dicom/_import_dose.py:114`, `ct/_ct.py:547`; shim `__init__.py` raises for anything not implemented | unavailable: NIfTI/NRRD/MHA read and write, DICOM CT/RTDOSE read. Verified: `save_data(format="nifti", dose=...)` → `NotImplementedError: SimpleITK.WriteImage`; loading an exported DICOM folder → `NotImplementedError: SimpleITK.ImageSeriesReader` |
+| SimpleITK image file IO | `grep sitk.ReadImage/WriteImage/ImageSeriesReader pyRadPlan/` (outside gui): `io/sitk_based/_binary_import.py:68,98,179`, `io/sitk_based/base/_serialize.py:33,38`, `io/dicom/_import_ct.py:44`, `io/dicom/_import_dose.py:114`, `ct/_ct.py:547`; shim `__init__.py` raises for anything not implemented | unavailable: NIfTI/NRRD/MHA read and write. The DICOM import no longer needs SimpleITK file IO: pyRadPlan reads CT and RTDOSE pixels with pydicom on every platform (`app.info` reports `dicom_import` available; see `web/pyodide/FINDINGS.md`, "DICOM import"). Verified before that change: `save_data(format="nifti", dose=...)` → `NotImplementedError: SimpleITK.WriteImage`; loading an exported DICOM folder → `NotImplementedError: SimpleITK.ImageSeriesReader` |
 | `.mat` (matRad) | save + `load_data` round trip with the shim | pln, dij, stf, full workspace (ct, cst, pln, stf, dij): ok. A cst-only `.mat` saves but does not load (`KeyError: 'ct'`, a library limitation, also native). A dose saved as `resultGUI` loads to nothing without its CT |
 | `.npz` | same | container for ct, cst, dose only: cst (with ct) and workspace (ct, cst) ok; pln/dij/stf refused by the exporter ("Nothing to export") |
 | pickle | same | everything round-trips within one runtime (ct, cst, pln, stf, dij, result, dose). **Not across runtimes**: a native pickle fails in the browser (`No module named 'SimpleITK.SimpleITK'`) and vice versa (`No module named 'SimpleITK._image'`). Needs a shim fix (see "Dependencies") |
 | HDF5 workspace (`.h5`) | Pyodide e2e (`npm run e2e:pyodide`, stage reload) | h5py is in the bootstrap package list. Save Workspace (default format) and Save CST write HDF5 in the browser; a workspace saved in the browser loads back there with all of its results, without running code from the file. Loading a native HDF5 file in the browser (and vice versa) is not verified yet; the file holds no pickled SimpleITK objects |
-| DICOM export | `save_data(format="dcm", cst=..., dose=...)` with the shim | writes RTSTRUCT (+ CT series) and RTDOSE natively with the shim (pydicom only). RTSTRUCT contours need `contourpy`, which is in the Pyodide lock but not in the bootstrap package list; not verified in Pyodide |
+| DICOM export | `save_data(format="dcm", cst=..., dose=...)` with the shim | writes RTSTRUCT (+ CT series) and RTDOSE natively with the shim (pydicom only). RTSTRUCT contours need `contourpy` (in the bootstrap package list). Run in Pyodide by `web/pyodide/dicom_roundtrip.mjs`; the export re-imports natively with identical CT and masks |
 | AI (`pydantic_ai`) | Pyodide lock file and `bootstrap.js` package list; FINDINGS #2 | not installed (not in the Pyodide distribution; installation is `deps=False` from a pinned list without it); would also need provider API keys and cross-origin network calls from the browser |
 | IPOPT | `optimization/solvers/__init__.py:19-37` registers it only if `ipyopt` imports; FINDINGS #4 | not registered in Pyodide; ipax and scipy are |
 | GPU / array backends / numba | FINDINGS #5, #7 | numpy only; numba missing; `xp.*` settings have no effect |
@@ -103,7 +103,7 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 |---|---|---|---|---|
 | Load File… (any supported file; container formats load directly) | `_file.py:66-67` → `_workflow_widget.py:805-819` | verified on Pyodide | impl: accept `.mat`, `.npz`, `.h5/.hdf5`, `.pkl/.pickle`; file filter from capabilities | `data.load_file`, `app.info.capabilities.formats` |
 | Load File… on a bare image (`.nii/.nrrd/.mha/.mhd`) → Import Image dialog | `_workflow_widget.py:816-818` | stub (as Qt; reason from the real capabilities) | stub: needs SimpleITK file IO | – |
-| Load Folder… (DICOM or binary CT + masks) | `_file.py:69-74` → `_workflow_widget.py:908-925` | stub (as Qt; reason from the real capabilities) | stub: DICOM CT/RTDOSE and image files need SimpleITK file IO | – |
+| Load Folder… (DICOM or binary CT + masks) | `_file.py:69-74` → `_workflow_widget.py:908-925` | verified on Pyodide (DICOM folders; `e2e:pyodide` stage `dicom-folder`) | impl for DICOM: browser folder chooser, only files with the DICOM preamble are uploaded; image folders (CT + binary masks) not served (warning names the desktop GUI) | `data.scan_dicom`, `data.import_dicom`, `data.discard_dicom` (v1 amendment 32) |
 | Open Example Phantom ▸ (grouped by source, tooltips "Shipped with pyRadPlan" / path) | `_file.py:76-80,130-146` | verified on Pyodide | impl: group by source from `base_data.list {kind:"phantoms"}` | `base_data.list`, `data.load_phantom` |
 | Open Example Phantom ▸ Open Phantom Folder | `_file.py:148-151` | stub (as Qt; reason from the real capabilities) | stub: no host file browser | – |
 | Save Plan… (.mat; pending-edit check) | `_file.py:83-84` → `_workflow_widget.py:1515-1534` | verified on Pyodide | impl (mat, pickle) | `export.save {object:"pln"}` |
@@ -213,7 +213,7 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | Button grid exactly as Qt: Loading = Load File / Load Folder / Import from Binary, Dose Influence = Calc. Dose Influence / Load Dij, Result Computation = Optimize / Recalculate Dose, Export / Save = Snapshot Result; no Run All, Generate STF or phantom selector (phantoms: File > Open Example Phantom) | `:284-330` | verified on Pyodide | impl | – |
 | Status dots Loading / Dose Influence / Result Computation (tooltips) | `:302-316,456-477` | verified on Pyodide | done | `state.stages` |
 | Load File | `:286` | verified on Pyodide | impl (formats as in File menu) | `data.load_file` |
-| Load Folder | `:287` | stub (as Qt; reason from the real capabilities) | stub: SimpleITK file IO | – |
+| Load Folder | `:287` | verified on Pyodide | impl (DICOM folders, as the File menu entry) | `data.scan_dicom` |
 | Import from Binary (Qt: permanently disabled "Not yet implemented") | `:288-290` | stub (as Qt; reason from the real capabilities) | mirror-off | – |
 | Calc. Dose Influence (pending-edit check, bio-model check dialog, always generates the stf again; v1 amendment 20) | `:291,1199-1220` | verified on Pyodide | done | `workflow.calc_dose_influence` |
 | Load Dij (stf + dij from .mat; warns when the file has no dij) | `:292,1014-1035` | verified on Pyodide | impl | `data.load_dij` |
@@ -232,7 +232,7 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | Element | Qt | Web | Target | Methods |
 |---|---|---|---|---|
 | Import Binary Patient (CT file, masks table File/Name/Type, Add file(s)/Add folder/Remove) | `_binary_import_dialog.py:61-193` | stub (as Qt; reason from the real capabilities) | stub: CT and masks are read with `sitk.ReadImage` | – |
-| Import DICOM (CT series, structure set, dose combos) | `_dicom_import_dialog.py:48-127` | stub (as Qt; reason from the real capabilities) | stub: CT needs `sitk.ImageSeriesReader`, RTDOSE `sitk.ReadImage` (the pydicom-only catalog alone is no use) | – |
+| Import DICOM (CT series, structure set, dose combos) | `_dicom_import_dialog.py:48-127` | verified on Pyodide | impl: same combos and defaults (first structure set, "Auto (plan physical dose)"); "No CT series found in this folder." as Qt; Cancel discards the upload. All DICOM reading is pydicom (compressed pixel data needs a plugin the browser lacks) | `data.import_dicom` |
 | Import Image (CT new / CT replace / structures / dose + result name, kind inference) | `_image_import_dialog.py:64-172` | stub (as Qt; reason from the real capabilities) | stub: needs `sitk.ReadImage` | – |
 
 ## Plan widget (`widgets/plan/_plan_widget.py`)

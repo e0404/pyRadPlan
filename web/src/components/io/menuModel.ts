@@ -6,7 +6,7 @@
 import type { AppInfo, ExportObject, SessionState } from "../../api";
 import type { PhantomListing } from "../../store/ioStore";
 import { UI_MODES, UI_MODE_TIPS, type UiMode } from "../../store/uiMode";
-import { exportBlockedReason, feature } from "./capabilities";
+import { exportBlockedReason, feature, FOLDER_IMPORT_TIP, folderImport } from "./capabilities";
 
 export interface MenuItem {
   kind: "item";
@@ -135,13 +135,7 @@ export function phantomEntries(info: AppInfo | null, listing: PhantomListing | n
 export function buildMenus(input: MenuInput): MenuDefinition[] {
   const { info, state, busy } = input;
   const idle = state !== null && busy === null;
-  const dicom = feature(info, "dicom_import");
-  const imageIo = feature(info, "image_file_io");
-  const folderReason = !dicom.available
-    ? dicom.reason
-    : !imageIo.available
-      ? imageIo.reason
-      : "Folder import is not available in the web interface.";
+  const folder = folderImport(info);
   const openFolder = feature(info, "open_folder");
   const startHint = state !== null && !state.has.ct;
 
@@ -179,11 +173,8 @@ export function buildMenus(input: MenuInput): MenuDefinition[] {
     entries: [
       item("load_file", "Load File…", "loadFile", { enabled: idle }),
       item("load_folder", "Load Folder…", "loadFolder", {
-        enabled: false,
-        tooltip: withReason(
-          "Import a folder of DICOM data, or a folder of image files (CT + binary structure masks)",
-          folderReason,
-        ),
+        enabled: idle && folder.available,
+        tooltip: withReason(FOLDER_IMPORT_TIP, folder.reason),
       }),
       phantomMenu,
       sep("sep-save"),

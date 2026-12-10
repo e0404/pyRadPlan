@@ -8,6 +8,7 @@ import { ndarray } from "../api/codec";
 import type { BaseDataKind, BaseDataAddResult, ExportSaveParams, LoadKind } from "../api/protocol/io";
 import { exportFormats, feature, isImageFile, loadAccept, structureFormatOf, unavailableImport } from "../components/io/capabilities";
 import { describeDownload, downloadFile } from "../components/io/download";
+import { askImportDicom } from "../components/io/DicomImportDialog";
 import { askImportImage } from "../components/io/ImportImageDialog";
 import { canSave } from "../components/io/menuModel";
 import { askYesNo, messageBox, promptText, showCritical, showInfo, showWarning } from "../components/io/messageBox";
@@ -81,6 +82,10 @@ export async function loadFile(file: File): Promise<boolean> {
   const { info, state } = useApp.getState();
   let kind: LoadKind | undefined;
   let name: string | undefined;
+  if (/\.dcm$/i.test(file.name)) {
+    await showWarning("Load", "DICOM data is imported as a folder: use Load Folder and choose the folder with the CT slices.", "dicom-file-warning");
+    return false;
+  }
   const blocked = unavailableImport(info, file.name);
   if (blocked) {
     await showWarning("Load", blocked.reason ?? `${blocked.label} files cannot be loaded by this backend.`);
@@ -112,6 +117,101 @@ export async function loadFile(file: File): Promise<boolean> {
 export async function chooseAndLoadFile(): Promise<boolean> {
   const file = await pickFile(loadAccept(useApp.getState().info));
   return file ? loadFile(file) : false;
+}
+
+/** Open the browser's folder chooser; resolves with its files (subfolders included), `[]` when cancelled. */
+export function pickFolder(): Promise<File[]> {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.webkitdirectory = true;
+    input.style.display = "none";
+    input.dataset.testid = "folder-picker";
+    const finish = (files: File[]) => {
+      input.remove();
+      resolve(files);
+    };
+    input.addEventListener("change", () => finish(Array.from(input.files ?? [])));
+    input.addEventListener("cancel", () => finish([]));
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
+/** Whether `bytes` start like a DICOM Part 10 file (128-byte preamble, then "DICM"). */
+export function isDicomBytes(bytes: Uint8Array): boolean {
+  return bytes.length >= 132 && bytes[128] === 0x44 && bytes[129] === 0x49 && bytes[130] === 0x43 && bytes[131] === 0x4d;
+}
+
+/** Uploads above this size ask first: the browser runtime holds them in its 4 GB memory while importing. */
+export const DICOM_UPLOAD_WARN_BYTES = 1024 ** 3;
+
+/**
+ * Qt `_open_dicom_import_dialog` for files of a chosen folder: upload the DICOM files among them
+ * (others are left out), scan, ask what to import (Import DICOM dialog) and import it.
+ */
+export async function loadDicomFolder(files: File[]): Promise<boolean> {
+  const title = "Load Folder";
+  const { info } = useApp.getState();
+  const dicom = feature(info, "dicom_import");
+  if (!dicom.available) {
+    await showWarning(title, dicom.reason ?? "DICOM folders cannot be imported by this backend.");
+    return false;
+  }
+  const visible = files.filter((f) => !f.name.startsWith("."));
+  const total = visible.reduce((sum, f) => sum + f.size, 0);
+  if (total > DICOM_UPLOAD_WARN_BYTES && !(await askYesNo(title, `The folder holds ${(total / 1024 ** 3).toFixed(1)} GB. Importing it may exceed the memory of the browser runtime. Continue?`, "dicom-size-question"))) {
+    return false;
+  }
+  let noDicom = false;
+  const scan = await runIo(
+    "Scanning DICOM folder",
+    async () => {
+      const upload = [];
+      for (const file of visible) {
+        // The preamble first, so large non-DICOM files of the folder are never read.
+        if (!isDicomBytes(new Uint8Array(await file.slice(0, 132).arrayBuffer()))) continue;
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        upload.push({ name: file.webkitRelativePath || file.name, data: ndarray(bytes, [bytes.length]) });
+      }
+      if (!upload.length) {
+        noDicom = true;
+        return null;
+      }
+      const mib = upload.reduce((sum, f) => sum + f.data.data.length, 0) / 1024 ** 2;
+      log("info", `Uploading ${upload.length} DICOM file(s) (${mib.toFixed(1)} MiB)`);
+      return call("data.scan_dicom", { files: upload });
+    },
+    (err) => (noDicom = err instanceof BackendError && err.code === "no_dicom"),
+  );
+  if (noDicom) {
+    await showWarning(
+      title,
+      "No DICOM data was found in this folder. Folders of image files (CT and binary masks) can only be imported in the desktop GUI.",
+      "dicom-none-warning",
+    );
+    return false;
+  }
+  if (!scan.ok || scan.value === null) return false;
+  const catalog = scan.value;
+  if (!catalog.series.length) {
+    void call("data.discard_dicom", {}).catch(() => undefined);
+    await showWarning("Import DICOM", "No CT series found in this folder.", "dicom-no-ct-warning");
+    return false;
+  }
+  const selection = await askImportDicom(catalog);
+  if (!selection) {
+    void call("data.discard_dicom", {}).catch(() => undefined);
+    return false;
+  }
+  return storeInternals.run("Importing DICOM", "data.import_dicom", selection, "data");
+}
+
+/** The File menu / Load Folder button: folder chooser, then {@link loadDicomFolder}. */
+export async function chooseAndLoadFolder(): Promise<boolean> {
+  const files = await pickFolder();
+  return files.length ? loadDicomFolder(files) : false;
 }
 
 /** Qt `_on_load_dij` after the file dialog. */

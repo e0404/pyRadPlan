@@ -7,7 +7,9 @@ import type { AppInfo, FileResult, SessionState } from "../src/api/protocol";
 import type { LicenseDetail, LicenseRow, SettingsResult } from "../src/api/protocol/io";
 import { mockCapabilities } from "../src/api/mock/io";
 import { crc32, zip } from "../src/api/mock/zip";
-import { exportBlockedReason, feature, loadAccept, structureFormatOf, unavailableImport } from "../src/components/io/capabilities";
+import { exportBlockedReason, feature, folderImport, loadAccept, structureFormatOf, unavailableImport } from "../src/components/io/capabilities";
+import { defaultDicomSelection, seriesLabel } from "../src/components/io/DicomImportDialog";
+import { isDicomBytes } from "../src/store/ioActions";
 import { describeDownload, downloadFile, safeFilename, type DownloadEnv } from "../src/components/io/download";
 import { buildMenus, canSave, findEntry, type MenuInput } from "../src/components/io/menuModel";
 import { baseNameOf, formatLogLine, sanitizeTag, splashPhase, statusWithFurtherResults, visibleLogs } from "../src/components/io/models";
@@ -171,19 +173,27 @@ describe("menu model", () => {
     expect(enabled(menuInput({ state: null }), "phantoms")).toBe(false);
   });
 
+  it("enables Load Folder for DICOM when the backend imports it, with the reason otherwise", () => {
+    expect(enabled(menuInput(), "load_folder")).toBe(true);
+    expect(enabled(menuInput({ busy: "Optimization" }), "load_folder")).toBe(false);
+    const noDicom = structuredClone(web);
+    noDicom.features.dicom_import = { available: false, reason: "no ITK-Wasm reader" };
+    const blocked = findEntry(fileMenu(menuInput({ info: info(noDicom) })).entries, "load_folder");
+    expect(blocked?.kind === "item" && blocked.enabled).toBe(false);
+    expect(blocked?.kind === "item" && blocked.tooltip).toContain("no ITK-Wasm reader");
+    const oldBackend = info(web, { methods: ["data.load_file"] });
+    expect(folderImport(oldBackend)).toEqual({ available: false, reason: "This backend cannot import folders." });
+    expect(folderImport(info(web, { methods: ["data.scan_dicom", "data.import_dicom"] })).available).toBe(true);
+  });
+
   it("shows capability reasons on the stubs", () => {
     const input = menuInput();
-    const folder = findEntry(fileMenu(input).entries, "load_folder");
-    expect(folder?.kind === "item" && folder.enabled).toBe(false);
-    expect(folder?.kind === "item" && folder.tooltip).toContain("SimpleITK");
     const phantomFolder = findEntry(fileMenu(input).entries, "open_phantom_folder");
     expect(phantomFolder?.kind === "item" && phantomFolder.enabled).toBe(false);
     expect(phantomFolder?.kind === "item" && phantomFolder.tooltip).toContain("browser cannot open folders");
     const nativeInput = menuInput({ info: info(native) });
     const nativeFolder = findEntry(fileMenu(nativeInput).entries, "open_phantom_folder");
     expect(nativeFolder?.kind === "item" && nativeFolder.enabled).toBe(true);
-    // Load Folder has no protocol method: a stub even when the runtime could read folders.
-    expect(enabled(nativeInput, "load_folder")).toBe(false);
   });
 
   it("disables a save entry whose formats are all unavailable and says why", () => {
@@ -243,6 +253,7 @@ describe("capabilities helpers", () => {
     expect(loadAccept(info(web))).toBe(".mat,.npz,.h5,.hdf5");
     expect(loadAccept(info(native))).toContain(".nii.gz");
     expect(loadAccept(info(native))).toContain(".pkl");
+    expect(loadAccept(info(native))).not.toContain(".dcm");
     expect(loadAccept(null)).toBe(".mat");
   });
 
@@ -330,6 +341,48 @@ async function newSession(search = "") {
   const { session } = await backend.request("session.create", {});
   return { backend, session };
 }
+
+describe("DICOM folder upload", () => {
+  const dicomBytes = () => {
+    const bytes = new Uint8Array(200);
+    bytes.set([0x44, 0x49, 0x43, 0x4d], 128);
+    return bytes;
+  };
+
+  it("recognizes DICOM files by their preamble", () => {
+    expect(isDicomBytes(dicomBytes())).toBe(true);
+    expect(isDicomBytes(new Uint8Array(200))).toBe(false);
+    expect(isDicomBytes(new TextEncoder().encode("DICM"))).toBe(false);
+  });
+
+  it("preselects as Qt: first series and structure set, the plan's dose", () => {
+    const catalog = {
+      series: [{ series_uid: "1.2.3.4.5.6.7.8.9.10.11.12.13", description: "", num_slices: 129 }],
+      structs: [{ file: "RS.dcm", modality: "RTSTRUCT", label: "Plan", structure_names: ["BODY"] }],
+      doses: [{ file: "RD.dcm", summation: "PLAN", description: "physical" }],
+    };
+    expect(defaultDicomSelection(catalog)).toEqual({ series_uid: catalog.series[0].series_uid, struct_file: "RS.dcm", load_dose: true, dose_file: null });
+    expect(defaultDicomSelection({ ...catalog, structs: [], doses: [] })).toEqual({ series_uid: catalog.series[0].series_uid, struct_file: null, load_dose: false, dose_file: null });
+    expect(seriesLabel(catalog.series[0])).toBe("1.2.3.4.5.6.  (129 slices)");
+  });
+
+  it("scans, imports and discards on the mock backend", async () => {
+    const { backend, session } = await newSession();
+    const file = (name: string) => ({ name: `patient/${name}`, data: ndarray(dicomBytes(), [200]) });
+    const files = ["CT_0001.dcm", "CT_0002.dcm", "RTSTRUCT.dcm", "RTDOSE.dcm"].map(file);
+    const catalog = await backend.request("data.scan_dicom", { files }, session);
+    expect(catalog.series[0].num_slices).toBe(2);
+    expect(catalog.structs.map((s) => s.file)).toEqual(["RTSTRUCT.dcm"]);
+    expect(catalog.doses.map((d) => d.file)).toEqual(["RTDOSE.dcm"]);
+    const state = await backend.request("data.import_dicom", { struct_file: "RTSTRUCT.dcm", load_dose: true, dose_file: null }, session);
+    expect(state.has.ct && state.has.cst).toBe(true);
+    await expect(backend.request("data.import_dicom", {}, session)).rejects.toMatchObject({ code: "no_dicom_upload" });
+    await backend.request("data.scan_dicom", { files }, session);
+    await backend.request("data.discard_dicom", {}, session);
+    await expect(backend.request("data.import_dicom", {}, session)).rejects.toMatchObject({ code: "no_dicom_upload" });
+    await expect(backend.request("data.scan_dicom", { files: [file("notes.txt")] }, session)).rejects.toMatchObject({ code: "no_dicom" });
+  });
+});
 
 describe("mock handlers of package C", () => {
   it("adds capabilities to app.info and lists its methods", async () => {

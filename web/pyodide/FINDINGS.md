@@ -42,9 +42,9 @@ with the commands in [README.md](README.md).
 | 6 | Threads: the tqdm monitor thread cannot start (a warning). | `tqdm.tqdm.monitor_interval = 0`. `KeyboardListener` does not start a thread (stdin is not a tty). The `native_output_to_logger` thread pump is used only by IPOPT. `threading.Event` works. No multiprocessing on the path. | `bootstrap.js` |
 | 7 | No GPU backends. | `PYRADPLAN_XP_PREFER_GPU=false` and `PREFERRED_CPU_ARRAY_BACKEND=numpy` before import, and settings set again after. `app.info` reports `backend: numpy`. | `bootstrap.js` |
 | 8 | No bytecode: `sys.dont_write_bytecode=True` and micropip wheels have no `.pyc`. Compiling all of pyRadPlan takes 0.9 s and the pure deps 2.4 s per session. | Not fixed (see recommendations). | — |
-| 9 | Image file IO (`ReadImage`, `WriteImage`, `ImageSeriesReader`) is not in the shim. | Unsupported. `.mat` import works (pymatreader, h5py, scipy.io). | — |
+| 9 | Image file IO (`ReadImage`, `WriteImage`, `ImageSeriesReader`) is not in the shim. | The DICOM import no longer needs it: pyRadPlan reads CT series and RTDOSE pixels with pydicom on every platform (see "DICOM import"). NIfTI, NRRD, MetaImage and every `WriteImage` stay unsupported. `.mat` import works (pymatreader, h5py, scipy.io). | `pyRadPlan/io/dicom/_pixels.py` |
 | 10 | Pickles did not cross runtimes: a native pickle failed in the shim with `No module named 'SimpleITK.SimpleITK'`, and a shim pickle failed natively with `No module named 'SimpleITK._image'`. | The shim now writes and reads SimpleITK 2.x's own pickle format: class `SimpleITK.SimpleITK.Image` (a mirror module `shims/SimpleITK/SimpleITK.py`), constructor args `(size, pixel_id, components)`, state `(0, buffer, origin, spacing, direction, metadata)`, `PickleBuffer` for protocol 5. Image metadata (`Get/SetMetaData`) is kept. Both directions are byte-compatible and tested for protocols 2, 4 and 5, for every pixel kind used (int16, uint8, float32 vector, float64 with rotation and metadata, 4D, 2D int64). A TG119 `ct`/`cst` round trip through `pyRadPlan.io` pickle save/load also passes in both directions, and a native workspace pickle loads under Pyodide (`npm run app-smoke`). | `shims/SimpleITK`, `tests/test_pickle_compat.py` |
-| 11 | DICOM RTSTRUCT export needs `contourpy`. | Added to `PYODIDE_PACKAGES` (0.12 MB wheel, depends only on numpy). RTSTRUCT export itself was not run under Pyodide. | `bootstrap.js` |
+| 11 | DICOM RTSTRUCT export needs `contourpy`. | Added to `PYODIDE_PACKAGES` (0.12 MB wheel, depends only on numpy). RTSTRUCT export ran under Pyodide in `dicom_roundtrip.mjs`, and its output re-imports natively with identical masks. | `bootstrap.js` |
 
 The AI dependencies are not installed. `pyRadPlan.ai` imports lazily; `pyRadPlan.gui` imports but
 needs Qt.
@@ -183,12 +183,75 @@ Native has numba off (pyRadPlan's native default is on).
 | (a) numpy/scipy shim outside pyRadPlan (chosen) | Fast to build; pyRadPlan unchanged; bit-identical natively and test-verified; 16 kB; browser-only. | Second implementation to keep in sync: new SimpleITK calls fail in the browser until added (CI should run `tests/` plus a Pyodide smoke run). No file IO. Full-volume resampling about 5× slower than ITK natively. | Use for the prototype and probably beyond. |
 | (b) Internal image abstraction (numpy array + `Grid`, SimpleITK only at IO) | One code path; Array-API and GPU friendly; drops a heavy native dependency. | About 57 files, pydantic `sitk.Image` fields, GUI, matRad/DICOM IO, serialization; breaks the API (`ct.cube_hu`). | Long-term project; the shim's tested semantics can serve as its reference. |
 | (c) Build SimpleITK for Emscripten | Real ITK semantics including IO. | ITK + SimpleITK + SWIG on Emscripten has no public Pyodide package; tens of MB; rebuild per Pyodide ABI; not attempted. | Not worth it. |
-| (d) itk-wasm | Maintained by ITK; wasm IO and filters. | Different API (JS/WASI pipelines, not `SimpleITK.Image`), so it needs an adapter the size of (a); not evaluated in depth. | Possibly later, for browser file IO only. |
+| (d) itk-wasm | Maintained by ITK; wasm IO and filters. | Different API (JS pipelines, not `SimpleITK.Image`); every pipeline is its own module of 0.8–16 MB. | Evaluated for DICOM reading and dropped in favour of pydicom (see "DICOM import"). |
+
+## DICOM import
+
+Status 2026-12-10. **pyRadPlan reads DICOM with pydicom only, natively and under Pyodide.** The
+export always did. The import used SimpleITK just for the pixel data (`ImageSeriesReader` for
+the CT, `ReadImage` for RTDOSE); `pyRadPlan/io/dicom/_pixels.py` now decodes them with pydicom
+and sets the geometry as SimpleITK's GDCM reader does. Headers, RTSTRUCT, SEG and RT (Ion) Plan
+were pydicom code already. The browser therefore needs no image reader of its own, and the
+Pyodide SimpleITK stand-in stays without file IO.
+
+**Agreement with the former SimpleITK reader** (`test/io/test_io_dicom_pixels.py`, natively
+against SimpleITK 2.5): identical voxels, origin, spacing and direction for an oblique series
+in shuffled file order, in both slice orders, with fractional rescale values and RLE
+compression, and for the 10 matRad RTDOSE files of `test/data/dicom`; the reference tests
+against matRad's import (`test/io/test_io_dicom.py`) pass unchanged. TG119 with one proton beam
+(129 CT slices, RTSTRUCT, 2 RTDOSE, RTPLAN, 37 MB) loads under Pyodide identical to the native
+import, and its Pyodide export re-imports natively with identical CT and masks (dose 6e-10
+relative, uint32 RTDOSE quantization).
+
+**Load Folder in the web app** (`npm run e2e:pyodide -- --only=dicom-folder`, Chromium): the
+frontend uploads the files of the chosen folder that start with the DICOM preamble
+(`data.scan_dicom`, protocol v1 amendment 32), the Import DICOM dialog picks CT series,
+structure set and dose, `data.import_dicom` imports them. TG119 (133 files): scan 1.0 s, import
+1.8 s; the Pyodide heap grew from 155 to 322 MB.
+
+**What pydicom decodes.** Uncompressed, deflated and RLE data everywhere. JPEG, JPEG-LS and
+JPEG 2000 need a pixel data plugin (`python-gdcm`, `pylibjpeg`): natively the user can install
+one, in Pyodide there is none (Pyodide's Pillow decodes JPEG baseline but not JPEG 2000, and
+JPEG Lossless, the common compressed CT syntax, has no decoder at all). Such files fail with an
+error naming the transfer syntax and the way out (a plugin, or `gdcmconv --raw`). Natively this
+is a change: SimpleITK's GDCM decoded them without plugins.
+
+**ITK-Wasm, evaluated and dropped.** A first version read the pixels in the browser through
+the ITK-Wasm pipeline `read-image-dicom-file-series` (`@itk-wasm/dicom` 7.6.4) behind the
+stand-in's `ImageSeriesReader` / `ReadImage`. It matched SimpleITK exactly, but it covers only
+the pixel decoding (ITK-Wasm has no RT plan support, its RTSTRUCT writer takes Plastimatch CXT
+files, its SEG pipelines are 15–16 MB each), and it cost:
+
+| | ITK-Wasm | pydicom |
+|---|---|---|
+| Compiled code (today's runtime: about 52.7 MB) | +5.5 MB wasm (zstd 1.04 MB, brotli 0.79 MB), loaded on first use | 0 |
+| Memory | a second wasm memory (46 MB after TG119) | none |
+| Read 300 × 512² slices in Pyodide (first / warm) | 2.7–2.9 s / 0.74–0.82 s | 1.4–2.8 s / 1.20 s |
+| Read 300 × 512² natively (SimpleITK) | 0.65 s | 0.54 s |
+| Maintenance | ~350 lines, internal itk-wasm entry points (`callMain`, memory IO), a vendoring build step, a 2000-line lockfile | ~200 lines in pyRadPlan, one code path |
+
+Its only real advantage is decoding compressed CT (untested). Should that be needed, it can
+return as an optional reader for compressed files only.
+
+**Open.**
+
+- The uploaded files go through the Pyodide heap: the request's buffers are copied in, then
+  written to MEMFS (Emscripten keeps file contents outside the heap). The heap never shrinks, so
+  a large series (for example 300 slices of 512², about 160 MB) leaves that much more heap,
+  which later allocations reuse. Writing the files into MEMFS from the worker, before the
+  request, would avoid that, at the price of a worker-only protocol path.
+- The pixel reader parses each header twice (scan and read); reusing the scanned headers and
+  reading uncompressed pixel data directly would speed up large series.
+- The RT (Ion) Plan of the folder is not imported (as in the Qt dialog); `DicomImporter.load_plan`
+  could be offered as a fourth choice in both GUIs.
+- Enhanced (multi-frame) CT is refused with a message; image folders (CT + binary masks) are
+  still desktop-only.
+- Firefox and Safari were not tested.
 
 ## Unsupported or untested
 
-- **SimpleITK image IO:** DICOM CT (`ImageSeriesReader`), RTDOSE, NRRD/MHA (`io.sitk_based`).
-  pydicom imports, but the CT path needs `ImageSeriesReader`. The `.npz` handler was not
+- **SimpleITK image IO:** NIfTI/NRRD/MHA (`io.sitk_based`) and every `WriteImage`. DICOM does
+  not need it (pydicom). The `.npz` handler was not
   tested; pickle works across runtimes (#10).
 - **Monte Carlo engines** (TOPAS, FRED, pyRadMC): they need external executables and processes.
   Not applicable.
