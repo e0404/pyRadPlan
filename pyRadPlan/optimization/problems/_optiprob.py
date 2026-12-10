@@ -279,6 +279,24 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
     def _solve(self) -> tuple[Array, dict]:
         """Solve the planning problem."""
 
+    def _region_labels(self, voi_objectives: list[tuple]) -> list[str]:
+        """
+        Name each objective region in fit-domain warnings.
+
+        Structure names need not be unique: a name shared with another structure gets the
+        region's cst index, so that the regions keep apart and a warning names one structure.
+        """
+        vois = list(self._cst.vois)
+        names = [v.name for v in vois]
+        labels = []
+        for voi, _ in voi_objectives:
+            if names.count(voi.name) == 1:
+                labels.append(voi.name)
+            else:
+                index = next(i for i, v in enumerate(vois) if v is voi)
+                labels.append(f"{voi.name} (cst index {index})")
+        return labels
+
     def _collect_objectives(self) -> tuple[list[tuple], list[tuple], list[str]]:
         """
         Parse the VOI objectives.
@@ -509,6 +527,7 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
         voi_objectives, objectives, _ = self._collect_objectives()
         self._objective_list = objectives
         self._objective_voi_names = [voi.name for voi, _ in voi_objectives]
+        region_labels = self._region_labels(voi_objectives)
         self._scenario_set = self._problem_scenarios(voi_objectives)
         self._terms = build_robust_terms(
             voi_objectives,
@@ -577,10 +596,8 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
 
         for key, q in self._quantities_by_key.items():
             regions = {
-                name: mask
-                for name, (mask, _), keys in zip(
-                    self._objective_voi_names, self._objective_list, voi_keys
-                )
+                label: mask
+                for label, (mask, _), keys in zip(region_labels, self._objective_list, voi_keys)
                 if key in keys
             }
             for message in q.check_fit_domain(regions):

@@ -73,6 +73,33 @@ def test_polo_warns_on_region_without_risk_voxels(proton_case, caplog):
     assert warnings[0] in caplog.text
 
 
+def test_polo_rejects_an_ambiguous_risk_structure(proton_case):
+    pln, ct, cst, dij, stf, vois = proton_case
+    vois["Body"].name = "Target"
+    vois["Target"].objectives = [NTCPPOLO(priority=1.0, risk_voi_name="Target")]
+
+    with pytest.raises(ValueError, match=r"matches 2 structures \(positions \[0, 1\]\)"):
+        _initialize(pln, ct, cst, dij, stf)
+
+
+def test_polo_checks_every_region_of_a_shared_name(proton_case):
+    from pyRadPlan.cst import recreate_voi
+
+    pln, ct, cst, dij, stf, vois = proton_case
+    cst.vois = [*cst.vois, recreate_voi(vois["Body"], name="Body")]
+    for voi in cst.vois[1:]:
+        voi.objectives = [NTCPPOLO(priority=1.0, risk_voi_name="Target")]
+    # Only a VOI with objectives takes voxels from the bodies.
+    cst.vois[0].objectives = [SquaredDeviation(priority=1.0, d_ref=2.0)]
+
+    _, warnings = _initialize(pln, ct, cst, dij, stf)
+
+    # Each region is checked and named by its cst index, rather than one replacing the other.
+    assert len(warnings) == 2
+    assert "POLO on 'Body (cst index 1)': no voxel" in warnings[0]
+    assert "POLO on 'Body (cst index 2)': no voxel" in warnings[1]
+
+
 def test_polo_warns_on_region_inside_gtv(proton_case):
     pln, ct, cst, dij, stf, vois = proton_case
     vois["Target"].name = "GTV"

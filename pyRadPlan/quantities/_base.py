@@ -243,7 +243,8 @@ class FluenceDependentQuantity(RTQuantity, ABC):
         ----------
         regions : dict[str, np.ndarray]
             Boolean voxel masks on the dose grid, after overlap handling, of the VOIs whose
-            objectives use this quantity, keyed by VOI name.
+            objectives use this quantity, keyed by VOI name (with the cst index added where
+            the name is shared with another structure).
 
         Returns
         -------

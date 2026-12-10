@@ -168,10 +168,14 @@ class POLOBase(FluenceDependentQuantity):
         if binary_risk_mask is None and cst is not None:
             # Look up requested risk VOI in CST
             vois = cst.vois if hasattr(cst, "vois") else (cst if isinstance(cst, list) else [])
-            for voi in vois:
-                if voi.name == risk_voi_name:
-                    binary_risk_mask = voi.mask
-                    break
+            matches = [i for i, voi in enumerate(vois) if voi.name == risk_voi_name]
+            if len(matches) > 1:
+                raise ValueError(
+                    f"POLO risk VOI '{risk_voi_name}' matches {len(matches)} structures "
+                    f"(positions {matches}); give the risk structure a unique name."
+                )
+            if matches:
+                binary_risk_mask = vois[matches[0]].mask
 
         if binary_risk_mask is None:
             binary_risk_mask = getattr(self._dij, "binary_risk_mask", None)
