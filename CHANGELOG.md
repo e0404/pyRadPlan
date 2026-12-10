@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Steering generators warn about and ignore `prop_stf` entries they do not have; before, the warning never appeared and the value was stored unused
 - A jaw with descending positions (upper edge first) is refused, and field-based photon beamlets refuse a beam limiting device with a collimator angle (`device_angle`), which they would have ignored
 - `plot_slice` labels its axes with the LPS coordinate plotted on each
+- The `gui` extra and the desktop bundle allow PySide6 6.12 from 6.12.1 on (`pyside6-essentials>=6.4,!=6.12.0,<6.13`); 6.12.0 stays excluded, as it segfaults or hangs while tearing down the GUI's widgets at interpreter exit (PYSIDE-3479, fixed in 6.12.1)
 
 ### Fixed
 
