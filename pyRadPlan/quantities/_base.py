@@ -34,6 +34,10 @@ class RTQuantity(ABC):
     #: custom quantities) declares no rule, and converting between per-fraction and
     #: total-course values then raises instead of guessing.
     fraction_exponent: ClassVar[Optional[float]] = None
+    #: Constructor parameters only an objective can supply (e.g. the risk structure of POLO).
+    #: An objective can be evaluated on the quantity only if it forwards all of them (see
+    #: :attr:`~pyRadPlan.optimization.objectives.Objective.quantity_params`).
+    required_objective_params: ClassVar[tuple[str, ...]] = ()
     precision: str
 
     def __init__(self, dij: Dij, scenarios=None):

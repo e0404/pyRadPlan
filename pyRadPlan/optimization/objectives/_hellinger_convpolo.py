@@ -75,6 +75,7 @@ class HellingerConvPOLO(Objective):
     ]
 
     quantity_params: ClassVar[tuple[str, ...]] = ("risk_voi_name", "dose_threshold")
+    allowed_quantities: ClassVar[tuple[str, ...]] = ("linear_polo",)
 
     def compute_objective(self, values: Array) -> Array:
         xp = array_api_compat.array_namespace(values)

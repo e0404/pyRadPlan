@@ -129,6 +129,7 @@ class OptimizationWidget(WorkspaceWidget):
         self._btn_all_quantity.setPopupMode(QToolButton.InstantPopup)
         self._btn_all_quantity.setToolTip(
             "Set the quantity of the objectives of all VOIs at once.\n"
+            "Objectives that cannot use it (e.g. the POLO objectives) keep theirs.\n"
             "Single objectives can still be changed in the Quantity column below."
         )
         quantity_menu = QMenu(self._btn_all_quantity)
@@ -279,8 +280,10 @@ class OptimizationWidget(WorkspaceWidget):
 
         cmb_quantity = CompactComboBox(self._QUANTITY_CHARACTERS)
         show_identifiers_when_open(cmb_quantity)
+        compatible = type(obj).compatible_quantities()
         for identifier, quantity in get_available_quantities().items():
-            add_identified_item(cmb_quantity, quantity.name, identifier, identifier)
+            if identifier in compatible or identifier == obj.quantity:
+                add_identified_item(cmb_quantity, quantity.name, identifier, identifier)
         current = cmb_quantity.findData(obj.quantity)
         if current >= 0:
             cmb_quantity.setCurrentIndex(current)
@@ -619,7 +622,15 @@ class OptimizationWidget(WorkspaceWidget):
         cst = self._ws.cst
         if cst is None:
             return
-        if all(obj.quantity == quantity for voi in cst.vois for obj in self._iter_objectives(voi)):
+        # Objectives that cannot use the quantity keep theirs; if none can, the session
+        # rejects it and the status says so.
+        accepting = [
+            obj
+            for voi in cst.vois
+            for obj in self._iter_objectives(voi)
+            if type(obj).accepts_quantity(quantity)
+        ]
+        if accepting and all(obj.quantity == quantity for obj in accepting):
             return
         try:
             with self.hold_updates():

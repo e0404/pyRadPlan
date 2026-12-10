@@ -231,6 +231,36 @@ def test_change_quantity_writes_through(qapp, tg119):
     assert _objectives(ws.cst.vois[voi_idx])[0].quantity == new_quantity
 
 
+def test_quantity_combo_offers_only_compatible_quantities(qapp, tg119):
+    from pyRadPlan.optimization.objectives import NTCPPOLO
+
+    ct, cst = tg119
+    ws = WorkspaceManager()
+    widget = OptimizationWidget(workspace=ws)
+    ws.set_many(ct=ct, cst=cst)
+
+    voi_idx = next(i for i, v in enumerate(ws.cst.vois) if _objectives(v))
+    generic = _objectives(ws.cst.vois[voi_idx])[0]
+    cst2 = ws.cst
+    cst2.vois[voi_idx].objectives = [generic, NTCPPOLO(risk_voi_name="Core")]
+    ws.cst = cst2
+
+    rows = [
+        (v, o)
+        for v, voi in enumerate(widget._ws.cst.vois)
+        for o in range(len(widget._iter_objectives(voi)))
+    ]
+
+    def offered(obj_idx):
+        row = rows.index((voi_idx, obj_idx))
+        cmb = widget._table.cellWidget(row, OptimizationWidget._COL_QUANTITY)
+        return [cmb.itemData(i) for i in range(cmb.count())]
+
+    assert "physical_dose" in offered(0)
+    assert not {"polo", "linear_polo"} & set(offered(0))
+    assert offered(1) == ["polo"]
+
+
 def _robustness_combo(widget, voi_idx, obj_idx=0):
     """Robustness combo box of the *obj_idx*-th objective row of VOI *voi_idx*."""
     rows = [

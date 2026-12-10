@@ -587,6 +587,29 @@ def test_polo_objectives_custom_quantity_preservation():
     assert lse.quantity == "linear_polo"
 
 
+def test_objective_quantity_compatibility():
+    from pydantic import ValidationError
+
+    from pyRadPlan.optimization.objectives import HellingerConvPOLO, SquaredDeviation
+
+    generic = SquaredDeviation.compatible_quantities()
+    assert "physical_dose" in generic and "rbe_x_dose" in generic
+    assert "polo" not in generic and "linear_polo" not in generic
+    assert NTCPPOLO.compatible_quantities() == ["polo"]
+    assert HellingerConvPOLO.compatible_quantities() == ["linear_polo"]
+    assert not SquaredDeviation.accepts_quantity("nope")
+
+    # The POLO quantities need a risk structure, which only the POLO objectives forward.
+    with pytest.raises(ValidationError, match="needs \\['risk_voi_name'\\]"):
+        SquaredDeviation(quantity="polo")
+    with pytest.raises(ValidationError, match="defined on \\['polo'\\] only"):
+        NTCPPOLO(quantity="physical_dose")
+    with pytest.raises(ValidationError, match="defined on \\['polo'\\] only"):
+        NTCPPOLO(quantity="linear_polo")
+    assert NTCPPOLO(quantity="polo").quantity == "polo"
+    assert SquaredDeviation(quantity="rbe_x_dose").quantity == "rbe_x_dose"
+
+
 def test_objectives_created_in_code_are_registered_but_not_selectable():
     from pyRadPlan.optimization.objectives import Objective, get_objectives_union
 

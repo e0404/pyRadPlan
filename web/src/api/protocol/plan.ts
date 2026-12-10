@@ -216,6 +216,8 @@ export interface ObjectiveType {
   scenario_aware: boolean;
   parameters: FieldDescriptor[];
   robustness: Choice[];
+  /** Identifiers of the quantities the objective accepts (`Objective.compatible_quantities`); all when absent. */
+  quantities?: string[];
 }
 
 export interface ObjectivesCatalog {

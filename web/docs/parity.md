@@ -319,13 +319,13 @@ No constraints editor exists in Qt (`:9`); only objectives.
 | VOI selector "name (TYPE)" | `:126,216-228` | verified on Pyodide | impl | `cst.get` |
 | + Add objective (Squared Deviation for TARGET, Squared Overdosing otherwise; shared quantity) | `:129-130,453-471` | verified on Pyodide | impl | `objectives.add` |
 | ✨ AI (objectives, QI-adaptation prompt) | `:131-136,473-561` | stub (as Qt; reason from the real capabilities) | stub: AI not installed in the browser | `app.info.capabilities` |
-| Change all quantities… menu | `:140-158,636-657` | done (mock e2e) | impl | `objectives.set_quantity_all`, `objectives.catalog` |
+| Change all quantities… menu (objectives that do not accept the quantity, e.g. POLO, keep theirs) | `:140-158,636-657` | done (mock e2e) | impl | `objectives.set_quantity_all`, `objectives.catalog` |
 | "N objective(s)" | `:160,253-257` | verified on Pyodide | frontend | `cst.get` |
 | Table columns VOI / Objective / Penalty / Quantity / Robustness / Parameters / Remove | `:164-182` | verified on Pyodide | impl | `cst.get`, `objectives.catalog` |
 | Objective type combo (type change keeps priority and allowed robustness, resets quantity and parameters) | `:284-290,572-588` | verified on Pyodide | impl | `objectives.change_type` |
 | Objective created in code (not selectable, e.g. an outcome objective): not offered as a type; its row shows its own name with the type combo disabled, the other editors work | `_insert_row` | not run (unit test only) | impl | `objectives.catalog` (not listed), `objectives.change_type` (rejected) |
 | Penalty spin 0..1e9 | `:292-298,590-602` | verified on Pyodide | impl | `objectives.update` |
-| Quantity combo (RTQuantity names, identifiers) | `:300-312,604-618` | done (mock e2e) | impl | `objectives.update` |
+| Quantity combo (RTQuantity names, identifiers; only the quantities the objective accepts, plus its current one) | `:300-312,604-618` | done (mock e2e) | impl | `objectives.catalog` (`quantities` per objective), `objectives.update` |
 | Robustness combo (per class `available_robustness`) | `:314-333,620-634` | done (mock e2e) | impl | `objectives.catalog`, `objectives.update` |
 | Parameter editors (numeric spins; `f_diff` read-only label in Qt; "—" without parameters) | `:345-374` | verified on Pyodide | impl (bounds and units from descriptors; `f_diff` as a choice, see ambiguities) | `objectives.catalog`, `objectives.update` |
 | Image reference dropdown (Squared Mimicking d_ref: result images or "Custom image (…)") | `:376-447,673-685` | done (mock e2e) | impl | `objectives.catalog.reference_images`, `objectives.update` |

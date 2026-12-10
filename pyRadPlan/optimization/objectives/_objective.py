@@ -123,6 +123,11 @@ class Objective(PyRadPlanBaseModel):
     The list is opt-in on purpose: matching on attribute names alone would let unrelated
     objective fields be captured by any quantity that happens to share a parameter name.
     """
+    allowed_quantities: ClassVar[Optional[tuple[str, ...]]] = None
+    """Identifiers of the quantities the objective is defined on, or ``None`` for any.
+
+    See :meth:`accepts_quantity` for the full compatibility rule.
+    """
     scenario_aware: ClassVar[bool] = False
     selectable: ClassVar[bool] = True
     priority: float = Field(
@@ -396,6 +401,28 @@ class Objective(PyRadPlanBaseModel):
             return ["scenario_stack"]
         return [name for name in available_robustness() if name != "scenario_stack"]
 
+    @classmethod
+    def accepts_quantity(cls, identifier: str) -> bool:
+        """
+        Whether the objective can be evaluated on the quantity *identifier*.
+
+        The quantity must be registered, be one of :attr:`allowed_quantities` if the
+        objective restricts them, and get every parameter it needs from an objective
+        (:attr:`~pyRadPlan.quantities.RTQuantity.required_objective_params`) forwarded by
+        this one (:attr:`quantity_params`).
+        """
+        quantity = get_available_quantities().get(identifier)
+        if quantity is None:
+            return False
+        if cls.allowed_quantities is not None and identifier not in cls.allowed_quantities:
+            return False
+        return set(quantity.required_objective_params) <= set(cls.quantity_params)
+
+    @classmethod
+    def compatible_quantities(cls) -> list[str]:
+        """Identifiers of the registered quantities the objective accepts, in registry order."""
+        return [q for q in get_available_quantities() if cls.accepts_quantity(q)]
+
     @field_validator("robustness")
     @classmethod
     def _validate_robustness(cls, v):
@@ -428,6 +455,21 @@ class Objective(PyRadPlanBaseModel):
         if v not in get_available_quantities():
             raise ValueError(
                 f"Quantity {v} not available. Choose from {get_available_quantities()}"
+            )
+        if not cls.accepts_quantity(v):
+            objective = cls.model_fields["name"].default
+            if not isinstance(objective, str):
+                objective = cls.__name__
+            required = get_available_quantities()[v].required_objective_params
+            missing = set(required) - set(cls.quantity_params)
+            reason = (
+                f"it needs {sorted(missing)}, which {objective!r} does not provide"
+                if missing
+                else f"{objective!r} is defined on {list(cls.allowed_quantities)} only"
+            )
+            raise ValueError(
+                f"Quantity {v!r} cannot be used with {objective!r}: {reason}. "
+                f"Compatible quantities: {cls.compatible_quantities()}"
             )
         return v
 

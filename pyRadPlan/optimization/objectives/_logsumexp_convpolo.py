@@ -75,6 +75,7 @@ class LogSumExpConvPOLO(Objective):
     ]
 
     quantity_params: ClassVar[tuple[str, ...]] = ("risk_voi_name", "dose_threshold")
+    allowed_quantities: ClassVar[tuple[str, ...]] = ("linear_polo",)
 
     @staticmethod
     def _in_domain_max(xp, values: Array) -> tuple[Array, Array]:

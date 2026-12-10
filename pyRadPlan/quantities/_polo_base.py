@@ -80,6 +80,9 @@ class POLOBase(FluenceDependentQuantity):
     required_dependencies = ("physical_dose", "let_dose")
     # A probability for the whole course: it does not scale with the number of fractions.
     fraction_exponent = 0.0
+    # The risk structure is chosen per objective; objectives without it would silently fall
+    # back to the default name.
+    required_objective_params = ("risk_voi_name",)
 
     # Logistic regression coefficients of the POLO model, from Bahn et al. ([1], Table 2) and
     # restated as Equation 1 in Ortkamp et al. ([2]).

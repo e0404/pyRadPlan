@@ -247,9 +247,12 @@ export function ObjectivesPanel() {
                 const types = typeOptions(catalog.objectives, objective.name);
                 const rob = robustnessOptions(type, objective.robustness, unlistedRobustness(catalog.robustness, objective.robustness));
                 const key = `${structure.name}-${objective.index}`;
-                const q = quantityOptions.some((o) => o.key === objective.quantity)
-                  ? quantityOptions
-                  : [...quantityOptions, { key: objective.quantity, label: objective.quantity }];
+                const compatible = type?.quantities
+                  ? quantityOptions.filter((o) => type.quantities!.includes(o.key) || o.key === objective.quantity)
+                  : quantityOptions;
+                const q = compatible.some((o) => o.key === objective.quantity)
+                  ? compatible
+                  : [...compatible, { key: objective.quantity, label: objective.quantity }];
                 return (
                   <tr key={`${structure.index}-${objective.index}`} data-testid={`obj-row-${key}`}>
                     <td className={first ? "obj-voi bold" : "obj-voi"}>{first ? `${structure.name} (${structure.type})` : ""}</td>

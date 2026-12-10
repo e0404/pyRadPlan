@@ -148,6 +148,7 @@ def catalog(results: Any = None) -> dict[str, Any]:
                     for p in cls._parameter_names()
                 ],
                 "robustness": _robustness_choices(cls.available_robustness()),
+                "quantities": cls.compatible_quantities(),
             }
         )
     quantities = [
@@ -261,7 +262,7 @@ def add(ws: Any, structure: str, voi_index: Optional[int] = None) -> None:
     # Follow the quantity the objectives agree on, so a new objective does not silently
     # reintroduce a mix after "Change all quantities".
     quantity = _shared_quantity(ws.cst)
-    if quantity is not None:
+    if quantity is not None and type(objective).accepts_quantity(quantity):
         objective = _validated(objective, {"quantity": quantity}, "")
     _write(ws, voi, [*objectives_of(voi), objective])
 
@@ -343,7 +344,12 @@ def remove(ws: Any, structure: str, index: int, voi_index: Optional[int] = None)
 
 
 def set_quantity_all(ws: Any, quantity: str) -> None:
-    """Set the quantity of every objective of every VOI in one write."""
+    """Set the quantity of every objective of every VOI in one write.
+
+    Objectives that cannot be evaluated on *quantity* (see
+    :meth:`~pyRadPlan.optimization.objectives.Objective.accepts_quantity`, e.g. the POLO
+    objectives) keep theirs.
+    """
     from pydantic import ValidationError  # noqa: PLC0415
 
     from pyRadPlan.cst import validate_cst  # noqa: PLC0415
@@ -351,13 +357,21 @@ def set_quantity_all(ws: Any, quantity: str) -> None:
     cst = ws.cst
     if cst is None:
         raise LookupError("No structure set loaded")
+    every = [o for voi in cst.vois for o in objectives_of(voi)]
+    if every and not any(type(o).accepts_quantity(quantity) for o in every):
+        raise ValueError(f"None of the objectives can be evaluated on {quantity!r}")
     previous = [list(voi.objectives or []) for voi in cst.vois]
     try:
         for voi in cst.vois:
             objectives = objectives_of(voi)
-            if any(o.quantity != quantity for o in objectives):
+            if any(
+                o.quantity != quantity and type(o).accepts_quantity(quantity) for o in objectives
+            ):
                 voi.objectives = [
-                    _validated(o, {"quantity": quantity}, "quantity") for o in objectives
+                    _validated(o, {"quantity": quantity}, "quantity")
+                    if type(o).accepts_quantity(quantity)
+                    else o
+                    for o in objectives
                 ]
         validate_cst(cst)
     except (ValidationError, FormValidationError, ValueError, TypeError):
