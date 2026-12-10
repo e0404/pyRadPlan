@@ -90,7 +90,9 @@ class SessionManager:
 
     def close(self, session_id: str) -> None:
         """Close and forget a session."""
-        self.get(session_id).close()
+        session = self.get(session_id)
+        _io.discard_dicom_upload(session)
+        session.close()
         del self._sessions[session_id]
 
     def close_all(self) -> None:
@@ -329,6 +331,38 @@ def _session_log_level(session: Session, level: str) -> dict:
 def _load_dij(session: Session, filename: str, data: Any) -> dict:
     _io.load_dij(session, filename, data)
     return session.state()
+
+
+@method("data.scan_dicom")
+def _scan_dicom(session: Session, files: list) -> dict:
+    return session.execute(_io.prepare_scan_dicom_upload(session, files))
+
+
+@method("data.import_dicom")
+def _import_dicom(
+    session: Session,
+    series_uid: Optional[str] = None,
+    struct_file: Optional[str] = None,
+    load_dose: bool = True,
+    dose_file: Optional[str] = None,
+) -> dict:
+    selection = {
+        "series_uid": series_uid,
+        "struct_file": struct_file,
+        "load_dose": load_dose,
+        "dose_file": dose_file,
+    }
+    try:
+        session.execute(_io.prepare_import_dicom_upload(session, selection))
+    finally:
+        _io.discard_dicom_upload(session)
+    return session.state()
+
+
+@method("data.discard_dicom")
+def _discard_dicom(session: Session) -> dict:
+    _io.discard_dicom_upload(session)
+    return {}
 
 
 @method("export.save")

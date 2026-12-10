@@ -9,11 +9,13 @@ folder and returned as one file (several files and folders zipped). The format t
 behind both (``capabilities.formats``, the Qt file dialog filters) are defined here once.
 Which formats work depends on the runtime's SimpleITK: formats needing ``sitk.WriteImage``
 / ``sitk.ReadImage`` are reported unavailable (with the reason) when it lacks them, e.g.
-under the Pyodide SimpleITK stand-in; the image, binary and DICOM imports need them too.
+under the Pyodide SimpleITK stand-in; the image and binary imports need them too (DICOM is
+read with pydicom).
 """
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import os
@@ -123,6 +125,15 @@ def module_missing(*modules: str) -> Optional[str]:
     if not missing:
         return None
     return f"Needs the Python package(s) {', '.join(missing)}, which are not installed"
+
+
+def dicom_import_missing() -> Optional[str]:
+    """Why DICOM folders cannot be imported in this runtime, ``None`` if they can.
+
+    The DICOM import reads everything with pydicom (no SimpleITK file IO), so it works
+    under the Pyodide SimpleITK stand-in too.
+    """
+    return module_missing("pydicom")
 
 
 def image_extensions() -> tuple[str, ...]:
@@ -545,7 +556,7 @@ def import_formats(allow_pickle: bool = True) -> list[dict[str, Any]]:
             "DICOM folder",
             [".dcm"],
             ["ct", "cst", "dose"],
-            sitk_missing("ImageSeriesReader", "ReadImage") or module_missing("pydicom"),
+            dicom_import_missing(),
             "A folder (Load Folder), not a single file",
         ),
     ]
@@ -613,7 +624,8 @@ def load_path_data(path: Any, allow_pickle: bool = True) -> dict:
 
     check_pickle_load(path, allow_pickle)
     try:
-        return load_data(path)
+        with _dicom_decoder_precondition():
+            return load_data(path)
     except ValueError:
         if not os.fspath(path).lower().endswith(".npz"):
             raise
@@ -933,6 +945,20 @@ def prepare_import_binary(
     return Operation("import_binary", "Importing binary data", compute, session._commit_loaded)
 
 
+@contextlib.contextmanager
+def _dicom_decoder_precondition():
+    """Report compressed DICOM without a decoder as ``PreconditionError("dicom_decoder_missing")``.
+
+    The GUIs show it as a warning (what to install or do) rather than as a failure.
+    """
+    from pyRadPlan.io.dicom import DicomDecoderMissingError  # noqa: PLC0415
+
+    try:
+        yield
+    except DicomDecoderMissingError as exc:
+        raise PreconditionError(str(exc), "dicom_decoder_missing") from exc
+
+
 def dicom_catalog(importer: Any) -> dict[str, list]:
     """Return the CT series, structure sets and doses of a DICOM folder (headers only)."""
     return {
@@ -943,7 +969,7 @@ def dicom_catalog(importer: Any) -> dict[str, list]:
 
 
 def _require_dicom() -> None:
-    reason = sitk_missing("ImageSeriesReader", "ReadImage") or module_missing("pydicom")
+    reason = dicom_import_missing()
     if reason:
         raise PreconditionError(reason, "not_available")
 
@@ -976,6 +1002,10 @@ def prepare_import_dicom(session: Any, importer: Any, selection: Mapping[str, An
     sel = dict(selection)
 
     def compute() -> dict:
+        with _dicom_decoder_precondition():
+            return _import_selection()
+
+    def _import_selection() -> dict:
         # One step per object, so the progress reflects the whole import and each loader's
         # own progress advances it by that step's share.
         steps = 1 + bool(sel.get("struct_file")) + bool(sel.get("load_dose"))
@@ -996,6 +1026,146 @@ def prepare_import_dicom(session: Any, importer: Any, selection: Mapping[str, An
         return data
 
     return Operation("import_dicom", "Importing DICOM data", compute, session._commit_loaded)
+
+
+# ----------------------------------------------------------------------
+# DICOM folder upload (the browser's Load Folder)
+# ----------------------------------------------------------------------
+
+
+@dataclass
+class DicomUpload:
+    """An uploaded DICOM folder kept on the session between ``scan`` and ``import``."""
+
+    directory: str
+    importer: Any
+    #: File name in the upload folder -> path, for the files the catalog names.
+    files: dict[str, str]
+
+
+def _upload_file_names(names: Sequence[str]) -> list[str]:
+    """Flat, unique, safe file names for uploaded paths (``a/b.dcm`` -> ``b.dcm``)."""
+    taken: set[str] = set()
+    out = []
+    for name in names:
+        base = _upload_name(name)
+        if base in (".", ".."):
+            base = "upload"
+        stem, ext = os.path.splitext(base)
+        candidate, i = base, 2
+        while candidate.lower() in taken:
+            candidate = f"{stem}_{i}{ext}"
+            i += 1
+        taken.add(candidate.lower())
+        out.append(candidate)
+    return out
+
+
+def dicom_upload(session: Any) -> Optional[DicomUpload]:
+    """Return the DICOM upload awaiting its import on *session*, if any."""
+    return getattr(session, "_dicom_upload", None)
+
+
+def discard_dicom_upload(session: Any) -> None:
+    """Drop the uploaded DICOM folder of *session* and delete its files."""
+    upload = dicom_upload(session)
+    session._dicom_upload = None
+    if upload is not None:
+        shutil.rmtree(upload.directory, ignore_errors=True)
+
+
+def _catalog_payload(catalog: Mapping[str, list], files: Mapping[str, str]) -> dict:
+    name_of = {path: name for name, path in files.items()}
+    return {
+        "series": [
+            {
+                "series_uid": s["series_uid"],
+                "description": s["description"],
+                "num_slices": s["num_slices"],
+            }
+            for s in catalog["series"]
+        ],
+        "structs": [
+            {
+                "file": name_of[s["path"]],
+                "modality": s["modality"],
+                "label": s["label"],
+                "structure_names": list(s["structure_names"]),
+            }
+            for s in catalog["structs"]
+        ],
+        "doses": [
+            {
+                "file": name_of[d["path"]],
+                "summation": d["summation"],
+                "description": d["description"],
+            }
+            for d in catalog["doses"]
+        ],
+    }
+
+
+def prepare_scan_dicom_upload(session: Any, files: Sequence[Mapping[str, Any]]) -> Operation:
+    """Write uploaded files (``{name, data}``) into a folder and scan it as DICOM.
+
+    The commit keeps the upload on the session for :func:`prepare_import_dicom_upload`
+    (a previous one is discarded) and returns the catalog with the CT series, structure sets
+    and doses; structure sets and doses are named by their file name in the upload.
+    """
+    from pyRadPlan.io.dicom import DicomImporter  # noqa: PLC0415
+
+    _require_dicom()
+    if not files:
+        raise ValueError("No files were uploaded")
+    names = _upload_file_names([str(f.get("name", "")) for f in files])
+    payloads = [f.get("data") for f in files]
+
+    def compute() -> dict:
+        directory = tempfile.mkdtemp(prefix="pyradplan-dicom-")
+        try:
+            paths = {}
+            for name, data in zip(names, payloads):
+                path = os.path.join(directory, name)
+                with open(path, "wb") as handle:
+                    handle.write(memoryview(np.ascontiguousarray(data)).cast("B"))
+                paths[name] = path
+            importer = DicomImporter(directory)
+            catalog = dicom_catalog(importer)
+        except BaseException:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+        if not (catalog["series"] or catalog["structs"] or catalog["doses"]):
+            shutil.rmtree(directory, ignore_errors=True)
+            raise PreconditionError(
+                "No DICOM CT series, structure set or dose was found in the uploaded files",
+                "no_dicom",
+            )
+        return {"upload": DicomUpload(directory, importer, paths), "catalog": catalog}
+
+    def commit(value: dict) -> dict:
+        discard_dicom_upload(session)
+        session._dicom_upload = value["upload"]
+        return _catalog_payload(value["catalog"], value["upload"].files)
+
+    return Operation("scan_dicom", "Scanning DICOM files", compute, commit)
+
+
+def prepare_import_dicom_upload(session: Any, selection: Mapping[str, Any]) -> Operation:
+    """Import the chosen objects of the uploaded DICOM folder (see :func:`prepare_import_dicom`).
+
+    *selection* names structure set and dose by their file name in the catalog.
+    """
+    upload = dicom_upload(session)
+    if upload is None:
+        raise PreconditionError("No DICOM folder was uploaded; scan one first", "no_dicom_upload")
+    sel = dict(selection)
+    for key in ("struct_file", "dose_file"):
+        name = sel.get(key)
+        if name is not None:
+            if name not in upload.files:
+                raise ValueError(f"{name!r} is not a file of the uploaded DICOM folder")
+            sel[key] = upload.files[name]
+    return prepare_import_dicom(session, upload.importer, sel)
 
 
 # ----------------------------------------------------------------------

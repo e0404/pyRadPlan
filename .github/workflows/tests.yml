@@ -53,7 +53,7 @@ jobs:
           run: |
             python -m pip install --upgrade pip
             python -m pip install pytest pytest-cov pytest-timeout ruff scikit-learn
-            python -m pip install -e ".[gui]"
+            python -m pip install -e ".[gui,dicom-codecs]"
 
         - name: Run tests with pytest
           env:

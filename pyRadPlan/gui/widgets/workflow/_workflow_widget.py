@@ -780,7 +780,16 @@ class WorkflowWidget(WorkspaceWidget):
             "Import DICOM", "import_dicom", importer=importer, selection=dialog.selection()
         )
         if operation is not None:
-            self._run_operation(operation, on_done=self._show_load_warnings)
+            self._run_operation(
+                operation, on_done=self._show_load_warnings, on_error=self._explain_dicom_error
+            )
+
+    def _explain_dicom_error(self, exc: BaseException) -> bool:
+        """Warn about compressed DICOM that no installed decoder reads (what to install)."""
+        if isinstance(exc, PreconditionError) and exc.code == "dicom_decoder_missing":
+            QMessageBox.warning(self, "Import DICOM", str(exc))
+            return True
+        return False
 
     def _on_load_dij(self) -> None:
         filepath, _ = QFileDialog.getOpenFileName(

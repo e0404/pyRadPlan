@@ -235,8 +235,11 @@ type Reload = "data" | "result" | "none";
 /** Methods accepting `physical_only` (PROTOCOL.md amendment 3). */
 const PHYSICAL_ONLY_METHODS = new Set<Method>(["workflow.calc_dose_influence", "workflow.recalc", "workflow.run_all"]);
 
-/** Run a workflow request with busy / progress handling and reload the affected views. */
-async function run<M extends Method>(label: string, method: M, params: ParamsOf<M>, reload: Reload): Promise<boolean> {
+/**
+ * Run a workflow request with busy / progress handling and reload the affected views. `handled` may
+ * consume an error (e.g. explain it in a warning) before the generic error dialog.
+ */
+async function run<M extends Method>(label: string, method: M, params: ParamsOf<M>, reload: Reload, handled?: (err: unknown) => boolean): Promise<boolean> {
   if (get().busy) return false;
   set({ busy: label, progress: { label, fraction: null }, statusMessage: `${label}…` });
   const started = performance.now();
@@ -271,7 +274,7 @@ Continue with physical dose only? The plan's biological model is set to "none".`
       });
       return false;
     }
-    reportError(label, err);
+    if (!handled?.(err)) reportError(label, err);
     return false;
   } finally {
     set({ busy: null, progress: null });

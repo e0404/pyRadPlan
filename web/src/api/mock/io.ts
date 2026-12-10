@@ -46,9 +46,12 @@ export function mockRuntime(): MockRuntime {
 // Capabilities
 // ---------------------------------------------------------------------------
 
+/** Uploaded DICOM files awaiting `data.import_dicom`, per session. */
+const mockDicomUploads = new WeakMap<MockSession, { structs: string[]; doses: string[]; compressed: boolean }>();
+
 export const BROWSER_REASONS = {
   image_file_io: "Image files need SimpleITK file IO, which the browser runtime does not provide.",
-  dicom_import: "DICOM CT and dose import need SimpleITK file IO, which the browser runtime does not provide.",
+  dicom_import: "DICOM import needs pydicom, which is not installed.",
   ai: "The AI features need pydantic_ai, which is not installed in the browser runtime.",
   ipopt: "IPOPT (ipyopt) is not available in the browser runtime.",
   gpu: "The browser runtime has no GPU array backend.",
@@ -66,7 +69,8 @@ export function mockCapabilities(runtime: MockRuntime): Capabilities {
   const web = runtime === "pyodide";
   const features: Capabilities["features"] = {
     image_file_io: { available: !web, reason: web ? BROWSER_REASONS.image_file_io : null },
-    dicom_import: { available: !web, reason: web ? BROWSER_REASONS.dicom_import : null },
+    // The DICOM import reads everything with pydicom, in the browser too.
+    dicom_import: { available: true, reason: null },
     dicom_export: { available: true, reason: null },
     pickle_load: { available: !web, reason: web ? BROWSER_REASONS.pickle_load : null },
     ai: { available: !web, reason: web ? BROWSER_REASONS.ai : null },
@@ -677,6 +681,63 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
         throw new MethodError("ValueError", `Unsupported file type: ${filename}`);
       }
       return ctx.fallback();
+    },
+
+    // The mock reads no DICOM: the file names decide the catalog, an import loads TG119.
+    "data.scan_dicom": (params, ctx) => {
+      const s = ctx.session();
+      const files = (params.files as Array<{ name?: string }> | undefined) ?? [];
+      const names = files.map((f) => String(f.name ?? "").split(/[\\/]/).pop() ?? "");
+      return ctx.run(s, "Scanning DICOM files", async () => {
+        ctx.progress(s, "Scanning DICOM files", null);
+        await ctx.sleep(150);
+        const dicom = names.filter((n) => /\.dcm$/i.test(n));
+        const structs = dicom.filter((n) => /rtstruct|seg/i.test(n));
+        const doses = dicom.filter((n) => /rtdose/i.test(n));
+        const slices = dicom.filter((n) => !structs.includes(n) && !doses.includes(n) && !/rtplan/i.test(n));
+        if (!slices.length && !structs.length && !doses.length) {
+          throw precondition("No DICOM CT series, structure set or dose was found in the uploaded files", "no_dicom");
+        }
+        mockDicomUploads.set(s, { structs, doses, compressed: slices.some((n) => /jpeg/i.test(n)) });
+        return {
+          series: slices.length ? [{ series_uid: "1.2.826.0.1.3680043.8.498.1", description: "Mock CT", num_slices: slices.length }] : [],
+          structs: structs.map((file) => ({ file, modality: "RTSTRUCT", label: "Mock structures", structure_names: ["Core", "OuterTarget", "BODY"] })),
+          doses: doses.map((file) => ({ file, summation: "PLAN", description: "physical dose" })),
+        };
+      });
+    },
+
+    "data.import_dicom": (params, ctx) => {
+      const s = ctx.session();
+      const upload = mockDicomUploads.get(s);
+      if (!upload) throw precondition("No DICOM folder was uploaded; scan one first", "no_dicom_upload");
+      mockDicomUploads.delete(s);
+      for (const key of ["struct_file", "dose_file"] as const) {
+        const file = params[key];
+        if (file != null && ![...upload.structs, ...upload.doses].includes(String(file))) {
+          throw new MethodError("ValueError", `'${String(file)}' is not a file of the uploaded DICOM folder`);
+        }
+      }
+      return ctx.run(s, "Importing DICOM data", async () => {
+        ctx.progress(s, "Importing DICOM", null);
+        await ctx.sleep(300);
+        // CT slices named "*jpeg*" stand in for compressed pixel data without a decoder.
+        if (upload.compressed) {
+          throw precondition(
+            "CT_0001.dcm is compressed (JPEG Lossless), and no installed decoder reads it. The web version reads uncompressed and RLE DICOM only: decompress the files first (e.g. `gdcmconv --raw`) or import them in the desktop version.",
+            "dicom_decoder_missing",
+          );
+        }
+        ctx.loadPhantom(s, "TG119");
+        if (params.load_dose !== false && upload.doses.length) addMockDoseResult(s, "imported");
+        ctx.log(s, "info", "Mock backend: the DICOM import stands in the TG119 phantom");
+        return ctx.publish(s);
+      });
+    },
+
+    "data.discard_dicom": (_params, ctx) => {
+      mockDicomUploads.delete(ctx.session());
+      return {};
     },
 
     "data.load_dij": (params, ctx) => {

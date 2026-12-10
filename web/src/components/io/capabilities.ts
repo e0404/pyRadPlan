@@ -39,10 +39,10 @@ export function isImageFile(name: string): boolean {
   return IMAGE_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
-/** `accept` attribute of the Load File picker: every extension an available format reads. */
+/** `accept` attribute of the Load File picker: every extension an available format reads (DICOM is a folder: Load Folder). */
 export function loadAccept(info: AppInfo | null | undefined): string {
   const extensions = importFormats(info)
-    .filter((f) => f.available)
+    .filter((f) => f.available && f.format !== "dcm")
     .flatMap((f) => f.extensions);
   return [...new Set(extensions)].join(",");
 }
@@ -53,4 +53,19 @@ export function structureFormatOf(format: ExportFormat): "rtstruct" | "seg" | "l
   if (explicit === "seg" || explicit === "rtstruct" || explicit === "layers") return explicit;
   if (format.format !== "dcm" || format.object !== "cst") return undefined;
   return /\bseg\b/i.test(format.label) ? "seg" : "rtstruct";
+}
+
+export const FOLDER_IMPORT_TIP = "Import a folder of DICOM data (CT series, structure set and dose)";
+
+/**
+ * Load Folder (menu and Workflow widget): DICOM folders through `data.scan_dicom` /
+ * `data.import_dicom` when the backend offers them. Image folders (CT + binary masks) need
+ * methods the protocol does not have yet.
+ */
+export function folderImport(info: AppInfo | null | undefined): FeatureStatus {
+  if (info?.methods && !info.methods.includes("data.scan_dicom")) {
+    return { available: false, reason: "This backend cannot import folders." };
+  }
+  const dicom = feature(info, "dicom_import");
+  return dicom.available ? { available: true, reason: null } : dicom;
 }

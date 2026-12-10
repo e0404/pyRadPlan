@@ -93,7 +93,9 @@ def shim_run():
 
 def test_capabilities_detect_the_missing_image_io(shim_run):
     features = shim_run["features"]
-    assert not features["image_file_io"] and not features["dicom_import"]
+    assert not features["image_file_io"]
+    # The DICOM import reads with pydicom only, so it works under the stand-in.
+    assert features["dicom_import"]
     export = shim_run["export"]
     for obj in ("cst", "result"):
         for fmt in ("nifti", "nrrd", "meta"):
@@ -112,7 +114,7 @@ def test_capabilities_detect_the_missing_image_io(shim_run):
         assert export[key] is True, key
     imports = shim_run["import"]
     assert imports["mat"] and imports["npz"] and imports["pickle"]
-    assert not imports["nifti"] and not imports["dcm"]
+    assert not imports["nifti"] and imports["dcm"]
 
 
 def test_browser_formats_save_and_image_formats_are_refused(shim_run):
