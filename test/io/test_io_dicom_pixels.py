@@ -1,5 +1,6 @@
 """The pydicom pixel reader of the DICOM import against SimpleITK's GDCM reader."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -82,7 +83,9 @@ def series(tmp_path_factory):
 def test_sort_slices_matches_gdcm(series):
     files = [str(f) for f in series]
     expected = sitk.ImageSeriesReader.GetGDCMSeriesFileNames(str(Path(files[0]).parent))
-    assert tuple(sort_slices(sorted(files))) == expected
+    # GDCM joins folder and file with "/" on Windows too; compare the files, not the spelling.
+    normalized = [os.path.normpath(f) for f in expected]
+    assert [os.path.normpath(f) for f in sort_slices(sorted(files))] == normalized
 
 
 @pytest.mark.parametrize("reverse", [False, True])
