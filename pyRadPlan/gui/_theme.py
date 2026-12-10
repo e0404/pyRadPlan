@@ -157,7 +157,14 @@ QLineEdit:disabled, QAbstractSpinBox:disabled, QComboBox:disabled {{
 }}
 /* Reserve space independently of native Windows 11's side-by-side spin buttons. */
 QAbstractSpinBox {{
-    padding-right: 3px;
+    padding: 0;
+}}
+/* Qt 6.11.3 stopped applying the spin box padding to its editor, which then ran under the
+   buttons; the editor's own padding keeps the text clear of them with every Qt version. */
+QAbstractSpinBox > QLineEdit {{
+    padding: 0 4px;
+    border: none;
+    background: transparent;
 }}
 QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{
     subcontrol-origin: border;
