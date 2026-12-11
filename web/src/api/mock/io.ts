@@ -22,6 +22,11 @@ import type {
   BaseDataKind,
   BaseDataList,
   BaseDataRow,
+  ExportChoice,
+  ExportDose,
+  ExportKind,
+  ExportKindSpec,
+  ExportPart,
   LicenseDetail,
   LicenseRow,
   SettingsSection,
@@ -61,6 +66,7 @@ export const BROWSER_REASONS = {
   open_folder: "A browser cannot open folders on your computer.",
   host_paths: "Folders of the host computer are not visible in the browser.",
   base_data_persistence: "Base data added in the browser lasts until the page is closed.",
+  binary_export: "Binary images need SimpleITK file IO (WriteImage), which the browser runtime does not provide.",
   pickle_load:
     "Loading a pickle runs code from the file, which could read the data in this page; it is disabled in the browser. Use .mat or .npz instead",
 } as const;
@@ -525,6 +531,96 @@ const EXPORT_SIZE = 64;
 /** File name stem of a component key: the `/` after a result name is no file name character. */
 const fileStem = (key: string) => key.replace(/\//g, "_");
 
+/** `export.options` from the mock state (the real ones come from `pyRadPlan.app._export`). */
+export function mockExportKinds(state: SessionState, web: boolean): ExportKindSpec[] {
+  const part = (id: string, label: string, reason: string | null, locked = false): ExportPart => ({
+    id,
+    label,
+    available: reason === null,
+    reason,
+    default: reason === null,
+    locked: locked && reason === null,
+  });
+  const choice = (value: string, label: string, reason: string | null = null): ExportChoice => ({ value, label, available: reason === null, reason });
+  const active = state.results?.active ?? "current";
+  const doses = (dicom: boolean): ExportDose[] =>
+    (state.results?.groups ?? []).flatMap((g) =>
+      g.components
+        .filter((c) => c.kind === "full" && (!dicom || /^(physical_dose|rbe_x_dose)$/.test(g.base)))
+        .map((c) => ({ key: c.key, label: `${g.meta_label} (${g.tag || active})`, result: g.tag || active })),
+    );
+  const noCt = state.has.ct ? null : "Load a CT first";
+  const dicomDoses = doses(true);
+  const allDoses = doses(false);
+  return [
+    {
+      kind: "dicom",
+      label: "DICOM",
+      description: "CT, structures, RT plan and doses as DICOM, for planning systems and viewers",
+      available: noCt === null,
+      reason: noCt,
+      parts: [
+        part("ct", "CT series", state.has.ct ? null : "No CT"),
+        part("cst", "Structure set", state.has.cst ? null : "No structure set"),
+        part("plan", `RT plan (${active})`, state.has.pln && state.has.stf ? null : "Needs a plan with steering information (Calc. Dose Influence)"),
+        part("doses", "Doses (RTDOSE)", dicomDoses.length ? null : "No physical or RBE-weighted dose in the results"),
+      ],
+      doses: dicomDoses,
+      options: [
+        { id: "structure_format", label: "Structures as", type: "choice", value: "rtstruct", choices: [choice("rtstruct", "RTSTRUCT (contours)"), choice("seg", "SEG (masks)")] },
+        { id: "dvh", label: "Add DVHs to the RTDOSE files", type: "bool", value: false, tooltip: "Needs the structure set as RTSTRUCT in the same export" },
+        { id: "anonymize", label: "Anonymize", type: "bool", value: false, tooltip: "Replace the patient identifiers and generate new study UIDs" },
+      ],
+    },
+    {
+      kind: "binary",
+      label: "Binary images",
+      description: "CT, one mask per structure and doses as image files (NIfTI, NRRD, MetaImage)",
+      available: !web && noCt === null,
+      reason: web ? BROWSER_REASONS.binary_export : noCt,
+      parts: [
+        part("ct", "CT image", state.has.ct ? null : "No CT"),
+        part("cst", "Structure masks (one file per structure)", state.has.cst ? null : "No structure set"),
+        part("doses", "Doses", allDoses.length ? null : "No dose in the results"),
+      ],
+      doses: allDoses,
+      options: [{ id: "format", label: "Image format", type: "choice", value: "nifti", choices: [choice("nifti", "NIfTI (*.nii.gz)"), choice("nrrd", "NRRD (*.nrrd)"), choice("meta", "MetaImage (*.mha)")] }],
+    },
+    {
+      kind: "workspace",
+      label: "Workspace",
+      description: "pyRadPlan objects in one file, to continue working later",
+      available: noCt === null,
+      reason: noCt,
+      parts: [
+        part("ct", "CT", state.has.ct ? null : "No CT", true),
+        part("cst", "Structures and objectives", state.has.cst ? null : "No structure set"),
+        part("pln", "Plan", state.has.pln ? null : "No plan"),
+        part("dij", "Steering information and dose influence", state.has.stf || state.has.dij ? null : "No steering information or dose influence"),
+        part("results", "Results", state.results?.names.length || state.has.result ? null : "No result"),
+      ],
+      doses: [],
+      options: [{ id: "format", label: "Format", type: "choice", value: "hdf5", choices: [choice("hdf5", "pyRadPlan workspace, HDF5 (*.h5)"), choice("pickle", "pyRadPlan workspace, pickle (*.pkl)")] }],
+    },
+  ];
+}
+
+function mockExportFiles(kind: ExportKind, parts: string[], doses: string[], options: Record<string, unknown>): string[] {
+  const files: string[] = [];
+  if (kind === "binary") {
+    const ext = options.format === "nrrd" ? ".nrrd" : options.format === "meta" ? ".mha" : ".nii.gz";
+    if (parts.includes("ct")) files.push(`ct${ext}`);
+    if (parts.includes("cst")) files.push(...["Core", "OuterTarget", "BODY"].map((n) => `masks/${n}${ext}`));
+    files.push(...doses.map((d) => `doses/${d.replace(/\//g, "_")}${ext}`));
+    return files;
+  }
+  if (parts.includes("ct")) files.push("CT_0001.dcm");
+  if (parts.includes("cst")) files.push(options.structure_format === "seg" ? "SEG.dcm" : "RTSTRUCT.dcm");
+  if (parts.includes("plan")) files.push("RTPLAN.dcm");
+  for (const key of doses) files.push(key.includes("/") ? `${key.split("/")[0]}/RTDOSE_${key.split("/")[1]}.dcm` : `RTDOSE_${key}.dcm`);
+  return files;
+}
+
 function exportPayload(
   object: string,
   format: string,
@@ -794,6 +890,41 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
           data: ndarray(payload.data, [payload.data.length]),
           ...(payload.files ? { files: payload.files } : {}),
         };
+      });
+    },
+
+    "export.options": (_params, ctx) => ({ kinds: mockExportKinds(ctx.state(ctx.session()), web) }),
+
+    "export.bundle": (params, ctx) => {
+      const s = ctx.session();
+      const kind = String(params.kind ?? "") as ExportKind;
+      const spec = mockExportKinds(ctx.state(s), web).find((k) => k.kind === kind);
+      if (!spec) throw new MethodError("ValueError", `Unknown export kind '${kind}'`);
+      if (!spec.available) throw precondition(`Cannot export ${spec.label}: ${spec.reason}`, "not_available");
+      const parts = [...new Set((params.parts as string[] | undefined) ?? [])];
+      for (const id of parts) {
+        const part = spec.parts.find((p) => p.id === id);
+        if (!part) throw new MethodError("ValueError", `Unknown parts ['${id}'] for ${kind}`);
+        if (!part.available) throw precondition(`Cannot export ${part.label}: ${part.reason}`, "not_available");
+      }
+      for (const part of spec.parts) if (part.locked && !parts.includes(part.id)) parts.push(part.id);
+      const doses = parts.includes("doses") ? ((params.doses as string[] | undefined) ?? spec.doses.map((d) => d.key)) : [];
+      if (!parts.filter((p) => p !== "doses" || doses.length).length) throw precondition("Select at least one part to export", "no_data");
+      const options = { ...Object.fromEntries(spec.options.map((o) => [o.id, o.value])), ...((params.options as Record<string, unknown>) ?? {}) };
+      return ctx.run(s, `Exporting ${spec.label}`, async () => {
+        ctx.progress(s, `Exporting ${spec.label}`, null);
+        await ctx.sleep(150);
+        const base = (params.basename as string | undefined) ?? kind;
+        let payload: { filename: string; mime: string; data: Uint8Array; files?: string[] };
+        if (kind === "workspace") {
+          const ext = options.format === "pickle" ? ".pkl" : ".h5";
+          payload = { filename: `${(params.basename as string | undefined) ?? "workspace"}${ext}`, mime: "application/octet-stream", data: matFile(`mock workspace ${parts.join(", ")}`) };
+        } else {
+          const files = mockExportFiles(kind, parts, doses, options);
+          payload = { filename: `${base}.zip`, mime: "application/zip", data: zip(files.map((name) => ({ name, data: dicomFile(`mock ${name}`) }))), files };
+        }
+        ctx.log(s, "info", `Exported ${spec.label} as ${payload.filename}`);
+        return { filename: payload.filename, mime: payload.mime, data: ndarray(payload.data, [payload.data.length]), ...(payload.files ? { files: payload.files } : {}) };
       });
     },
 

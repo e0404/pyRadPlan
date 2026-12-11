@@ -713,6 +713,11 @@ class Session(SessionEditorsMixin):
 
         return prepare_save_path(self, **params)
 
+    def _prepare_export_path(self, **params: Any) -> Operation:
+        from ._export import prepare_export_path  # noqa: PLC0415
+
+        return prepare_export_path(self, **params)
+
     def _prepare_import_image(self, **params: Any) -> Operation:
         from ._io import prepare_import_image  # noqa: PLC0415
 

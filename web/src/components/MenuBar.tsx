@@ -5,6 +5,7 @@ import {
   chooseAndAddBaseData,
   chooseAndLoadFile,
   chooseAndLoadFolder,
+  exportKind,
   chooseUiMode,
   installWindowHooks,
   refreshPhantoms,
@@ -145,6 +146,8 @@ export function MenuBar() {
   const handlers: Record<string, (arg?: string) => void> = {
     loadFile: () => void chooseAndLoadFile(),
     loadFolder: () => void chooseAndLoadFolder(),
+    exportDicom: () => void exportKind("dicom"),
+    exportBinary: () => void exportKind("binary"),
     loadPhantom: (name) => name && void actions.loadPhantom(name),
     savePlan: () => void savePlan(),
     saveDij: () => void saveDij(),

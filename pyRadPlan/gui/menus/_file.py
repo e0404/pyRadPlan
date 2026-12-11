@@ -165,6 +165,14 @@ class FileMenu(QMenu):
         self.addSeparator()
         self._act_save = self.addAction("Save Workspace…")
         self._act_save.triggered.connect(self._wf.save_workspace)
+        self._act_export_dicom = self.addAction("Export DICOM…")
+        self._act_export_dicom.setToolTip("CT, structures, RT plan and doses as DICOM")
+        self._act_export_dicom.triggered.connect(self._wf.export_dicom)
+        self._act_export_binary = self.addAction("Export Binary…")
+        self._act_export_binary.setToolTip(
+            "CT, one mask per structure and doses as image files (NIfTI, NRRD, MetaImage)"
+        )
+        self._act_export_binary.triggered.connect(self._wf.export_binary)
 
         self.addSeparator()
         self._ui_mode_menu = self.addMenu("UI Mode")
@@ -215,6 +223,8 @@ class FileMenu(QMenu):
         self._act_save_cst.setEnabled(self._ws.has("cst"))
         self._act_save_result.setEnabled(bool(self._ws.results))
         self._act_save.setEnabled(self._ws.has("ct"))
+        self._act_export_dicom.setEnabled(self._ws.has("ct"))
+        self._act_export_binary.setEnabled(self._ws.has("ct"))
 
     def _rebuild_phantom_menu(self) -> None:
         """List the phantoms of all phantom folders, grouped by source (see list_phantoms)."""

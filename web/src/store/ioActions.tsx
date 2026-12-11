@@ -5,10 +5,11 @@
  */
 import { BackendError, type ExportFormat, type ExportObject, type SessionState } from "../api";
 import { ndarray } from "../api/codec";
-import type { BaseDataKind, BaseDataAddResult, ExportSaveParams, LoadKind } from "../api/protocol/io";
+import type { BaseDataKind, BaseDataAddResult, ExportKind, ExportKindSpec, ExportSaveParams, LoadKind } from "../api/protocol/io";
 import { exportFormats, feature, isImageFile, loadAccept, structureFormatOf, unavailableImport } from "../components/io/capabilities";
 import { describeDownload, downloadFile } from "../components/io/download";
 import { askImportDicom } from "../components/io/DicomImportDialog";
+import { askExportKind, askExportParts } from "../components/io/ExportDialogs";
 import { askImportImage } from "../components/io/ImportImageDialog";
 import { canSave } from "../components/io/menuModel";
 import { askYesNo, messageBox, promptText, showCritical, showInfo, showWarning } from "../components/io/messageBox";
@@ -376,6 +377,53 @@ export async function saveWorkspace(): Promise<boolean> {
   if (!(await resolvePendingChanges(title))) return false;
   const choice = await askSaveFile({ title, formats: formatsFor("workspace"), basename: "workspace" });
   return choice ? performSave(title, { object: "workspace", format: choice.format.format, basename: choice.basename }) : false;
+}
+
+// ---------------------------------------------------------------------------
+// Export (Qt `WorkflowWidget.export` / `export_kind`): DICOM, binary images, workspace
+// ---------------------------------------------------------------------------
+
+async function exportKinds(title: string): Promise<ExportKindSpec[] | null> {
+  try {
+    return (await call("export.options", {})).kinds;
+  } catch (err) {
+    reportError(title, err);
+    return null;
+  }
+}
+
+/** The workflow's Export…: ask what to export, then {@link exportKind}. */
+export async function exportPatient(): Promise<boolean> {
+  const kinds = await exportKinds("Export");
+  if (!kinds) return false;
+  const kind = await askExportKind(kinds);
+  return kind ? exportKind(kind, kinds) : false;
+}
+
+/** File > Export DICOM… / Export Binary…, and the second step of Export…: parts, then download. */
+export async function exportKind(kind: ExportKind, known?: ExportKindSpec[]): Promise<boolean> {
+  const kinds = known ?? (await exportKinds("Export"));
+  const spec = kinds?.find((k) => k.kind === kind);
+  if (!spec) return false;
+  const title = `Export ${spec.label}`;
+  if (!spec.available) {
+    await showWarning(title, `Not available: ${spec.reason}`);
+    return false;
+  }
+  // The plan form's edits belong to the exported plan (as for Save Workspace).
+  if (!(await resolvePendingChanges(title))) return false;
+  const choice = await askExportParts(spec);
+  if (!choice) return false;
+  const out = await runIo(title, async () => {
+    const result = await call("export.bundle", { ...choice.selection, basename: choice.basename });
+    return { result, saved: downloadFile(result) };
+  });
+  if (!out.ok) return false;
+  const text = describeDownload(out.value.result, out.value.saved);
+  log("info", `${title}: saved ${text}`);
+  useApp.setState({ statusMessage: `${title}: saved ${text}` });
+  void showInfo(title, `Saved:\n${text}`, "saved-dialog");
+  return true;
 }
 
 // ---------------------------------------------------------------------------

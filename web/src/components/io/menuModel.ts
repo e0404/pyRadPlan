@@ -74,6 +74,9 @@ export const START_HINT_TIP = "Start here: open an example phantom, e.g. TG119";
 
 const sep = (id: string): MenuSeparator => ({ kind: "separator", id });
 
+/** Whether the backend serves *method* (a backend that lists no methods serves all). */
+const hasMethod = (info: AppInfo | null | undefined, method: string) => !info?.methods || info.methods.includes(method);
+
 const item = (
   id: string,
   label: string,
@@ -136,6 +139,7 @@ export function buildMenus(input: MenuInput): MenuDefinition[] {
   const { info, state, busy } = input;
   const idle = state !== null && busy === null;
   const folder = folderImport(info);
+  const imageIo = feature(info, "image_file_io");
   const openFolder = feature(info, "open_folder");
   const startHint = state !== null && !state.has.ct;
 
@@ -181,6 +185,14 @@ export function buildMenus(input: MenuInput): MenuDefinition[] {
       ...saveItems.slice(0, 4),
       sep("sep-workspace"),
       saveItems[4],
+      item("export_dicom", "Export DICOM…", "exportDicom", {
+        enabled: idle && Boolean(state?.has.ct) && hasMethod(info, "export.bundle"),
+        tooltip: "CT, structures, RT plan and doses as DICOM",
+      }),
+      item("export_binary", "Export Binary…", "exportBinary", {
+        enabled: idle && Boolean(state?.has.ct) && hasMethod(info, "export.bundle") && imageIo.available,
+        tooltip: withReason("CT, one mask per structure and doses as image files (NIfTI, NRRD, MetaImage)", imageIo.reason),
+      }),
       sep("sep-ui-mode"),
       {
         kind: "submenu",

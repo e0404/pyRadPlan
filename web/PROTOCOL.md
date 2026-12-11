@@ -929,3 +929,14 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
     `pyRadPlan/io/dicom/_pixels.py`), so `capabilities.features.dicom_import` is available in
     the browser too; compressed pixel data needs a pydicom plugin, which the browser lacks
     (uncompressed and RLE work).
+33. 2026-12-11 (export): **added** the Export dialogs of both GUIs (workflow Export…, File >
+    Export DICOM… / Export Binary…), on `pyRadPlan.app._export`; Qt writes with the session
+    action `export_path`.
+
+    | Method | Cost | Params | Result |
+    |---|---|---|---|
+    | `export.options` | read | `{}` | `{kinds: [{kind: "dicom" \| "binary" \| "workspace", label, description, available, reason, parts: [{id, label, available, reason, default, locked}], doses: [{key, label, result}], options: [{id, label, type: "bool", value, tooltip?} \| {id, label, type: "choice", value, choices: [{value, label, available, reason}]}]}]}` from the session's state. Parts: DICOM `ct`, `cst`, `plan` (RT plan of the active result), `doses` (physical and RBE-weighted doses of all results); binary `ct`, `cst` (one mask per structure), `doses`; workspace `ct` (locked), `cst`, `pln`, `dij` (steering information and dose influence), `results`. Options: DICOM `structure_format` (`rtstruct` \| `seg`), `dvh`, `anonymize`; binary `format` (`nifti` \| `nrrd` \| `meta`); workspace `format` (`hdf5` \| `pickle`) |
+    | `export.bundle` | long | `{kind, parts: string[], doses?: string[] (default: all offered), options?: {...}, basename?}` | `FileResult`: a zip (DICOM, binary) or the workspace file. `PreconditionError(code="not_available")` for an unavailable kind, part or choice, `code="no_data"` without a part to export; `ValueError` for unknown parts, doses or options |
+
+    In the browser the binary kind is unavailable (no SimpleITK `WriteImage`); DICOM and
+    workspace exports work.
