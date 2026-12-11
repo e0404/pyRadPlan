@@ -336,7 +336,7 @@ export const actions = {
 
   async loadFile(file: File): Promise<boolean> {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    log("info", `Uploading ${file.name} (${(bytes.length / 1024).toFixed(0)} KiB)`);
+    log("info", `Reading ${file.name} (${(bytes.length / 1024).toFixed(0)} KiB) into the Python runtime of this browser tab`);
     return run(`Loading ${file.name}`, "data.load_file", { filename: file.name, data: ndarray(bytes, [bytes.length]) }, "data");
   },
 

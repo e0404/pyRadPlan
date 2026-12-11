@@ -6,7 +6,7 @@
 import type { AppInfo, ExportObject, SessionState } from "../../api";
 import type { PhantomListing } from "../../store/ioStore";
 import { UI_MODES, UI_MODE_TIPS, type UiMode } from "../../store/uiMode";
-import { exportBlockedReason, feature, FOLDER_IMPORT_TIP, folderImport } from "./capabilities";
+import { exportBlockedReason, feature, FOLDER_IMPORT_TIP, folderImport, LOAD_FILE_TIP } from "./capabilities";
 
 export interface MenuItem {
   kind: "item";
@@ -175,7 +175,7 @@ export function buildMenus(input: MenuInput): MenuDefinition[] {
     enabled: busy === null,
     highlight: startHint,
     entries: [
-      item("load_file", "Load File…", "loadFile", { enabled: idle }),
+      item("load_file", "Load File…", "loadFile", { enabled: idle, tooltip: LOAD_FILE_TIP }),
       item("load_folder", "Load Folder…", "loadFolder", {
         enabled: idle && folder.available,
         tooltip: withReason(FOLDER_IMPORT_TIP, folder.reason),

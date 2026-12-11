@@ -55,7 +55,9 @@ export function structureFormatOf(format: ExportFormat): "rtstruct" | "seg" | "l
   return /\bseg\b/i.test(format.label) ? "seg" : "rtstruct";
 }
 
-export const FOLDER_IMPORT_TIP = "Import a folder of DICOM data (CT series, structure set and dose)";
+export const FOLDER_IMPORT_TIP = "Import a folder of DICOM data (CT series, structure set and dose). The files are read locally in this browser; nothing is sent to a server.";
+
+export const LOAD_FILE_TIP = "Load a patient file (.mat, .npz, .h5). It is read locally in this browser; nothing is sent to a server.";
 
 /**
  * Load Folder (menu and Workflow widget): DICOM folders through `data.scan_dicom` /

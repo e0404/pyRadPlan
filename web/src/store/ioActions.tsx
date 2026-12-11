@@ -8,7 +8,7 @@ import { ndarray } from "../api/codec";
 import type { BaseDataKind, BaseDataAddResult, ExportKind, ExportKindSpec, ExportSaveParams, LoadKind } from "../api/protocol/io";
 import { exportFormats, feature, isImageFile, loadAccept, structureFormatOf, unavailableImport } from "../components/io/capabilities";
 import { describeDownload, downloadFile } from "../components/io/download";
-import { askImportDicom } from "../components/io/DicomImportDialog";
+import { askImportDicom, askLocalFolder } from "../components/io/DicomImportDialog";
 import { askExportKind, askExportParts } from "../components/io/ExportDialogs";
 import { askImportImage } from "../components/io/ImportImageDialog";
 import { canSave } from "../components/io/menuModel";
@@ -105,7 +105,7 @@ export async function loadFile(file: File): Promise<boolean> {
     name = choice.name;
   }
   const data = await fileBytes(file);
-  log("info", `Uploading ${file.name} (${(data.data.length / 1024).toFixed(0)} KiB)`);
+  log("info", `Reading ${file.name} (${(data.data.length / 1024).toFixed(0)} KiB) into the Python runtime of this browser tab`);
   return storeInternals.run(
     `Loading ${file.name}`,
     "data.load_file",
@@ -181,7 +181,7 @@ export async function loadDicomFolder(files: File[]): Promise<boolean> {
         return null;
       }
       const mib = upload.reduce((sum, f) => sum + f.data.data.length, 0) / 1024 ** 2;
-      log("info", `Uploading ${upload.length} DICOM file(s) (${mib.toFixed(1)} MiB)`);
+      log("info", `Reading ${upload.length} DICOM file(s) (${mib.toFixed(1)} MiB) into the Python runtime of this browser tab`);
       return call("data.scan_dicom", { files: upload });
     },
     (err) => (noDicom = err instanceof BackendError && err.code === "no_dicom"),
@@ -214,9 +214,23 @@ export async function loadDicomFolder(files: File[]): Promise<boolean> {
   });
 }
 
-/** The File menu / Load Folder button: folder chooser, then {@link loadDicomFolder}. */
+let localFolderNoticeShown = false;
+
+/**
+ * The File menu / Load Folder button: folder chooser, then {@link loadDicomFolder}. The first time
+ * in a tab, a note says that the files stay in the browser before the browser asks to "upload"
+ * them (its own wording for letting the page read a folder).
+ */
 export async function chooseAndLoadFolder(): Promise<boolean> {
-  const files = await pickFolder();
+  let files: File[];
+  if (localFolderNoticeShown) {
+    files = await pickFolder();
+  } else {
+    const picked = await askLocalFolder(pickFolder);
+    if (picked === null) return false;
+    localFolderNoticeShown = true;
+    files = await picked.files;
+  }
   return files.length ? loadDicomFolder(files) : false;
 }
 

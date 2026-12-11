@@ -55,6 +55,9 @@ function DicomImportView(props: { catalog: DicomCatalog; close: (value: DicomSel
         </>
       }
     >
+      <div className="dim" data-testid="dicom-local-note">
+        {LOCAL_READ_NOTE}
+      </div>
       <div className="form-rows">
         <label htmlFor="dicom-series">CT series:</label>
         <select id="dicom-series" value={series} data-testid="dicom-series" onChange={(e) => setSeries(e.currentTarget.value)}>
@@ -86,6 +89,48 @@ function DicomImportView(props: { catalog: DicomCatalog; close: (value: DicomSel
       </div>
     </Dialog>
   );
+}
+
+/** Shown in the Import DICOM dialog: the scanned files never left the browser. */
+export const LOCAL_READ_NOTE = "The files were read locally in this browser tab. Nothing has been sent to a server.";
+
+function LocalFolderView(props: { pick: () => Promise<File[]>; close: (value: PickedFolder | null) => void; isTop: () => boolean }) {
+  return (
+    <Dialog
+      title="Load DICOM Folder"
+      testId="local-folder-notice"
+      onClose={() => props.isTop() && props.close(null)}
+      buttons={
+        <>
+          {/* The picker opens in this click handler: browsers open file choosers on user gestures only. */}
+          <button className="btn primary" data-testid="local-folder-choose" onClick={() => props.close({ files: props.pick() })}>
+            Choose Folder…
+          </button>
+          <button className="btn" data-testid="local-folder-cancel" onClick={() => props.close(null)}>
+            Cancel
+          </button>
+        </>
+      }
+    >
+      <p>
+        The DICOM files are loaded <b>locally into this browser tab</b>. They stay on your computer: nothing is sent to a server.
+      </p>
+      <p className="dim">
+        Your browser will next ask whether to &ldquo;upload&rdquo; the folder to this site. That is the browser&rsquo;s wording for letting this page read
+        the files; they are not transferred anywhere.
+      </p>
+    </Dialog>
+  );
+}
+
+/** The picker opened from the note: its files arrive once the user has chosen a folder. */
+export interface PickedFolder {
+  files: Promise<File[]>;
+}
+
+/** The note before the folder picker; `null` when cancelled. */
+export function askLocalFolder(pick: () => Promise<File[]>): Promise<PickedFolder | null> {
+  return showDialog<PickedFolder | null>(({ close, isTop }) => <LocalFolderView pick={pick} close={close} isTop={isTop} />);
 }
 
 export function askImportDicom(catalog: DicomCatalog): Promise<DicomSelection | null> {
