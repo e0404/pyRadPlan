@@ -66,8 +66,9 @@ about 55 modules. It was the only real blocker.
 
 Reasoning: the stand-in got the whole pipeline running in hours and is testable against the real
 library. If the web version becomes a product, the internal image type is the clean end state, and
-the stand-in's tests document the semantics it has to keep. itk-wasm is the likely route for DICOM
-import in the browser.
+the stand-in's tests document the semantics it has to keep. DICOM import needed no image IO in the
+end: pyRadPlan reads DICOM pixel data with pydicom on every platform (itk-wasm was evaluated and
+dropped, see `web/pyodide/FINDINGS.md`).
 
 ### 2. Packaging: wheel with `deps=False` and a pinned dependency list
 
@@ -179,7 +180,7 @@ port to WebGPU later.
    from about 71 MB to about 43 MB).
 3. Done: the Qt GUI runs on `pyRadPlan.app`, so both frontends share one implementation.
 4. Done: `.github/workflows/web.yml` runs the stand-in tests, a Pyodide smoke run and the frontend tests.
-5. Browser file import: `.mat` first, then DICOM via itk-wasm or pydicom-only readers.
+5. Done: browser file import (`.mat`, `.npz`, HDF5) and DICOM folders through Load Folder (pydicom).
 
 ## Round 2: full mimic of the Qt GUI (2026-11-19)
 

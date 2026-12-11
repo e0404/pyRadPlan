@@ -94,9 +94,10 @@ selections)`, `scan_dicom(directory)` (returns the importer and the catalog) and
 `import_voxelplan(importer, selection)` (the Voxelplan / KonRad folder import; the doses become
 results of their own and a failing plan is reported, not raised; `folder_kind` picks the import of
 a folder by the priority DICOM, Voxelplan, images). Loads put the user warnings of the importers
-into the loaded data (`LOAD_NOTES_KEY`), which the commit reports. They need SimpleITK file IO and refuse with
-`PreconditionError(code="not_available")` without it, e.g. under the Pyodide stand-in, where the
-capability flags report them unavailable. `load_path` reads a dose-only `.npz` as a bare dose, as
+into the loaded data (`LOAD_NOTES_KEY`), which the commit reports. Image imports need SimpleITK
+file IO and refuse with `PreconditionError(code="not_available")` without it; Voxelplan folder
+import is desktop-only. DICOM import uses pydicom and also works under the Pyodide stand-in,
+through the browser's folder-upload operations. `load_path` reads a dose-only `.npz` as a bare dose, as
 the upload does. The format tables (`EXPORT_FORMATS`, `import_formats()`) also give the Qt file
 dialog filters (`load_filter`, `export_filter`, `entry_for_filter`, `path_label`).
 
@@ -208,7 +209,8 @@ physical dose only and prepares again with `physical_only=True`, `invalid_refere
 `Operation.warnings` and are logged and shown in the status line before the run starts.
 Migrated: Calc. Dose Influence, Optimize, Recalculate Dose, phantom and file loads, Load Dij,
 Snapshot Result, the image / binary / DICOM imports (scan and load), every save and export
-(`save_path`, reported by the same "Saved:" box), the objectives table, VOI editor and colour
+(`save_path`, and `export_path` for the Export dialogs built from
+`pyRadPlan.app._export.export_options`, reported by the same "Saved:" box), the objectives table, VOI editor and colour
 edits, the tissue dialog. A save refused at prepare time (missing object, wrong file ending) shows
 the session's message in a warning box. The VOI editor is reachable while a calculation runs (the
 viewer stays enabled); its edit is kept with `call_when_idle` and written when the run ends,
@@ -394,9 +396,10 @@ notice in-place mutation of an image, which pyRadPlan code does not do to stored
 - The session refuses its own edits (`set_plan`, structure, tissue and objective edits,
   snapshots) while an operation runs, except the display edits (structure colour and
   visibility).
-- The native imports (`import_image`, `import_binary`, `scan_dicom` / `import_dicom`, `scan_voxelplan` / `import_voxelplan`) are session
-  operations but not protocol methods: `data.load_file` still refuses the image kinds and there is
-  no DICOM folder upload. Under Pyodide they would need SimpleITK file IO anyway.
+- The native imports are session operations using host paths. DICOM folder upload is available
+  through `data.scan_dicom`, `data.import_dicom` and `data.discard_dicom`, using the same importer.
+  Image and binary imports still need SimpleITK file IO, and Voxelplan folder import remains
+  desktop-only.
 - Qt-side logic left in `pyRadPlan/gui`: in the plan form the per-field dirty snapshot (`_capture_state`; the web's
   `captureState` is its twin), the couch / beam-count coupling, the widget-setting part of
   `_sync_from_workspace`; the Qt config forms are not rendered from `build_form` descriptors (both

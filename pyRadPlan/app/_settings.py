@@ -16,6 +16,7 @@ from typing import Any, Callable, Mapping, Optional
 
 from ._forms import build_form, jsonable, validate_values
 from ._io import (
+    dicom_import_missing,
     export_formats,
     import_formats,
     module_missing,
@@ -70,8 +71,7 @@ def feature_reasons(allow_pickle: bool = True) -> dict[str, Optional[str]]:
     pyodide = running_in_pyodide()
     return {
         "image_file_io": sitk_missing("ReadImage", "WriteImage"),
-        "dicom_import": sitk_missing("ImageSeriesReader", "ReadImage")
-        or module_missing("pydicom"),
+        "dicom_import": dicom_import_missing(),
         "dicom_export": module_missing("pydicom", "contourpy"),
         "ai": ai_disabled_reason(),
         "ipopt": IPOPT_DISABLED_REASON,

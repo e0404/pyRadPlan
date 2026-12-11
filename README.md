@@ -33,7 +33,7 @@ For headless environments (servers, compute clusters, CI) where the Qt runtime i
 pip install pyRadPlan
 ```
 
-Further optional extras (`[numba]`, `[matlab]`, `[octave]`, `[dev]`) are described in the documentation's [installation guide](https://pyradplan.readthedocs.io/en/latest/installation/#optional-extras).
+Further optional extras (`[dicom-codecs]` for compressed DICOM, `[numba]`, `[matlab]`, `[octave]`, `[dev]`) are described in the documentation's [installation guide](https://pyradplan.readthedocs.io/en/latest/installation/#optional-extras).
 
 ⚡ **Compute backends** ([docs](https://pyradplan.readthedocs.io/en/latest/installation/#gpu-alternate-compute-backends))**:** beyond [`numpy`](https://numpy.org/), pyRadPlan can use [`cupy`](https://cupy.dev/) (GPU), [`pytorch`](https://pytorch.org/) (CPU/GPU) and [`jax`](https://docs.jax.dev/) (CPU by default), available as the extras `[cupy]`, `[torch]` and `[jax]`. For GPU builds we recommend following the respective project's install instructions for your platform / CUDA version instead.
 

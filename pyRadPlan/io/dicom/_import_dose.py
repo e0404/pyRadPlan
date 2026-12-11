@@ -11,6 +11,8 @@ import SimpleITK as sitk
 
 from pyRadPlan.core import ProgressReporter
 
+from ._pixels import read_dose
+
 logger = logging.getLogger(__name__)
 
 #: ``DoseSummationType`` values that denote a per-beam (rather than plan-level)
@@ -79,8 +81,9 @@ def import_dose(
     """
     Read a DICOM RTDOSE file into a SimpleITK image (in Gy).
 
-    The raw pixel values are multiplied by ``DoseGridScaling`` since the GDCM
-    reader does not apply it automatically. If several RTDOSE files are passed,
+    Read with pydicom (:func:`~pyRadPlan.io.dicom._pixels.read_dose`), which applies
+    ``DoseGridScaling`` and places the frames by ``GridFrameOffsetVector``. If several
+    RTDOSE files are passed,
     the plan-level physical dose is selected (see :func:`_select_dose_file`).
 
     Parameters
@@ -111,13 +114,7 @@ def import_dose(
         dose_file = dose_files[0] if len(dose_files) == 1 else _select_dose_file(dose_files)
         logger.info("Reading RTDOSE %s.", os.path.basename(os.fspath(dose_file)))
 
-        image = sitk.ReadImage(dose_file)
-        image = sitk.Cast(image, sitk.sitkFloat32)
-
-        ds = pydicom.dcmread(dose_file, stop_before_pixels=True)
-        scaling = float(getattr(ds, "DoseGridScaling", 1.0))
-        if scaling != 1.0:
-            image = image * scaling
+        image = read_dose(os.fspath(dose_file))
         step.advance()
 
     return image

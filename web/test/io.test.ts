@@ -7,7 +7,10 @@ import type { AppInfo, FileResult, SessionState } from "../src/api/protocol";
 import type { LicenseDetail, LicenseRow, SettingsResult } from "../src/api/protocol/io";
 import { mockCapabilities } from "../src/api/mock/io";
 import { crc32, zip } from "../src/api/mock/zip";
-import { exportBlockedReason, feature, loadAccept, structureFormatOf, unavailableImport } from "../src/components/io/capabilities";
+import { exportBlockedReason, feature, folderImport, loadAccept, structureFormatOf, unavailableImport } from "../src/components/io/capabilities";
+import { defaultDicomSelection, seriesLabel } from "../src/components/io/DicomImportDialog";
+import { defaultExportSelection, exportSelectionProblem } from "../src/components/io/ExportDialogs";
+import { isDicomBytes } from "../src/store/ioActions";
 import { describeDownload, downloadFile, safeFilename, type DownloadEnv } from "../src/components/io/download";
 import { buildMenus, canSave, findEntry, type MenuInput } from "../src/components/io/menuModel";
 import { baseNameOf, formatLogLine, sanitizeTag, splashPhase, statusWithFurtherResults, visibleLogs } from "../src/components/io/models";
@@ -171,19 +174,27 @@ describe("menu model", () => {
     expect(enabled(menuInput({ state: null }), "phantoms")).toBe(false);
   });
 
+  it("enables Load Folder for DICOM when the backend imports it, with the reason otherwise", () => {
+    expect(enabled(menuInput(), "load_folder")).toBe(true);
+    expect(enabled(menuInput({ busy: "Optimization" }), "load_folder")).toBe(false);
+    const noDicom = structuredClone(web);
+    noDicom.features.dicom_import = { available: false, reason: "no ITK-Wasm reader" };
+    const blocked = findEntry(fileMenu(menuInput({ info: info(noDicom) })).entries, "load_folder");
+    expect(blocked?.kind === "item" && blocked.enabled).toBe(false);
+    expect(blocked?.kind === "item" && blocked.tooltip).toContain("no ITK-Wasm reader");
+    const oldBackend = info(web, { methods: ["data.load_file"] });
+    expect(folderImport(oldBackend)).toEqual({ available: false, reason: "This backend cannot import folders." });
+    expect(folderImport(info(web, { methods: ["data.scan_dicom", "data.import_dicom"] })).available).toBe(true);
+  });
+
   it("shows capability reasons on the stubs", () => {
     const input = menuInput();
-    const folder = findEntry(fileMenu(input).entries, "load_folder");
-    expect(folder?.kind === "item" && folder.enabled).toBe(false);
-    expect(folder?.kind === "item" && folder.tooltip).toContain("SimpleITK");
     const phantomFolder = findEntry(fileMenu(input).entries, "open_phantom_folder");
     expect(phantomFolder?.kind === "item" && phantomFolder.enabled).toBe(false);
     expect(phantomFolder?.kind === "item" && phantomFolder.tooltip).toContain("browser cannot open folders");
     const nativeInput = menuInput({ info: info(native) });
     const nativeFolder = findEntry(fileMenu(nativeInput).entries, "open_phantom_folder");
     expect(nativeFolder?.kind === "item" && nativeFolder.enabled).toBe(true);
-    // Load Folder has no protocol method: a stub even when the runtime could read folders.
-    expect(enabled(nativeInput, "load_folder")).toBe(false);
   });
 
   it("disables a save entry whose formats are all unavailable and says why", () => {
@@ -243,6 +254,7 @@ describe("capabilities helpers", () => {
     expect(loadAccept(info(web))).toBe(".mat,.npz,.h5,.hdf5");
     expect(loadAccept(info(native))).toContain(".nii.gz");
     expect(loadAccept(info(native))).toContain(".pkl");
+    expect(loadAccept(info(native))).not.toContain(".dcm");
     expect(loadAccept(null)).toBe(".mat");
   });
 
@@ -330,6 +342,99 @@ async function newSession(search = "") {
   const { session } = await backend.request("session.create", {});
   return { backend, session };
 }
+
+describe("DICOM folder upload", () => {
+  const dicomBytes = () => {
+    const bytes = new Uint8Array(200);
+    bytes.set([0x44, 0x49, 0x43, 0x4d], 128);
+    return bytes;
+  };
+
+  it("recognizes DICOM files by their preamble", () => {
+    expect(isDicomBytes(dicomBytes())).toBe(true);
+    expect(isDicomBytes(new Uint8Array(200))).toBe(false);
+    expect(isDicomBytes(new TextEncoder().encode("DICM"))).toBe(false);
+  });
+
+  it("preselects as Qt: first series and structure set, the plan's dose", () => {
+    const catalog = {
+      series: [{ series_uid: "1.2.3.4.5.6.7.8.9.10.11.12.13", description: "", num_slices: 129 }],
+      structs: [{ file: "RS.dcm", modality: "RTSTRUCT", label: "Plan", structure_names: ["BODY"] }],
+      doses: [{ file: "RD.dcm", summation: "PLAN", description: "physical" }],
+    };
+    expect(defaultDicomSelection(catalog)).toEqual({ series_uid: catalog.series[0].series_uid, struct_file: "RS.dcm", load_dose: true, dose_file: null });
+    expect(defaultDicomSelection({ ...catalog, structs: [], doses: [] })).toEqual({ series_uid: catalog.series[0].series_uid, struct_file: null, load_dose: false, dose_file: null });
+    expect(seriesLabel(catalog.series[0])).toBe("1.2.3.4.5.6.  (129 slices)");
+  });
+
+  it("scans, imports and discards on the mock backend", async () => {
+    const { backend, session } = await newSession();
+    const file = (name: string) => ({ name: `patient/${name}`, data: ndarray(dicomBytes(), [200]) });
+    const files = ["CT_0001.dcm", "CT_0002.dcm", "RTSTRUCT.dcm", "RTDOSE.dcm"].map(file);
+    const catalog = await backend.request("data.scan_dicom", { files }, session);
+    expect(catalog.series[0].num_slices).toBe(2);
+    expect(catalog.structs.map((s) => s.file)).toEqual(["RTSTRUCT.dcm"]);
+    expect(catalog.doses.map((d) => d.file)).toEqual(["RTDOSE.dcm"]);
+    const state = await backend.request("data.import_dicom", { struct_file: "RTSTRUCT.dcm", load_dose: true, dose_file: null }, session);
+    expect(state.has.ct && state.has.cst).toBe(true);
+    await expect(backend.request("data.import_dicom", {}, session)).rejects.toMatchObject({ code: "no_dicom_upload" });
+    await backend.request("data.scan_dicom", { files }, session);
+    await backend.request("data.discard_dicom", {}, session);
+    await expect(backend.request("data.import_dicom", {}, session)).rejects.toMatchObject({ code: "no_dicom_upload" });
+    await expect(backend.request("data.scan_dicom", { files: [file("notes.txt")] }, session)).rejects.toMatchObject({ code: "no_dicom" });
+    await backend.request("data.scan_dicom", { files: [file("CT_jpeg_0001.dcm"), file("CT_jpeg_0002.dcm")] }, session);
+    await expect(backend.request("data.import_dicom", {}, session)).rejects.toMatchObject({ code: "dicom_decoder_missing" });
+  });
+});
+
+describe("export (DICOM, binary images, workspace)", () => {
+  it("adds Export DICOM… and Export Binary… after Save Workspace, binary off in the browser", () => {
+    const state = session({ ct: true, cst: true });
+    const labels = fileMenu(menuInput({ state })).entries.map((e) => e.id);
+    const at = labels.indexOf("save_workspace");
+    expect(labels.slice(at + 1, at + 3)).toEqual(["export_dicom", "export_binary"]);
+    expect(enabled(menuInput({ state }), "export_dicom")).toBe(true);
+    const binary = findEntry(fileMenu(menuInput({ state })).entries, "export_binary");
+    expect(binary?.kind === "item" && binary.enabled).toBe(false);
+    expect(binary?.kind === "item" && binary.tooltip).toContain("SimpleITK");
+    expect(enabled(menuInput({ state, info: info(native) }), "export_binary")).toBe(true);
+    expect(enabled(menuInput({ state: session() }), "export_dicom")).toBe(false);
+    expect(enabled(menuInput({ state, info: info(web, { methods: ["export.save"] }) }), "export_dicom")).toBe(false);
+  });
+
+  it("describes the kinds and bundles the chosen parts on the mock backend", async () => {
+    const { backend, session: id } = await newSession();
+    let kinds = (await backend.request("export.options", {}, id)).kinds;
+    expect(kinds.map((k) => [k.kind, k.available])).toEqual([
+      ["dicom", false],
+      ["binary", false],
+      ["workspace", false],
+    ]);
+    await backend.request("data.load_phantom", { name: "TG119" }, id);
+    kinds = (await backend.request("export.options", {}, id)).kinds;
+    const dicom = kinds.find((k) => k.kind === "dicom")!;
+    expect(dicom.available).toBe(true);
+    expect(dicom.parts.find((p) => p.id === "plan")?.available).toBe(false);
+    expect(kinds.find((k) => k.kind === "binary")?.reason).toContain("SimpleITK");
+    const selection = defaultExportSelection(dicom);
+    expect(selection.parts).toEqual(["ct", "cst"]);
+    const zip = await backend.request("export.bundle", { ...selection, options: { ...selection.options, structure_format: "seg" }, basename: "p" }, id);
+    expect(zip.filename).toBe("p.zip");
+    expect(zip.files).toEqual(["CT_0001.dcm", "SEG.dcm"]);
+    const ws = await backend.request("export.bundle", { kind: "workspace", parts: ["cst"] }, id);
+    expect(ws.filename).toBe("workspace.h5");
+    await expect(backend.request("export.bundle", { kind: "dicom", parts: ["plan"] }, id)).rejects.toMatchObject({ code: "not_available" });
+    await expect(backend.request("export.bundle", { kind: "binary", parts: ["ct"] }, id)).rejects.toMatchObject({ code: "not_available" });
+    await expect(backend.request("export.bundle", { kind: "dicom", parts: [] }, id)).rejects.toMatchObject({ code: "no_data" });
+  });
+
+  it("needs a part, and doses only count with a dose", () => {
+    const base = { kind: "dicom" as const, parts: ["doses"], doses: [] as string[], options: {} };
+    expect(exportSelectionProblem(base)).toContain("at least one part");
+    expect(exportSelectionProblem({ ...base, doses: ["physical_dose"] })).toBeNull();
+    expect(exportSelectionProblem({ ...base, parts: ["ct"] })).toBeNull();
+  });
+});
 
 describe("mock handlers of package C", () => {
   it("adds capabilities to app.info and lists its methods", async () => {
