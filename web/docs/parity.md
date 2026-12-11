@@ -48,6 +48,11 @@ carries for them stay in the plan. What is still Qt-only logic is listed in
 `docs/development/app_layer.md` ("Known gaps"): mainly the per-field dirty snapshot of the plan
 form, which the web ports in `planModel.ts`.
 
+Voxelplan / KonRad folder import is desktop-only. Qt selects the CT series or plan belonging
+to a file opened with Load File, using the scanned catalog and selection helpers in
+`pyRadPlan.app._io`. The browser reports this import format unavailable because it has no
+host folder import; it does not offer the selection dialog.
+
 ## Runtime checks behind the stubs
 
 What was checked, natively with the Pyodide SimpleITK shim on `sys.path`

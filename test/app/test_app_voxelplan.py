@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import SimpleITK as sitk
-from voxelplan_synthetic import write_dataset, write_dij_only_plan
+from voxelplan_synthetic import write_dataset, write_dij_only_plan, write_second_series
 
 from pyRadPlan.app import Session
 from pyRadPlan.app import _io
@@ -122,11 +122,28 @@ class TestCatalog:
 
     def test_file_choice(self, dataset):
         choice = voxelplan_file_choice(dataset / "synth105.pln")
-        assert choice == {"directory": str(dataset.resolve()), "patient": "synth", "plan": "105"}
+        assert choice == {
+            "directory": str(dataset.resolve()),
+            "patient": "synth",
+            "plan": "105",
+            "series": None,
+        }
         assert is_voxelplan_file(dataset / "synth105.pln")
         assert is_voxelplan_file(dataset / "synth000.hed")
         assert not is_voxelplan_file(dataset / "notes.pln")
         assert not is_voxelplan_file(dataset / "synth105.cst")
+
+    def test_scanned_file_choice_distinguishes_series_and_plan_headers(self, tmp_path):
+        folder = write_dataset(tmp_path)
+        header = write_second_series(folder)
+        # A plan can have a header claiming modality ct, without a corresponding .ctx.
+        (folder / "synth105.hed").write_bytes(header.read_bytes())
+        catalog = voxelplan_catalog(VoxelplanImporter(folder))
+        choice = voxelplan_file_choice(header, catalog)
+        assert choice["series"] == "001" and choice["plan"] is None
+        for suffix in (".pln", ".hed"):
+            choice = voxelplan_file_choice(folder / f"synth105{suffix}", catalog)
+            assert choice["plan"] == "105" and choice["series"] is None
 
     def test_scan_operation_returns_importer_and_catalog(self, session, dataset):
         scan = _scan(session, dataset, "synth")

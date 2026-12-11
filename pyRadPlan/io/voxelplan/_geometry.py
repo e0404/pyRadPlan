@@ -58,10 +58,21 @@ def patient_position(hed: dict, xml: Optional[dict] = None) -> str:
 
 
 def slice_spacing(z_positions: np.ndarray, default: float = 1.0) -> float:
-    """Slice spacing of the z positions; warns and returns the median if they are not uniform."""
+    """Positive spacing of increasing slices; warn and use the median if nonuniform.
+
+    Descending or unordered slices are unsupported: accepting them would also require
+    reordering the label grids and the voxel indices of dose influence matrices.
+    """
     if len(z_positions) < 2:
+        if not np.isfinite(default) or default <= 0:
+            raise ValueError("The slice distance must be finite and positive.")
         return default
     steps = np.diff(z_positions)
+    if not np.all(np.isfinite(steps)) or np.any(steps <= 0):
+        raise ValueError(
+            "Slice positions must be finite and strictly increasing; descending, duplicate "
+            "or unordered slices are not supported."
+        )
     median = float(np.median(steps))
     if not np.allclose(steps, median, atol=_Z_TOLERANCE):
         warnings.warn(
@@ -87,7 +98,7 @@ def ct_image(cube_zyx: np.ndarray, hed: dict, offset: np.ndarray) -> sitk.Image:
     z0 = float(z_table[0, 1]) if len(z_table) else 0.0
     dz = slice_spacing(z_table[:, 1], float(hed.get("slice_distance", 1.0)))
     origin = np.array([0.5 * ps, 0.5 * ps, z0]) + offset
-    return make_image(cube_zyx.astype(np.float32), (ps, ps, abs(dz)), origin)
+    return make_image(cube_zyx.astype(np.float32), (ps, ps, dz), origin)
 
 
 def cube_dimensions(attrs: dict) -> dict:
@@ -205,7 +216,7 @@ def label_grid_geometry(shape_zyx: tuple, hed: dict, offset: np.ndarray) -> tupl
     ps = float(hed["pixel_size"])
     z_table = hed["z_table"]
     dz = slice_spacing(z_table[:, 1], float(hed.get("slice_distance", 1.0)))
-    spacing = (ps * fx, ps * fy, abs(dz))
+    spacing = (ps * fx, ps * fy, dz)
     origin = np.array([0.5 * spacing[0], 0.5 * spacing[1], float(z_table[0, 1])]) + offset
     return spacing, origin
 

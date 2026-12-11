@@ -2,7 +2,7 @@
 
 import pytest
 from PySide6.QtWidgets import QDialog, QFileDialog
-from voxelplan_synthetic import write_dataset, write_dij_only_plan
+from voxelplan_synthetic import write_dataset, write_dij_only_plan, write_second_series
 
 from pyRadPlan.app._io import voxelplan_catalog
 from pyRadPlan.gui.widgets.workflow import WorkflowWidget
@@ -231,7 +231,36 @@ class TestRouting:
         )
         widget._on_load_file()
         assert len(opened) == 1
-        assert opened[0][1] == {"patient": "synth", "plan": "105"}
+        assert opened[0][1] == {
+            "patient": "synth",
+            "file_path": str(dataset / "synth105.pln"),
+        }
+
+    @pytest.mark.parametrize(
+        "filename, series, plan, hu",
+        [("synth001.hed", "001", None, 1234), ("synth105.pln", "000", "105", -100)],
+    )
+    def test_file_selection_survives_scan_and_import(
+        self, widget, tmp_path, monkeypatch, filename, series, plan, hu
+    ):
+        folder = write_dataset(tmp_path)
+        write_second_series(folder)
+        monkeypatch.setattr(
+            QFileDialog, "getOpenFileName", lambda *a, **k: (str(folder / filename), "")
+        )
+        shown = []
+
+        def accept(self):
+            shown.append(self.selection())
+            return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr(VoxelplanImportDialog, "exec", accept)
+        warned = []
+        monkeypatch.setattr(wf.QMessageBox, "warning", lambda *a: warned.append(a))
+        widget._on_load_file()
+        assert shown[0]["series"] == series and shown[0]["plan"] == plan
+        assert widget.session.workspace.ct.cube_hu[0, 0, 0] == hu
+        assert not warned
 
     def test_import_runs_scan_dialog_and_import(self, widget, dataset, monkeypatch):
         shown = []

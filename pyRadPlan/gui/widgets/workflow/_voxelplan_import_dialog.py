@@ -70,6 +70,8 @@ class VoxelplanImportDialog(QDialog):
         The patient to preselect (default: the catalog's).
     plan : str, optional
         The plan to preselect, if the patient has it.
+    series : str, optional
+        The CT series to preselect, if the patient has it.
     """
 
     def __init__(
@@ -79,6 +81,7 @@ class VoxelplanImportDialog(QDialog):
         catalog: Optional[dict] = None,
         patient: Optional[str] = None,
         plan: Optional[str] = None,
+        series: Optional[str] = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Import Voxelplan / KonRad")
@@ -172,6 +175,10 @@ class VoxelplanImportDialog(QDialog):
             self._previous[combo] = 0
 
         self._fill_patient(plan)
+        if series is not None:
+            index = self._series_combo.findData(series)
+            if index >= 0:
+                self._series_combo.setCurrentIndex(index)
 
     # ------------------------------------------------------------------ filling
 

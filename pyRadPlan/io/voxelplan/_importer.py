@@ -86,12 +86,13 @@ class VoxelplanImporter(BaseImporter):
     ----------
     path : str or os.PathLike
         A folder, or one of its files; the folder is then the directory of the file and the
-        patient (and, for a plan-level file, the plan) follow from the file name.
+        patient and the CT series or plan follow from the file name.
     patient : str, optional
         The patient base name (e.g. ``"quasimodo"``). With several patients and none given,
         the first is used with a warning.
     series : int or str, optional
-        The CT series number (e.g. ``0`` or ``"000"``); the first series by default.
+        The CT series number (e.g. ``0`` or ``"000"``); overrides the file selection.
+        Without either, the first series is used.
     """
 
     format: ClassVar[str] = "voxelplan"
@@ -101,7 +102,7 @@ class VoxelplanImporter(BaseImporter):
     def __init__(self, path, patient: Optional[str] = None, series: Union[int, str, None] = None):
         super().__init__(path)
         self._patient_name = patient
-        self._file_plan_number: Optional[str] = None
+        self._file_number: Optional[str] = None
         self._series_key = None if series is None else _plan_key(series)
         self._scan: Optional[dict] = None
         self._selected: Optional[dict] = None
@@ -120,7 +121,7 @@ class VoxelplanImporter(BaseImporter):
         info = classify_file(os.path.basename(self.path))
         if info is not None:
             self._patient_name = self._patient_name or info["base"]
-            self._file_plan_number = info["num"]
+            self._file_number = info["num"]
 
     @classmethod
     def handles_directory(cls, path) -> bool:
@@ -169,9 +170,11 @@ class VoxelplanImporter(BaseImporter):
                     stacklevel=3,
                 )
             self._selected = patients[0]
-        number = self._file_plan_number
+        number = self._file_number
         if number in self._selected["plans"]:
             self._default_plan = number
+        elif number in self._selected["series"] and self._series_key is None:
+            self._series_key = number
         return self._selected
 
     def list_plans(self) -> list[dict]:
@@ -321,9 +324,11 @@ class VoxelplanImporter(BaseImporter):
             self._file_cache[key] = plan_cube_attrs(files)
         return self._file_cache[key]
 
-    def _plan_cube_context(self, files: dict) -> tuple[dict, np.ndarray, np.ndarray]:
+    def _plan_cube_context(
+        self, files: dict, attrs: Optional[dict] = None
+    ) -> tuple[dict, np.ndarray, np.ndarray]:
         """Attributes, isocenter (image coordinates) and world offset of a plan's cubes."""
-        attrs = self._plan_attrs(files)
+        attrs = self._plan_attrs(files) if attrs is None else attrs
         iso = self._plan_isocenter(files)
         if iso is None:
             iso = geo.cube_isocenter_from_attrs(attrs, self._z_edge0())
@@ -735,8 +740,8 @@ class VoxelplanImporter(BaseImporter):
     def _dose_from_cube(self, files: dict, key: str) -> Optional[sitk.Image]:
         if not files.get(key):
             return None
-        _, iso, offset = self._plan_cube_context(files)
         cube, cube_attrs = read_plan_cube(files, key)
+        _, iso, offset = self._plan_cube_context(files, cube_attrs)
         return geo.plan_cube_image(cube.astype(np.float32), cube_attrs, iso, offset)
 
     def _dose_from_dos(self, files: dict) -> Optional[sitk.Image]:

@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 PHOTON_ENERGY_LIMIT = 25.0
 ANGLE_TOLERANCE = 0.5
 POSITION_TOLERANCE = 1e-3
+# Allow text/float32 rounding, independently of machine-energy snapping.
+RAW_ENERGY_TOLERANCE = 1e-3
 ENERGY_WARN_DEVIATION = 0.01
 ISOCENTER_TOLERANCE = 2.0
 ISOCENTER_MAX_RMS = 3.0
@@ -670,7 +672,8 @@ def import_plan(  # noqa: PLR0913 - mirrors load_plan
         ``stf``, ``pln`` (:class:`PhotonPlan` or :class:`IonPlan`), ``weights`` and ``result``
         (``None`` without usable weights) and ``info`` (the raw ``pln``, notes, the ``isocenter`` choice, the field
         numbers ``fields``, per field the stf/bwf row of each bixel in the order of rays and
-        bixels, ``orders``, and the ``(x, y)`` of all its rows, ``rows``).
+        bixels, ``orders``, the ``(x, y)`` of all its rows, ``rows``, and their raw energies,
+        ``energies`` (before machine-energy snapping)).
     """
     notes: list[str] = []
     fields = read_fields(
@@ -724,6 +727,7 @@ def import_plan(  # noqa: PLR0913 - mirrors load_plan
         "stf_machine": [(f["stf"] or {}).get("machine") for f in fields],
         "orders": orders,
         "rows": [(np.asarray(f["x"], float), np.asarray(f["y"], float)) for f in fields],
+        "energies": [np.asarray(f["energy"], float) for f in fields],
     }
     return {
         "stf": SteeringInformation(beams=beams),
@@ -764,7 +768,9 @@ def _bixel_numbers(stf: SteeringInformation) -> tuple[np.ndarray, np.ndarray, np
     return np.array(beam_num), np.array(ray_num), np.array(bixel_num)
 
 
-def _field_dij(files: dict, number: int, rows: tuple, order: np.ndarray, shape: tuple):
+def _field_dij(
+    files: dict, number: int, rows: tuple, energies: np.ndarray, order: np.ndarray, shape: tuple
+):
     path = files["dij"][number]
     dij = read_dij(path, files.get("dij_info", {}).get(number))
     where = f"Field {number} ({path})"
@@ -783,6 +789,8 @@ def _field_dij(files: dict, number: int, rows: tuple, order: np.ndarray, shape: 
         and np.allclose(dij["y"], rows[1], atol=POSITION_TOLERANCE)
     ):
         raise ValueError(f"{where}: the beamlet positions differ from the steering rows.")
+    if not np.allclose(dij["energy"], energies, atol=RAW_ENERGY_TOLERANCE, rtol=0.0):
+        raise ValueError(f"{where}: the beamlet energies differ from the steering rows.")
     return dij["matrix"][:, order]
 
 
@@ -805,8 +813,10 @@ def build_dij(files: dict, imported: dict, ct_grid: Grid) -> Dij:
     shape = tuple(int(d) for d in ct_grid.dimensions)
     fractions = np.float32(imported["pln"].num_of_fractions)
     parts = [
-        _field_dij(files, n, rows, order, shape)
-        for n, rows, order in zip(info["fields"], info["rows"], info["orders"])
+        _field_dij(files, n, rows, energies, order, shape)
+        for n, rows, energies, order in zip(
+            info["fields"], info["rows"], info["energies"], info["orders"]
+        )
     ]
     n_voxels = parts[0].shape[0]
     counts = np.concatenate([np.diff(part.indptr) for part in parts])

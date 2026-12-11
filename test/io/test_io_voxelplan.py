@@ -45,6 +45,7 @@ from voxelplan_synthetic import (
     _plan_cst,
     _plan_label_cube,
     _pln,
+    _stf,
     _write_cube,
     _write_voibits,
     _z_positions,
@@ -52,6 +53,7 @@ from voxelplan_synthetic import (
     write_dataset,
     write_dij,
     write_dij_only_plan,
+    write_second_series,
 )
 
 
@@ -286,6 +288,31 @@ class TestReaders:
 
 
 class TestCt:
+    @pytest.mark.parametrize("suffix", [".hed", ".ctx", ".ctx.gz", ".vdx", ".hed.xml"])
+    def test_file_selects_its_ct_series(self, tmp_path, suffix):
+        folder = write_dataset(tmp_path)
+        write_second_series(folder)
+        if suffix == ".ctx.gz":
+            data = (folder / "synth001.ctx").read_bytes()
+            (folder / "synth001.ctx.gz").write_bytes(gzip.compress(data))
+            (folder / "synth001.ctx").unlink()
+        path = folder / f"synth001{suffix}"
+        ct = VoxelplanImporter(path).load_ct()
+        assert np.all(sitk.GetArrayFromImage(ct.cube_hu) == 1234)
+        explicit = VoxelplanImporter(path, series=0).load_ct()
+        np.testing.assert_array_equal(sitk.GetArrayFromImage(explicit.cube_hu), _ct_array())
+
+    @pytest.mark.parametrize(
+        "positions", [[9, 6, 3, 0, -3, -6], [0, 3, 3, 6, 9, 12], [0, 3, 6, 5, 9, 12]]
+    )
+    def test_unsupported_slice_order_is_rejected(self, dataset, positions):
+        hed = rd.read_hed(dataset / "synth000.hed")
+        hed["z_table"][:, 1] = positions
+        with pytest.raises(ValueError, match="strictly increasing"):
+            geo.ct_image(_ct_array(), hed, OFFSET)
+        with pytest.raises(ValueError, match="strictly increasing"):
+            geo.label_grid_geometry(_label_grid().shape, hed, OFFSET)
+
     def test_geometry(self, ct):
         image = ct.cube_hu
         assert image.GetSize() == (DIM_X, DIM_Y, DIM_Z)
@@ -702,6 +729,29 @@ def _dij_folder(dataset, folder, steering=("synth107.pln", "synth107_1.stf", "sy
 
 
 class TestDij:
+    def test_swapped_energies_at_same_position_are_rejected(self, dataset, tmp_path):
+        folder = _dij_folder(dataset, tmp_path / "energies")
+        e1, e2 = _machine_energies()
+        entries = dij_entries(3, 107)
+        write_dij(
+            folder / "synth107_1.dij",
+            [(0.0, 0.0, e2), (5.0, 0.0, e1), (0.0, 0.0, e1)],
+            [entries[2], entries[1], entries[0]],
+        )
+        with pytest.raises(ValueError, match="beamlet energies differ"):
+            VoxelplanImporter(folder).load_plan(107, isocenter="pln", load_dij=True)
+
+    def test_energy_match_uses_raw_values_before_machine_snapping(self, dataset, tmp_path):
+        folder = _dij_folder(dataset, tmp_path / "snapped")
+        e1, e2 = _machine_energies()
+        rows = [(0.0, 0.0, e1 + 0.1), (5.0, 0.0, e1 + 0.1), (0.0, 0.0, e2 + 0.1)]
+        (folder / "synth107_1.stf").write_text(_stf(90.0, rows))
+        write_dij(folder / "synth107_1.dij", rows, dij_entries(3, 107))
+        with pytest.warns(UserWarning, match="energies deviate"):
+            imported = VoxelplanImporter(folder).load_plan(107, isocenter="pln", load_dij=True)
+        assert imported["stf"].beams[0].rays[0].beamlets[0].energy == pytest.approx(e1)
+        assert imported["dij"].total_num_of_bixels == 3
+
     def test_columns_follow_the_bixel_order_of_the_stf(self, importer, ct):
         imported = importer.load_plan("107", ct=ct)
         dij = importer.load_dij("107", ct=ct, imported=imported)
@@ -1000,6 +1050,23 @@ class TestRealData:
 
 
 class TestDose:
+    @pytest.mark.parametrize("kind", ["dc", "bc_dc", "wc_dc"])
+    @pytest.mark.parametrize("with_plan", [True, False])
+    def test_dose_without_plan_ct_cube(self, tmp_path, kind, with_plan):
+        folder = write_dataset(tmp_path)
+        _write_cube(folder / "synth105_wc_dc.h5", _marker_cube(np.float32) * 1.1)
+        if not with_plan:
+            (folder / "synth105.pln").unlink()
+        expected = VoxelplanImporter(folder).load_dose(105, kind=kind)
+        assert sitk.GetArrayFromImage(expected).max() > 0
+        (folder / "synth105_ct.h5").unlink()
+        actual = VoxelplanImporter(folder).load_dose(105, kind=kind)
+        assert actual.GetOrigin() == expected.GetOrigin()
+        assert actual.GetSpacing() == expected.GetSpacing()
+        np.testing.assert_array_equal(
+            sitk.GetArrayFromImage(actual), sitk.GetArrayFromImage(expected)
+        )
+
     def test_dose_on_ct_grid(self, importer, ct):
         dose = importer.load_dose("105", ct=ct)
         assert dose.GetSize() == ct.cube_hu.GetSize()

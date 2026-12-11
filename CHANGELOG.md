@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Voxelplan import rejects dose influence matrices whose beamlet energies differ from the steering files, and rejects descending, duplicate or unordered CT slices instead of placing them at incorrect coordinates. Opening a CT series file selects that series in both the API and GUI. Dose cubes can be imported without a plan CT cube, using their own geometry and the plan isocenter or cube attributes
 - Qt numeric controls reserve space for compact arrow buttons; on Windows 11 the penalty controls in Objectives and constraints no longer overlap their numbers
 - Qt panel title styling preserves explicit widget fonts, including the bold, enlarged Gamma Analysis pass rate
 

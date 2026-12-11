@@ -700,7 +700,7 @@ class WorkflowWidget(WorkspaceWidget):
         if is_voxelplan_file(filepath):
             choice = voxelplan_file_choice(filepath)
             self._open_voxelplan_import_dialog(
-                choice["directory"], patient=choice["patient"], plan=choice["plan"]
+                choice["directory"], patient=choice["patient"], file_path=filepath
             )
             return
         self._load_into_workspace(filepath, "Loading patient data")
@@ -794,12 +794,17 @@ class WorkflowWidget(WorkspaceWidget):
             self._run_operation(operation, on_done=self._show_load_warnings)
 
     def _open_voxelplan_import_dialog(
-        self, directory: str, patient: Optional[str] = None, plan: Optional[str] = None
+        self,
+        directory: str,
+        patient: Optional[str] = None,
+        plan: Optional[str] = None,
+        file_path: Optional[str] = None,
     ) -> None:
         """Scan a Voxelplan folder, ask what to import, and load the choice.
 
         Both phases run in the worker thread, like the DICOM import. *patient* and *plan*
-        are preselected in the dialog.
+        are preselected in the dialog. A *file_path* selects its plan or CT series once
+        the scan has classified it.
         """
         operation = self._prepare(
             "Import Voxelplan", "scan_voxelplan", directory=directory, patient=patient
@@ -808,7 +813,7 @@ class WorkflowWidget(WorkspaceWidget):
             self._run_operation(
                 operation,
                 on_done=lambda scan: self._start_voxelplan_import(
-                    scan["importer"], scan["catalog"], patient, plan
+                    scan["importer"], scan["catalog"], patient, plan, file_path
                 ),
             )
 
@@ -818,6 +823,7 @@ class WorkflowWidget(WorkspaceWidget):
         catalog: dict,
         patient: Optional[str] = None,
         plan: Optional[str] = None,
+        file_path: Optional[str] = None,
     ) -> None:
         """Ask what to import from a scanned Voxelplan folder, then load it."""
         from ._voxelplan_import_dialog import VoxelplanImportDialog  # noqa: PLC0415
@@ -828,7 +834,13 @@ class WorkflowWidget(WorkspaceWidget):
             )
             return
 
-        dialog = VoxelplanImportDialog(importer, self, catalog=catalog, patient=patient, plan=plan)
+        series = None
+        if file_path is not None:
+            choice = voxelplan_file_choice(file_path, catalog)
+            patient, plan, series = choice["patient"], choice["plan"], choice["series"]
+        dialog = VoxelplanImportDialog(
+            importer, self, catalog=catalog, patient=patient, plan=plan, series=series
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         operation = self._prepare(

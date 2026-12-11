@@ -463,6 +463,15 @@ def write_dataset(folder):
     return folder
 
 
+def write_second_series(folder):
+    """Add series 001 with the same geometry and distinct HU values; return its header."""
+    for suffix in (".hed", ".hed.xml", ".cst", ".vdx"):
+        (folder / f"synth001{suffix}").write_bytes((folder / f"synth000{suffix}").read_bytes())
+    cube = np.full((DIM_Z, DIM_Y, DIM_X), 1234, dtype="<i2")
+    (folder / "synth001.ctx").write_bytes(cube.tobytes())
+    return folder / "synth001.hed"
+
+
 def _line_entries(image, beam, order, iso):
     """Dij entries of the beamlets of a beam: the voxels on each beamlet axis through *iso*."""
     direction = -np.asarray(beam.source_point, dtype=float)

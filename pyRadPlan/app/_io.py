@@ -1250,16 +1250,30 @@ def voxelplan_catalog(importer: Any, patient: Optional[str] = None) -> dict[str,
     return {"patients": entries, "patient": patient}
 
 
-def voxelplan_file_choice(path: Any) -> dict[str, Optional[str]]:
-    """Folder, patient and plan number a Voxelplan file points to (``None`` if it is none)."""
+def voxelplan_file_choice(path: Any, catalog: Optional[dict] = None) -> dict[str, Optional[str]]:
+    """Folder, patient and plan or series selected by a Voxelplan file.
+
+    With the scanned catalog, distinguish CT series from plans. Before the scan, return
+    the file number as ``plan``; the file name alone cannot distinguish a CT header from
+    a plan's header.
+    """
     from pyRadPlan.io.voxelplan._scan import classify_file  # noqa: PLC0415
 
     path = os.fspath(path)
     info = classify_file(os.path.basename(path))
+    patient = None if info is None else info["base"]
+    number = None if info is None else info["num"]
+    is_series = any(
+        s["series"] == number
+        for p in (catalog or {}).get("patients", [])
+        if p["patient"] == patient
+        for s in p["series"]
+    )
     return {
         "directory": os.path.dirname(os.path.abspath(path)),
-        "patient": None if info is None else info["base"],
-        "plan": None if info is None else info["num"],
+        "patient": patient,
+        "plan": None if is_series else number,
+        "series": number if is_series else None,
     }
 
 

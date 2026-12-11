@@ -37,8 +37,9 @@ Quick usage
 (they detect it by a CT header or by a plan cube plus ``.cst``).
 
 The constructor takes a folder or any file inside it. With a file name, the patient (and, for
-a plan-level file, the plan) are taken from the name. ``patient=`` selects a patient if the
-folder holds several, ``series=`` a CT series (the first one by default).
+a plan-level file, the plan) are taken from the name. A CT series file selects its own series.
+``patient=`` selects a patient if the folder holds several; ``series=`` overrides the CT series
+selection. Without a series file or an explicit selection, the first series is used.
 
 Selecting plans and combining files
 -----------------------------------
@@ -96,7 +97,7 @@ In the GUI
 *Load Folder* detects a Voxelplan / KonRad folder (a folder that is also a DICOM folder is
 imported as DICOM, one that also holds image files as Voxelplan) and opens an import dialog;
 *Load File* with a ``.pln`` or ``.hed`` file opens the dialog of its folder with the patient
-and plan of the file preselected. The dialog offers:
+and plan or CT series of the file preselected. The dialog offers:
 
 * the patient (if the folder has several) and the CT series;
 * the plan, described by what it has (``107 - 3 fields (stf+bwf, siemens), dose, DVH``), or
@@ -273,6 +274,9 @@ dimy, dimx)`` has the (z, y, x) order of SimpleITK. The image has spacing
 ``(ps, ps, slice spacing)``, identity direction and the origin
 ``(0.5 ps, 0.5 ps, z_table[0]) + o`` (centre of voxel (0, 0, 0)). If the slice positions are
 not uniformly spaced (tolerance 1e-3 mm), a warning is issued and the median spacing is used.
+Slice positions must be strictly increasing: descending, duplicate or unordered positions
+are rejected, since reordering also requires consistent changes to label grids and dose
+influence matrix indices.
 ``.ctx.gz`` is read transparently.
 
 Plan cubes ``_ct.h5``, ``_dc.h5``, ``_bc_dc.h5``, ``_wc_dc.h5``, and ``.ct`` + ``.dif``
@@ -316,6 +320,10 @@ with :math:`n_Z` = ``Number-Of-Voxels-in-CT-Cube-Z`` and
 known; otherwise 0 with a warning (z is then only relative). Verified on plans 105 and
 680/678: ``382.52 - 170.72 = 211.80`` equals the ``.pln`` y and ``-87 + 78 = -9`` equals the
 ``.pln`` z.
+
+Dose cubes use their own geometry attributes, so a separate plan CT cube is not required
+when an image-series CT is available. The isocenter comes from the ``.pln`` when present,
+otherwise from the dose cube attributes using the same conversion above.
 
 ``.ct`` is a raw little-endian int16 cube in the same ``(nZ, nY, nX)`` layout. Its geometry
 comes from the ``.dif`` file::
@@ -604,9 +612,10 @@ returns a :class:`~pyRadPlan.dij.Dij`:
   steering information);
 * the columns follow the bixel order of the imported steering information, i.e. the order of
   its weights. For photons this is the row order of the files; for particle plans the rows are
-  grouped into rays, which permutes the columns. The beamlet positions and the number of
-  beamlets of every ``.dij`` are checked against the rows of the steering information (a
-  ``ValueError`` names the field);
+  grouped into rays, which permutes the columns. The beamlet positions, raw energies and
+  number of beamlets of every ``.dij`` are checked against the steering rows (a ``ValueError``
+  names the field). Energies are compared before machine-energy snapping, with an absolute
+  tolerance of 0.001 for text/float32 rounding;
 * the grid is the CT grid (also the dose grid); a ``.dij`` with other dimensions raises a
   ``ValueError`` (no resampling);
 * the dij holds the dose **per fraction**: the values are divided by the number of fractions
