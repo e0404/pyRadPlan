@@ -1,11 +1,10 @@
-from collections.abc import Mapping
-from typing import TypedDict, Annotated, ClassVar, Literal, Any, cast, Optional, Union
+from typing import TypedDict, Annotated, ClassVar, Literal, Any, cast, Optional
 import logging
 import warnings
 
 import numpy as np
 import array_api_compat
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 
 from pyRadPlan.plan import PhotonPlan
@@ -134,8 +133,10 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
         warnings.warn(_DEPRECATED_FLUENCE_MESSAGE, DeprecationWarning, stacklevel=2)
         self.bixel_primary_fluence = "convolved" if value else "uniform"
 
-    def apply_config(self, values: Union[Mapping[str, Any], BaseModel], **kwargs: Any) -> None:
-        """Apply a configuration, translating the deprecated primary fluence switch.
+    @classmethod
+    def _migrate_config(cls, values: dict[str, Any]) -> dict[str, Any]:
+        """
+        Translate the deprecated primary fluence switch to ``bixel_primary_fluence``.
 
         A ``use_custom_primary_photon_fluence`` (or matRad's ``useCustomPrimaryPhotonFluence``)
         entry sets ``bixel_primary_fluence`` with a deprecation warning, unless
@@ -143,21 +144,23 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
 
         Parameters
         ----------
-        values : Mapping[str, Any] or BaseModel
-            Configuration values, see :meth:`ConfigurableAlgorithm.apply_config`.
-        **kwargs : Any
-            Passed on to :meth:`ConfigurableAlgorithm.apply_config`.
+        values : dict[str, Any]
+            Configuration entries (a copy).
+
+        Returns
+        -------
+        dict[str, Any]
+            The configuration without the deprecated entries.
         """
-        if isinstance(values, Mapping) and any(k in values for k in _DEPRECATED_FLUENCE_KEYS):
-            values = dict(values)
-            for key in _DEPRECATED_FLUENCE_KEYS:
-                if key not in values:
-                    continue
-                legacy = values.pop(key)
-                warnings.warn(_DEPRECATED_FLUENCE_MESSAGE, DeprecationWarning, stacklevel=2)
-                if "bixel_primary_fluence" not in values and "bixelPrimaryFluence" not in values:
-                    values["bixel_primary_fluence"] = "convolved" if legacy else "uniform"
-        super().apply_config(values, **kwargs)
+        values = super()._migrate_config(values)
+        for key in _DEPRECATED_FLUENCE_KEYS:
+            if key not in values:
+                continue
+            legacy = values.pop(key)
+            warnings.warn(_DEPRECATED_FLUENCE_MESSAGE, DeprecationWarning, stacklevel=2)
+            if "bixel_primary_fluence" not in values and "bixelPrimaryFluence" not in values:
+                values["bixel_primary_fluence"] = "convolved" if legacy else "uniform"
+        return values
 
     def _effective_bixel_primary_fluence(self) -> BixelPrimaryFluence:
         """Primary fluence handling of bixel-based beams after ``force_uniform_fluence``."""

@@ -203,6 +203,18 @@ def test_bixel_primary_fluence_takes_precedence_over_deprecated_switch():
     assert engine.bixel_primary_fluence == "weighted"
 
 
+@pytest.mark.parametrize("legacy,expected", [(True, "convolved"), (False, "uniform")])
+def test_config_forms_keep_deprecated_primary_fluence_switch(legacy, expected):
+    """Forms validate stored settings through the config model; the old switch must survive."""
+    from pyRadPlan.app._forms import valid_entries
+    from pyRadPlan.dose.engines import PhotonPencilBeamSVDEngine
+
+    stored = {"use_custom_primary_photon_fluence": legacy, "kernel_cutoff": 40.0}
+    with pytest.deprecated_call():
+        entries = valid_entries(PhotonPencilBeamSVDEngine.config_model(), stored)
+    assert entries == {"bixel_primary_fluence": expected, "kernel_cutoff": 40.0}
+
+
 def test_bixel_primary_fluence_rejects_unknown_mode():
     pln = PhotonPlan(machine="Generic")
     pln.prop_dose_calc = {"engine": "SVDPB"}

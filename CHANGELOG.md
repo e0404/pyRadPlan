@@ -46,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 
-- Photon SVD pencil beam engine: `use_custom_primary_photon_fluence` (also as matRad's `useCustomPrimaryPhotonFluence` in `pln.prop_dose_calc`), replaced by `bixel_primary_fluence`. `True` sets `"convolved"`, `False` `"uniform"`; a `bixel_primary_fluence` given at the same time takes precedence
+- Photon SVD pencil beam engine: `use_custom_primary_photon_fluence` (also as matRad's `useCustomPrimaryPhotonFluence` in `pln.prop_dose_calc`), replaced by `bixel_primary_fluence`. `True` sets `"convolved"`, `False` `"uniform"`; a `bixel_primary_fluence` given at the same time takes precedence. Plans storing the old switch keep it through the engine configuration of the GUI and the web version
 
 ### Fixed
 
