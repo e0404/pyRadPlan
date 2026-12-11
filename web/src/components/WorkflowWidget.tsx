@@ -1,7 +1,7 @@
 import { useRef } from "react";
 import type { StageStatus } from "../api";
 import { actions, useApp, type Progress } from "../store/appStore";
-import { chooseAndLoadDij, chooseAndLoadFolder, loadFile, snapshotResult } from "../store/ioActions";
+import { chooseAndLoadDij, chooseAndLoadFolder, exportPatient, loadFile, snapshotResult } from "../store/ioActions";
 import { resolvePendingChanges } from "../store/pendingChanges";
 import { FOLDER_IMPORT_TIP, folderImport, loadAccept } from "./io/capabilities";
 import { statusWithFurtherResults } from "./io/models";
@@ -174,7 +174,15 @@ export function WorkflowWidget() {
         >
           Recalculate Dose
         </button>
-        <span />
+        <button
+          className="btn"
+          disabled={!idle || !state?.has.ct || !hasMethod("export.bundle")}
+          title="Export the patient as DICOM, as binary images or as a workspace file"
+          onClick={() => void exportPatient()}
+          data-testid="btn-export"
+        >
+          Export…
+        </button>
 
         <button className="btn" disabled title="Not yet implemented" data-testid="btn-import-binary">
           Import from Binary

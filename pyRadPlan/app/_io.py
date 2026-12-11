@@ -907,7 +907,8 @@ def binary_folder_files(directory: Any) -> tuple[Optional[str], list[str]]:
     """Propose the CT file and the mask files of a binary patient folder.
 
     The first top-level image is the CT candidate; the other top-level images and every
-    image in an immediate subfolder are the masks.
+    image in an immediate subfolder are the masks, except for the ``doses`` subfolder of a
+    binary export (:mod:`pyRadPlan.app._export`).
     """
     from pyRadPlan.io import list_image_files  # noqa: PLC0415
 
@@ -916,7 +917,7 @@ def binary_folder_files(directory: Any) -> tuple[Optional[str], list[str]]:
     masks = list(top[1:])
     for entry in sorted(os.listdir(directory)):
         full = os.path.join(directory, entry)
-        if os.path.isdir(full):
+        if os.path.isdir(full) and entry.lower() != "doses":
             masks.extend(list_image_files(full))
     return (top[0] if top else None), masks
 

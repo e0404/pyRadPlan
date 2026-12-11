@@ -45,6 +45,12 @@ session = manager.get(source)
 dose = sitk.Cast(session.workspace.ct.cube_hu, sitk.sitkFloat64) * 0.0 + 2.0
 session.workspace.result = {"physical_dose": dose}
 
+kinds = call("export.options", {}, source)["result"]["kinds"]
+out["export_kinds"] = {k["kind"]: k["available"] for k in kinds}
+bundle = call("export.bundle", {"kind": "dicom", "parts": ["ct", "cst", "doses"],
+                                "options": {"structure_format": "seg"}}, source)
+out["dicom_bundle"] = bundle["result"]["files"] if bundle["ok"] else bundle["error"]
+
 saved = {}
 for obj, fmt, extra in [
     ("pln", "mat", {}), ("pln", "pickle", {}), ("cst", "pickle", {}), ("cst", "npz", {}),
@@ -89,6 +95,14 @@ def shim_run():
     lines = [line for line in completed.stdout.splitlines() if line.startswith("RESULT")]
     assert lines, completed.stderr[-4000:]
     return json.loads(lines[-1][len("RESULT") :])
+
+
+def test_export_kinds_under_the_stand_in(shim_run):
+    """DICOM and workspace export work with the stand-in; binary images need WriteImage."""
+    assert shim_run["export_kinds"] == {"dicom": True, "binary": False, "workspace": True}
+    files = shim_run["dicom_bundle"]
+    assert "SEG.dcm" in files and any(f.startswith("CT") for f in files)
+    assert "RTDOSE_physical_dose.dcm" in files
 
 
 def test_capabilities_detect_the_missing_image_io(shim_run):

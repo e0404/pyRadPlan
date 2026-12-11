@@ -117,6 +117,24 @@ async function download(trigger, timeout = 10 * 60 * 1000) {
   return { name: dl.suggestedFilename(), data: Buffer.concat(chunks) };
 }
 
+/** Member names of a zip archive (central directory). */
+function zipNames(data) {
+  const names = [];
+  for (let i = data.length - 22; i >= 0; i--) {
+    if (data.readUInt32LE(i) !== 0x06054b50) continue;
+    let offset = data.readUInt32LE(i + 16);
+    const count = data.readUInt16LE(i + 10);
+    for (let k = 0; k < count; k++) {
+      const nameLength = data.readUInt16LE(offset + 28);
+      const extra = data.readUInt16LE(offset + 30) + data.readUInt16LE(offset + 32);
+      names.push(data.subarray(offset + 46, offset + 46 + nameLength).toString("utf8"));
+      offset += 46 + nameLength + extra;
+    }
+    break;
+  }
+  return names;
+}
+
 async function chooseFile(trigger, file) {
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), trigger()]);
   await chooser.setFiles(file);
@@ -520,6 +538,45 @@ try {
       saved[`${f.object}.${f.format}${f.structure_format ? `.${f.structure_format}` : ""}`] = path;
     }
     await shot("after-saves");
+  });
+
+  await stage("export", async () => {
+    // The workflow's Export…: DICOM with the plan and the dose of the active result.
+    if (!(await state()).has.result) await computeResult("export");
+    await closeStatusWindow();
+    await tid("btn-export").click();
+    await tid("export-kind-dialog").waitFor();
+    expect(await tid("export-kind-binary").isDisabled(), "binary images are not offered in the browser (no image writer)");
+    await shot("export-kind", tid("export-kind-dialog"));
+    await tid("export-kind-dicom").check();
+    await tid("export-kind-next").click();
+    await tid("export-dialog").waitFor();
+    for (const part of ["ct", "cst", "plan", "doses"]) expect(await tid(`export-part-${part}`).isChecked(), `DICOM part ${part} is checked by default`);
+    await tid("export-option-dvh").check();
+    await tid("export-name").fill("tg119_dicom");
+    await shot("export-dicom", tid("export-dialog"));
+    const start = Date.now();
+    const file = await download(() => tid("export-ok").click());
+    metrics.export_dicom_s = +((Date.now() - start) / 1000).toFixed(1);
+    await tid("saved-dialog").waitFor();
+    await tid("msg-ok").click();
+    const names = zipNames(file.data);
+    expect(file.name === "tg119_dicom.zip", `DICOM export downloaded as ${file.name} (${(file.data.length / 1e6).toFixed(1)} MB)`);
+    expect(names.includes("RTSTRUCT.dcm") && names.includes("RTPLAN.dcm") && names.some((n) => n.startsWith("RTDOSE")) && names.some((n) => n.startsWith("CT")), `DICOM zip holds CT, RTSTRUCT, RTPLAN and RTDOSE (${names.length} files)`);
+    saved["export.dicom"] = { name: file.name, data: file.data };
+
+    // File > Export Binary… is disabled with the reason; a workspace of chosen parts downloads.
+    await openMenu("file");
+    expect((await tid("menu-item-export_binary").getAttribute("aria-disabled")) === "true", "File > Export Binary… is disabled in the browser");
+    await page.keyboard.press("Escape");
+    await tid("btn-export").click();
+    await tid("export-kind-workspace").check();
+    await tid("export-kind-next").click();
+    await tid("export-part-dij").uncheck();
+    const ws = await download(() => tid("export-ok").click());
+    await tid("saved-dialog").waitFor();
+    await tid("msg-ok").click();
+    expect(ws.name === "workspace.h5" && ws.data.subarray(0, 4).toString("latin1") === "\x89HDF", `workspace export without the dose influence: ${ws.name} (${(ws.data.length / 1e6).toFixed(1)} MB)`);
   });
 
   await stage("reload", async () => {

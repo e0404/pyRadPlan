@@ -9,6 +9,7 @@ import { mockCapabilities } from "../src/api/mock/io";
 import { crc32, zip } from "../src/api/mock/zip";
 import { exportBlockedReason, feature, folderImport, loadAccept, structureFormatOf, unavailableImport } from "../src/components/io/capabilities";
 import { defaultDicomSelection, seriesLabel } from "../src/components/io/DicomImportDialog";
+import { defaultExportSelection, exportSelectionProblem } from "../src/components/io/ExportDialogs";
 import { isDicomBytes } from "../src/store/ioActions";
 import { describeDownload, downloadFile, safeFilename, type DownloadEnv } from "../src/components/io/download";
 import { buildMenus, canSave, findEntry, type MenuInput } from "../src/components/io/menuModel";
@@ -383,6 +384,55 @@ describe("DICOM folder upload", () => {
     await expect(backend.request("data.scan_dicom", { files: [file("notes.txt")] }, session)).rejects.toMatchObject({ code: "no_dicom" });
     await backend.request("data.scan_dicom", { files: [file("CT_jpeg_0001.dcm"), file("CT_jpeg_0002.dcm")] }, session);
     await expect(backend.request("data.import_dicom", {}, session)).rejects.toMatchObject({ code: "dicom_decoder_missing" });
+  });
+});
+
+describe("export (DICOM, binary images, workspace)", () => {
+  it("adds Export DICOM… and Export Binary… after Save Workspace, binary off in the browser", () => {
+    const state = session({ ct: true, cst: true });
+    const labels = fileMenu(menuInput({ state })).entries.map((e) => e.id);
+    const at = labels.indexOf("save_workspace");
+    expect(labels.slice(at + 1, at + 3)).toEqual(["export_dicom", "export_binary"]);
+    expect(enabled(menuInput({ state }), "export_dicom")).toBe(true);
+    const binary = findEntry(fileMenu(menuInput({ state })).entries, "export_binary");
+    expect(binary?.kind === "item" && binary.enabled).toBe(false);
+    expect(binary?.kind === "item" && binary.tooltip).toContain("SimpleITK");
+    expect(enabled(menuInput({ state, info: info(native) }), "export_binary")).toBe(true);
+    expect(enabled(menuInput({ state: session() }), "export_dicom")).toBe(false);
+    expect(enabled(menuInput({ state, info: info(web, { methods: ["export.save"] }) }), "export_dicom")).toBe(false);
+  });
+
+  it("describes the kinds and bundles the chosen parts on the mock backend", async () => {
+    const { backend, session: id } = await newSession();
+    let kinds = (await backend.request("export.options", {}, id)).kinds;
+    expect(kinds.map((k) => [k.kind, k.available])).toEqual([
+      ["dicom", false],
+      ["binary", false],
+      ["workspace", false],
+    ]);
+    await backend.request("data.load_phantom", { name: "TG119" }, id);
+    kinds = (await backend.request("export.options", {}, id)).kinds;
+    const dicom = kinds.find((k) => k.kind === "dicom")!;
+    expect(dicom.available).toBe(true);
+    expect(dicom.parts.find((p) => p.id === "plan")?.available).toBe(false);
+    expect(kinds.find((k) => k.kind === "binary")?.reason).toContain("SimpleITK");
+    const selection = defaultExportSelection(dicom);
+    expect(selection.parts).toEqual(["ct", "cst"]);
+    const zip = await backend.request("export.bundle", { ...selection, options: { ...selection.options, structure_format: "seg" }, basename: "p" }, id);
+    expect(zip.filename).toBe("p.zip");
+    expect(zip.files).toEqual(["CT_0001.dcm", "SEG.dcm"]);
+    const ws = await backend.request("export.bundle", { kind: "workspace", parts: ["cst"] }, id);
+    expect(ws.filename).toBe("workspace.h5");
+    await expect(backend.request("export.bundle", { kind: "dicom", parts: ["plan"] }, id)).rejects.toMatchObject({ code: "not_available" });
+    await expect(backend.request("export.bundle", { kind: "binary", parts: ["ct"] }, id)).rejects.toMatchObject({ code: "not_available" });
+    await expect(backend.request("export.bundle", { kind: "dicom", parts: [] }, id)).rejects.toMatchObject({ code: "no_data" });
+  });
+
+  it("needs a part, and doses only count with a dose", () => {
+    const base = { kind: "dicom" as const, parts: ["doses"], doses: [] as string[], options: {} };
+    expect(exportSelectionProblem(base)).toContain("at least one part");
+    expect(exportSelectionProblem({ ...base, doses: ["physical_dose"] })).toBeNull();
+    expect(exportSelectionProblem({ ...base, parts: ["ct"] })).toBeNull();
   });
 });
 

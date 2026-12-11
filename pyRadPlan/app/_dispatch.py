@@ -365,6 +365,28 @@ def _discard_dicom(session: Session) -> dict:
     return {}
 
 
+@method("export.options")
+def _export_options(session: Session) -> dict:
+    from ._export import export_options  # noqa: PLC0415
+
+    return export_options(session)
+
+
+@method("export.bundle")
+def _export_bundle(
+    session: Session,
+    kind: str,
+    parts: Optional[list] = None,
+    doses: Optional[list] = None,
+    options: Optional[dict] = None,
+    basename: Optional[str] = None,
+) -> dict:
+    from ._export import export_bundle  # noqa: PLC0415
+
+    selection = {"kind": kind, "parts": parts or [], "doses": doses, "options": options or {}}
+    return export_bundle(session, selection, basename)
+
+
 @method("export.save")
 def _export_save(
     session: Session,
