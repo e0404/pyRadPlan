@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pyRadPlan.plot_aperture_info` plots the MLC segments of a sequenced plan per beam, shaded by their weight, optionally with the optimized and the delivered fluence and dose next to each other. `pyRadPlan.plot_dose_comparison` plots two dose distributions and their difference on one slice
 - GUI: photon plans can be sequenced. The plan panel has "Run sequencing" with a sequencer selection and its settings, the workflow panel a "Run Sequencing" button that sequences the current result, and "Show Sequence" in the Visualization panel opens the sequence viewer: per beam the MLC segments with playback, the delivered and the optimized fluence and their difference, and overlays of the leaf boundaries, the bixel grid and the target outline. The sequenced doses can be selected like any other quantity. `pyRadPlan.gui.launch_sequence_viewer` opens the viewer from a script. A saved workspace keeps the sequence of a result; Save Result does not export it yet
 - Web version: sequencing as in the desktop GUI, with the same settings, the "Run Sequencing" button and the sequence viewer, which fills the screen on phones and in short browser windows
+- Photon SVD pencil beam engine: `bixel_primary_fluence` selects how the machine's primary fluence enters bixel-based dose calculation: `"uniform"` (default, unit fluence per bixel as before), `"weighted"` (new: the kernel is convolved once per beam and each bixel's dose is scaled by the mean primary fluence across it, which gets its total fluence right at the speed of `"uniform"`, but not the fluence gradient across it) and `"convolved"` (the primary fluence across each bixel is convolved with the kernel per ray)
 
 ### Changed
 
@@ -42,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Steering generators warn about and ignore `prop_stf` entries they do not have; before, the warning never appeared and the value was stored unused
 - A jaw with descending positions (upper edge first) is refused, and field-based photon beamlets refuse a beam limiting device with a collimator angle (`device_angle`), which they would have ignored
 - `plot_slice` labels its axes with the LPS coordinate plotted on each
+
+### Deprecated
+
+- Photon SVD pencil beam engine: `use_custom_primary_photon_fluence` (also as matRad's `useCustomPrimaryPhotonFluence` in `pln.prop_dose_calc`), replaced by `bixel_primary_fluence`. `True` sets `"convolved"`, `False` `"uniform"`; a `bixel_primary_fluence` given at the same time takes precedence
 
 ### Fixed
 

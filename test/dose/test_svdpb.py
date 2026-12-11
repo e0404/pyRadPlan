@@ -153,13 +153,14 @@ def test_bixel_dose_is_mirror_symmetric(test_data_photons):
     assert np.allclose(dose, dose[::-1, ::-1, ::-1], atol=1e-3 * dose.max())
 
 
-def test_bixel_based_custom_primary_fluence(test_data_photons):
-    """A uniform fluence matches the default bixel dose, the primary fluence changes it."""
+@pytest.mark.parametrize("mode", ["weighted", "convolved"])
+def test_bixel_based_primary_fluence(test_data_photons, mode):
+    """A forced uniform fluence matches the default bixel dose, the primary fluence changes it."""
     pln, ct, cst, stf, _, _ = test_data_photons
     pln.prop_dose_calc["enable_dij_sampling"] = False
     default = sitk.GetArrayFromImage(calc_dose_forward(ct, cst, stf, pln)["physical_dose"].values)
 
-    pln.prop_dose_calc["use_custom_primary_photon_fluence"] = True
+    pln.prop_dose_calc["bixel_primary_fluence"] = mode
     pln.prop_dose_calc["force_uniform_fluence"] = True
     uniform = sitk.GetArrayFromImage(calc_dose_forward(ct, cst, stf, pln)["physical_dose"].values)
     assert np.allclose(uniform, default)
@@ -168,6 +169,46 @@ def test_bixel_based_custom_primary_fluence(test_data_photons):
     custom = sitk.GetArrayFromImage(calc_dose_forward(ct, cst, stf, pln)["physical_dose"].values)
     assert np.all(np.isfinite(custom))
     assert not np.allclose(custom, default)
+
+
+@pytest.mark.parametrize(
+    "key", ["use_custom_primary_photon_fluence", "useCustomPrimaryPhotonFluence"]
+)
+@pytest.mark.parametrize("legacy,expected", [(True, "convolved"), (False, "uniform")])
+def test_use_custom_primary_photon_fluence_is_deprecated(key, legacy, expected):
+    """The old switch, also in matRad's spelling, still configures bixel_primary_fluence."""
+    pln = PhotonPlan(machine="Generic")
+    pln.prop_dose_calc = {"engine": "SVDPB", key: legacy}
+    with pytest.deprecated_call():
+        engine = get_engine(pln)
+    assert engine.bixel_primary_fluence == expected
+
+    engine.bixel_primary_fluence = "weighted"
+    with pytest.deprecated_call():
+        assert engine.use_custom_primary_photon_fluence is False
+    with pytest.deprecated_call():
+        engine.use_custom_primary_photon_fluence = legacy
+    assert engine.bixel_primary_fluence == expected
+
+
+def test_bixel_primary_fluence_takes_precedence_over_deprecated_switch():
+    pln = PhotonPlan(machine="Generic")
+    pln.prop_dose_calc = {
+        "engine": "SVDPB",
+        "use_custom_primary_photon_fluence": True,
+        "bixel_primary_fluence": "weighted",
+    }
+    with pytest.deprecated_call():
+        engine = get_engine(pln)
+    assert engine.bixel_primary_fluence == "weighted"
+
+
+def test_bixel_primary_fluence_rejects_unknown_mode():
+    pln = PhotonPlan(machine="Generic")
+    pln.prop_dose_calc = {"engine": "SVDPB"}
+    engine = get_engine(pln)
+    with pytest.raises(ValueError):
+        engine.apply_config({"bixel_primary_fluence": "custom"}, strict=True)
 
 
 def _water_cube(n, resolution, target_radius):
@@ -206,7 +247,7 @@ def ramp_fluence_machine():
     return machine
 
 
-def _single_bixel_dose(water_sphere, machine, gantry_angle, ray_pos_bev, custom_fluence):
+def _single_bixel_dose(water_sphere, machine, gantry_angle, ray_pos_bev, fluence_mode):
     """Dose of the single 5 mm bixel at ray_pos_bev [mm] and the voxel centroid in world x, y, z."""
     ct, cst = water_sphere
     pln = PhotonPlan(machine=machine)
@@ -216,7 +257,7 @@ def _single_bixel_dose(water_sphere, machine, gantry_angle, ray_pos_bev, custom_
         "bixel_width": 5.0,
     }
     pln.prop_dose_calc["enable_dij_sampling"] = False
-    pln.prop_dose_calc["use_custom_primary_photon_fluence"] = custom_fluence
+    pln.prop_dose_calc["bixel_primary_fluence"] = fluence_mode
     pln.prop_dose_calc["dose_grid"] = {"resolution": {"x": 2.0, "y": 2.0, "z": 2.0}}
 
     stf = generate_stf(ct, cst, pln)
@@ -239,8 +280,8 @@ def test_custom_primary_fluence_tilt_direction(water_sphere, ramp_fluence_machin
 
     At gantry 0 the beam's eye view x and z are the world x and z.
     """
-    _, uniform = _single_bixel_dose(water_sphere, ramp_fluence_machine, 0, ray_pos_bev, False)
-    _, custom = _single_bixel_dose(water_sphere, ramp_fluence_machine, 0, ray_pos_bev, True)
+    _, uniform = _single_bixel_dose(water_sphere, ramp_fluence_machine, 0, ray_pos_bev, "uniform")
+    _, custom = _single_bixel_dose(water_sphere, ramp_fluence_machine, 0, ray_pos_bev, "convolved")
     shift = custom - uniform
 
     axis = 0 if ray_pos_bev[0] != 0.0 else 2
@@ -249,13 +290,38 @@ def test_custom_primary_fluence_tilt_direction(water_sphere, ramp_fluence_machin
     assert abs(shift[other]) < 1e-3 * abs(shift[axis])
 
 
-def test_custom_primary_fluence_gantry_invariance(water_sphere, ramp_fluence_machine):
+@pytest.mark.parametrize("mode", ["weighted", "convolved"])
+def test_custom_primary_fluence_gantry_invariance(water_sphere, ramp_fluence_machine, mode):
     """In a phantom symmetric under gantry rotation, an off-axis bixel's fluence is the same."""
     integral = [
-        _single_bixel_dose(water_sphere, ramp_fluence_machine, g, [30.0, 0.0, 0.0], True)[0].sum()
+        _single_bixel_dose(water_sphere, ramp_fluence_machine, g, [30.0, 0.0, 0.0], mode)[0].sum()
         for g in (0, 90, 180, 270)
     ]
     assert np.allclose(integral, integral[0], rtol=1e-3)
+
+
+@pytest.mark.parametrize("ray_pos_bev", [[0.0, 0.0, 0.0], [30.0, 0.0, 0.0], [-20.0, 0.0, 15.0]])
+def test_weighted_primary_fluence_scales_uniform_bixel(
+    water_sphere, ramp_fluence_machine, ray_pos_bev
+):
+    """A weighted bixel is the uniform bixel scaled by its mean primary fluence.
+
+    The weight is the mean over the bixel, so the bixel carries the total fluence of the
+    convolved bixel: their integral doses agree although the dose shapes do not.
+    """
+    args = (water_sphere, ramp_fluence_machine, 0, ray_pos_bev)
+    uniform, _ = _single_bixel_dose(*args, "uniform")
+    weighted, _ = _single_bixel_dose(*args, "weighted")
+    convolved, _ = _single_bixel_dose(*args, "convolved")
+
+    weight = weighted.sum() / uniform.sum()
+    assert np.allclose(weighted, weight * uniform, rtol=1e-5, atol=1e-6 * weighted.max())
+    # The ramp fluence equals the distance to the axis [mm]: average it over the 5 mm bixel
+    # sampled at the default 0.5 mm convolution resolution
+    g = 0.5 * (np.arange(10) - 4.5)
+    gx, gz = np.meshgrid(g + ray_pos_bev[0], g + ray_pos_bev[2])
+    assert weight == pytest.approx(np.hypot(gx, gz).mean(), rel=1e-4)
+    assert weighted.sum() == pytest.approx(convolved.sum(), rel=1e-3)
 
 
 def _plan_with_20mm_cutoffs(prop_stf):
