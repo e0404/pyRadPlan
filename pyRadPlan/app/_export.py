@@ -22,6 +22,8 @@ import shutil
 import tempfile
 from typing import Any, Mapping, Optional
 
+import numpy as np
+
 from ._io import (
     EXPORT_FORMATS,
     MIME_ZIP,
@@ -106,13 +108,31 @@ def _dose_entries(ws: Any, dicom: bool) -> list[dict]:
     return entries
 
 
+def _plan_missing(ws: Any) -> Optional[str]:
+    """Why the RT plan of the active result cannot be exported, ``None`` if it can.
+
+    A photon plan needs the steering information (its weights are optional); an ion plan
+    also needs the spot weights of the active result, matching the steering information.
+    """
+    if ws.pln is None or ws.stf is None:
+        return "Needs a plan with steering information (Calc. Dose Influence)"
+    from pyRadPlan.io.dicom._export_photon_plan import is_photon_stf  # noqa: PLC0415
+
+    if is_photon_stf(ws.stf):
+        return None
+    weights = ws.result.fluence if ws.result is not None else None
+    if weights is None:
+        return "An ion plan needs the spot weights of an optimized result (Optimize)"
+    if np.size(weights) != ws.stf.total_number_of_bixels:
+        return "The spot weights of the active result do not fit the steering information"
+    return None
+
+
 def _dicom_kind(ws: Any) -> dict:
     reason = module_missing("pydicom")
     if reason is None and ws.ct is None:
         reason = "Load a CT first"
-    plan_reason = None
-    if ws.pln is None or ws.stf is None:
-        plan_reason = "Needs a plan with steering information (Calc. Dose Influence)"
+    plan_reason = _plan_missing(ws)
     doses = _dose_entries(ws, dicom=True)
     parts = [
         _part("ct", "CT series", None if ws.ct is not None else "No CT"),
@@ -374,26 +394,23 @@ def _write_dicom(
     options = choice["options"]
     parts = choice["parts"]
     ct = data["ct"]
-    # Unexported, the CT still lends the others its DICOM identifiers (study, frame of reference).
-    metadata = None if "ct" in parts or ct is None else ct.dicom_info
     groups: dict[str, dict[str, Any]] = {}
     for key, image in data.get("doses", {}).items():
         tag, quantity = split_result_key(key)
         groups.setdefault(tag, {})[quantity] = image
 
     def exporter(target: str, **kwargs: Any) -> Any:
+        # Unexported, the CT still gives the others geometry and DICOM identifiers.
         return DicomExporter(
             target,
             structure_format=options["structure_format"],
-            metadata=metadata,
             anonymize=options["anonymize"],
             overwrite=overwrite,
+            export_ct="ct" in parts,
             **kwargs,
         )
 
-    objects: dict[str, Any] = {}
-    if "ct" in parts:
-        objects["ct"] = ct
+    objects: dict[str, Any] = {"ct": ct}
     if data.get("cst") is not None:
         objects["cst"] = data["cst"]
     if "plan" in parts:
@@ -403,13 +420,11 @@ def _write_dicom(
     if "" in groups:
         objects["result"] = validate_result(groups.pop(""))
     written = [folder]
-    if any(objects.get(k) is not None for k in ("ct", "cst", "result", "stf")):
+    if "ct" in parts or any(objects.get(k) is not None for k in ("cst", "result", "stf")):
         exporter(folder, dvh=options["dvh"], export_plan="plan" in parts).save(**objects)
     for tag, doses in groups.items():
         sub = os.path.join(folder, _safe_name(tag))
-        sub_objects = {"result": validate_result(doses), "pln": data["plan"].get("pln")}
-        if "ct" in parts:
-            sub_objects["ct"] = ct
+        sub_objects = {"ct": ct, "result": validate_result(doses), "pln": data["plan"].get("pln")}
         exporter(sub, export_plan=False).save(**sub_objects)
         written.append(sub)
     return written

@@ -56,9 +56,11 @@ Both GUIs (the desktop application and the web version) export the loaded patien
 * **DICOM**: the CT series, the structure set (RTSTRUCT contours or SEG masks), the RT (Ion)
   Plan of the active result and the doses (RTDOSE, physical and RBE-weighted), written together
   so that they reference each other. Doses of another result go to a subfolder of their own.
-  Options add DVHs to the RTDOSE files and anonymize the patient. Left out, the CT still
-  lends the other files its DICOM identifiers (patient, study, frame of reference), so that they
-  match a CT exported before.
+  Options add DVHs to the RTDOSE files and anonymize the patient. The RT plan of an ion
+  plan needs the spot weights of an optimized result. Left out, the CT is not written but
+  still gives the other files its geometry and DICOM identifiers (patient, study, frame of
+  reference), so that they match a CT exported before; a structure set then references the
+  CT series the CT was imported from.
 * **Binary images**: ``ct.<ext>``, one binary mask per structure in ``masks/`` and one image
   per dose in ``doses/``, as NIfTI, NRRD or MetaImage. Import Binary Patient reads such a
   folder back. Not available in the web version, which cannot write image files.

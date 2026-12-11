@@ -95,6 +95,51 @@ def test_dicom_parts_and_seg(pipeline, tmp_path):
     assert _modalities(target) == ["RTDOSE"]
 
 
+def test_structures_without_the_ct_write_no_ct(pipeline, tmp_path):
+    from pyRadPlan.app import Session
+
+    _, session = pipeline
+    for fmt in ("rtstruct", "seg"):
+        target, _ = _export(
+            session,
+            tmp_path,
+            {"kind": "dicom", "parts": ["cst"], "options": {"structure_format": fmt}},
+            name=fmt,
+        )
+        assert _modalities(target) == [fmt.upper()]
+
+    # An imported patient: the structures reference the CT series it came from.
+    full, _ = _export(session, tmp_path, {"kind": "dicom", "parts": ["ct", "cst"]}, name="full")
+    imported = Session(auto_plan=False)
+    imported.load_path(full)
+    target, _ = _export(imported, tmp_path, {"kind": "dicom", "parts": ["cst"]}, name="again")
+    assert _modalities(target) == ["RTSTRUCT"]
+    ct_series = pydicom.dcmread(next(full.glob("CT*.dcm")), stop_before_pixels=True)
+    ref = pydicom.dcmread(target / "RTSTRUCT.dcm").ReferencedFrameOfReferenceSequence[0]
+    assert ref.FrameOfReferenceUID == ct_series.FrameOfReferenceUID
+    series = ref.RTReferencedStudySequence[0].RTReferencedSeriesSequence[0]
+    assert series.SeriesInstanceUID == ct_series.SeriesInstanceUID
+
+
+def test_ion_plan_needs_spot_weights(client):
+    session = client.manager.get(client.session)
+    client.ok("data.load_phantom", {"name": "TG119"})
+    client.ok(
+        "plan.set",
+        {
+            "radiation_mode": "protons",
+            "machine": "Generic",
+            "gantry_angles": [0.0],
+            "bixel_width": 10.0,
+        },
+    )
+    client.ok("workflow.generate_stf")
+    plan = next(p for p in _kind(session, "dicom")["parts"] if p["id"] == "plan")
+    assert not plan["available"] and "spot weights" in plan["reason"]
+    with pytest.raises(PreconditionError, match="spot weights"):
+        session.prepare("export_path", selection={"kind": "dicom", "parts": ["plan"]}, path=".")
+
+
 def test_dicom_doses_of_another_result_go_to_a_subfolder(client_factory, coarse_plan, tmp_path):
     client = client_factory()
     client.session = client.ok("session.create", session=False)["result"]["session"]
