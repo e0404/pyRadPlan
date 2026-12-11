@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Web version: loading data no longer speaks of uploading, as nothing leaves the browser. The first Load Folder in a tab explains that the files are loaded locally into the browser tab, before the browser's own prompt asks to "upload" them to the site; the Import DICOM dialog and the Load File / Load Folder tooltips say the same, and the log reads "Reading … into the Python runtime of this browser tab"
 - pydicom 3.0 or newer is required (was 2.4.4): the DICOM export already used pydicom 3 API (`save_as(enforce_file_format=...)`) and failed with pydicom 2, and the DICOM import's decoder check uses `pydicom.pixels`
 - The DICOM import reads the pixel data of CT series and RTDOSE files with pydicom instead of SimpleITK, so it runs unchanged in the web version; images, geometry and doses are the same as before. Compressed pixel data (JPEG, JPEG-LS, JPEG 2000) is decoded by python-gdcm from the new `dicom-codecs` extra, which the standalone desktop app includes. Without it, and always in the web version, loading such files shows a warning with the transfer syntax and what to do (install the extra, or decompress the files) instead of an error. Multi-frame (Enhanced) CT is refused with a message, and uneven slice spacing gives a warning
 - Qt and web GUIs use the documentation's blue/cyan accents for panel headings, selections and focus, with a uniform background behind panels and logos in both light and dark mode

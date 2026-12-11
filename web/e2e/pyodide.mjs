@@ -846,8 +846,17 @@ try {
     const files = readdirSync(dir).length;
     expect(!(await tid("btn-load-folder").isDisabled()), "Load Folder is enabled (DICOM import with pydicom)");
 
-    await chooseFile(() => tid("btn-load-folder").click(), dir);
+    // The first time in a tab a note says the files stay in the browser, before the browser's own "upload" prompt.
+    await chooseFile(async () => {
+      await tid("btn-load-folder").click();
+      await tid("local-folder-notice").waitFor();
+      const note = (await tid("local-folder-notice").textContent()) ?? "";
+      expect(/locally into this browser tab/.test(note) && /nothing is sent to a server/.test(note), "Load Folder first explains that the files stay in the browser");
+      await shot("local-folder-notice", tid("local-folder-notice"));
+      await tid("local-folder-choose").click();
+    }, dir);
     await tid("dicom-import-dialog").waitFor({ timeout: 5 * 60 * 1000 });
+    expect(/read locally in this browser tab/.test((await tid("dicom-local-note").textContent()) ?? ""), "the Import DICOM dialog repeats that nothing was sent");
     await tid("dicom-import-cancel").click();
     await page.waitForTimeout(300);
     const discarded = await store(async () => {
@@ -857,7 +866,7 @@ try {
         (err) => err.code,
       );
     });
-    expect(discarded === "no_dicom_upload", "Cancel discards the uploaded folder");
+    expect(discarded === "no_dicom_upload", "Cancel discards the loaded folder");
 
     const start = Date.now();
     await chooseFile(() => tid("menu-file").click().then(() => tid("menu-item-load_folder").click()), dir);

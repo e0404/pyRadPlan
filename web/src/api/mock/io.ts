@@ -792,7 +792,7 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
         const doses = dicom.filter((n) => /rtdose/i.test(n));
         const slices = dicom.filter((n) => !structs.includes(n) && !doses.includes(n) && !/rtplan/i.test(n));
         if (!slices.length && !structs.length && !doses.length) {
-          throw precondition("No DICOM CT series, structure set or dose was found in the uploaded files", "no_dicom");
+          throw precondition("No DICOM CT series, structure set or dose was found in the chosen files", "no_dicom");
         }
         mockDicomUploads.set(s, { structs, doses, compressed: slices.some((n) => /jpeg/i.test(n)) });
         return {
@@ -806,12 +806,12 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
     "data.import_dicom": (params, ctx) => {
       const s = ctx.session();
       const upload = mockDicomUploads.get(s);
-      if (!upload) throw precondition("No DICOM folder was uploaded; scan one first", "no_dicom_upload");
+      if (!upload) throw precondition("No DICOM folder was loaded; choose one first", "no_dicom_upload");
       mockDicomUploads.delete(s);
       for (const key of ["struct_file", "dose_file"] as const) {
         const file = params[key];
         if (file != null && ![...upload.structs, ...upload.doses].includes(String(file))) {
-          throw new MethodError("ValueError", `'${String(file)}' is not a file of the uploaded DICOM folder`);
+          throw new MethodError("ValueError", `'${String(file)}' is not a file of the chosen DICOM folder`);
         }
       }
       return ctx.run(s, "Importing DICOM data", async () => {
