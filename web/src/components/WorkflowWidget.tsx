@@ -3,7 +3,7 @@ import type { StageStatus } from "../api";
 import { actions, useApp, type Progress } from "../store/appStore";
 import { chooseAndLoadDij, chooseAndLoadFolder, exportPatient, loadFile, snapshotResult } from "../store/ioActions";
 import { resolvePendingChanges } from "../store/pendingChanges";
-import { FOLDER_IMPORT_TIP, folderImport, loadAccept } from "./io/capabilities";
+import { FOLDER_IMPORT_TIP, folderImport, LOAD_FILE_TIP, loadAccept } from "./io/capabilities";
 import { statusWithFurtherResults } from "./io/models";
 import { ProgressBar } from "./common";
 
@@ -118,7 +118,7 @@ export function WorkflowWidget() {
         </div>
         <div className="wf-head">Export / Save</div>
 
-        <button className="btn" disabled={!idle} onClick={() => fileInput.current?.click()} data-testid="btn-load-file">
+        <button className="btn" disabled={!idle} title={LOAD_FILE_TIP} onClick={() => fileInput.current?.click()} data-testid="btn-load-file">
           Load File
         </button>
         <button

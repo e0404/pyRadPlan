@@ -1117,7 +1117,7 @@ def prepare_scan_dicom_upload(session: Any, files: Sequence[Mapping[str, Any]]) 
 
     _require_dicom()
     if not files:
-        raise ValueError("No files were uploaded")
+        raise ValueError("No files were given")
     names = _upload_file_names([str(f.get("name", "")) for f in files])
     payloads = [f.get("data") for f in files]
 
@@ -1138,7 +1138,7 @@ def prepare_scan_dicom_upload(session: Any, files: Sequence[Mapping[str, Any]]) 
         if not (catalog["series"] or catalog["structs"] or catalog["doses"]):
             shutil.rmtree(directory, ignore_errors=True)
             raise PreconditionError(
-                "No DICOM CT series, structure set or dose was found in the uploaded files",
+                "No DICOM CT series, structure set or dose was found in the chosen files",
                 "no_dicom",
             )
         return {"upload": DicomUpload(directory, importer, paths), "catalog": catalog}
@@ -1158,13 +1158,13 @@ def prepare_import_dicom_upload(session: Any, selection: Mapping[str, Any]) -> O
     """
     upload = dicom_upload(session)
     if upload is None:
-        raise PreconditionError("No DICOM folder was uploaded; scan one first", "no_dicom_upload")
+        raise PreconditionError("No DICOM folder was loaded; choose one first", "no_dicom_upload")
     sel = dict(selection)
     for key in ("struct_file", "dose_file"):
         name = sel.get(key)
         if name is not None:
             if name not in upload.files:
-                raise ValueError(f"{name!r} is not a file of the uploaded DICOM folder")
+                raise ValueError(f"{name!r} is not a file of the chosen DICOM folder")
             sel[key] = upload.files[name]
     return prepare_import_dicom(session, upload.importer, sel)
 
