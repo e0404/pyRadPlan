@@ -1,5 +1,6 @@
 from typing import TypedDict, Annotated, ClassVar, Literal, Any, cast, Optional
 import logging
+import warnings
 
 import numpy as np
 import array_api_compat
@@ -20,6 +21,14 @@ from pyRadPlan.core.xp_utils.typing import Array
 
 
 logger = logging.getLogger(__name__)
+
+BixelPrimaryFluence = Literal["uniform", "weighted", "convolved"]
+
+_DEPRECATED_FLUENCE_KEYS = ("use_custom_primary_photon_fluence", "useCustomPrimaryPhotonFluence")
+_DEPRECATED_FLUENCE_MESSAGE = (
+    "use_custom_primary_photon_fluence is deprecated, use bixel_primary_fluence instead "
+    "(True corresponds to 'convolved', False to 'uniform')."
+)
 
 
 class DijSamplingConfig(TypedDict, total=False):
@@ -47,9 +56,24 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
 
     Attributes
     ----------
+    bixel_primary_fluence : {"uniform", "weighted", "convolved"}
+        How the machine's primary fluence enters bixel-based dose calculation:
+
+        - ``"weighted"`` (default): the kernel is convolved once per beam with a uniform
+          bixel, and each bixel's dose is scaled by the mean primary fluence across its
+          aperture. This gets the bixel's total fluence right, but not the fluence gradient
+          across it.
+        - ``"uniform"``: every bixel has a uniform unit fluence. The bixel weights are then
+          not machine weights: accounting for the primary fluence (e.g. before sequencing)
+          is left to the user.
+        - ``"convolved"``: the primary fluence across each bixel's aperture is convolved
+          with the kernel, which recomputes the kernel interpolators for every ray (slower).
+
+        Field-based dose calculation always convolves the primary fluence.
+        ``force_uniform_fluence`` replaces the primary fluence by a uniform one in both.
     use_custom_primary_photon_fluence : bool
-        Apply the machine's primary fluence profile to each bixel.
-        The kernel interpolators are then recomputed for each ray (slower).
+        Deprecated, use ``bixel_primary_fluence``. ``True`` corresponds to ``"convolved"``,
+        ``False`` to ``"uniform"``.
     kernel_cutoff : float
         Lateral cutoff of the kernel [mm]. Clipped to the tabulated range of each beam's
         kernel, so the default (``inf``) uses the full range. A warning is issued if it is
@@ -63,7 +87,7 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
         Forced penumbra used instead of kernel's penumbra [mm].
     force_uniform_fluence : bool
         Uniform fluence used instead of the primary fluence. Fluence is only
-        given by the field shape or the bixel mask.
+        given by the field shape or the bixel mask. Overrides ``bixel_primary_fluence``.
     enable_dij_sampling : bool
         Enable Dij sampling. Resamples the low-dose tail of the bixel dose to
         sparsify the dose influence matrix.
@@ -78,7 +102,10 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
     _dij_guarantee_canonical: ClassVar[bool] = True
     _dij_guarantee_nonzero: ClassVar[bool] = True
 
-    use_custom_primary_photon_fluence: bool = False
+    bixel_primary_fluence: Annotated[
+        BixelPrimaryFluence,
+        Field(description="Primary fluence handling in bixel-based dose calculation"),
+    ] = "weighted"
     kernel_cutoff: Annotated[float, Field(gt=0.0, description="Lateral kernel cutoff [mm]")] = (
         np.inf
     )
@@ -94,8 +121,53 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
     )
 
     def __init__(self, pln: PhotonPlan = None):
+        self._beam_primary_fluence: list[BixelPrimaryFluence] = []
         super().__init__(pln)
         self._rng = np.random.default_rng(self.random_seed)
+
+    @property
+    def use_custom_primary_photon_fluence(self) -> bool:
+        """Deprecated, use ``bixel_primary_fluence``."""
+        warnings.warn(_DEPRECATED_FLUENCE_MESSAGE, DeprecationWarning, stacklevel=2)
+        return self.bixel_primary_fluence == "convolved"
+
+    @use_custom_primary_photon_fluence.setter
+    def use_custom_primary_photon_fluence(self, value: bool):
+        warnings.warn(_DEPRECATED_FLUENCE_MESSAGE, DeprecationWarning, stacklevel=2)
+        self.bixel_primary_fluence = "convolved" if value else "uniform"
+
+    @classmethod
+    def _migrate_config(cls, values: dict[str, Any]) -> dict[str, Any]:
+        """
+        Translate the deprecated primary fluence switch to ``bixel_primary_fluence``.
+
+        A ``use_custom_primary_photon_fluence`` (or matRad's ``useCustomPrimaryPhotonFluence``)
+        entry sets ``bixel_primary_fluence`` with a deprecation warning, unless
+        ``bixel_primary_fluence`` is given as well.
+
+        Parameters
+        ----------
+        values : dict[str, Any]
+            Configuration entries (a copy).
+
+        Returns
+        -------
+        dict[str, Any]
+            The configuration without the deprecated entries.
+        """
+        values = super()._migrate_config(values)
+        for key in _DEPRECATED_FLUENCE_KEYS:
+            if key not in values:
+                continue
+            legacy = values.pop(key)
+            warnings.warn(_DEPRECATED_FLUENCE_MESSAGE, DeprecationWarning, stacklevel=2)
+            if "bixel_primary_fluence" not in values and "bixelPrimaryFluence" not in values:
+                values["bixel_primary_fluence"] = "convolved" if legacy else "uniform"
+        return values
+
+    def _effective_bixel_primary_fluence(self) -> BixelPrimaryFluence:
+        """Primary fluence handling of bixel-based beams after ``force_uniform_fluence``."""
+        return "uniform" if self.force_uniform_fluence else self.bixel_primary_fluence
 
     def _init_dose_calc(self, ct, cst, stf) -> dict[str, Any]:
         dij = super()._init_dose_calc(ct, cst, stf)
@@ -117,8 +189,18 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
 
         # Initialize random number generator for the dij sampling
         self._rng = np.random.default_rng(self.random_seed)
+        self._beam_primary_fluence = []
 
         return dij
+
+    def _finalize_dose(self, dij: dict):
+        # A dij mixing beams records the coarsest primary fluence model among them
+        recorded = set(getattr(self, "_beam_primary_fluence", ()))
+        for mode in ("uniform", "weighted", "convolved"):
+            if mode in recorded:
+                dij["primary_fluence"] = mode
+                break
+        return super()._finalize_dose(dij)
 
     @staticmethod
     def _open_field_extent(beamlet: FieldShape) -> float:
@@ -183,6 +265,12 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
         xp = array_api_compat.array_namespace(beam_info["valid_coords_all"])
 
         beam_info["field_based_dose_calc"] = field_based_dose_calc
+        if self.force_uniform_fluence:
+            self._beam_primary_fluence.append("uniform")
+        elif field_based_dose_calc:
+            self._beam_primary_fluence.append("convolved")
+        else:
+            self._beam_primary_fluence.append(self.bixel_primary_fluence)
         beam_info["effective_lateral_cut_off"] = self._effective_lateral_cutoff
 
         field_limit = np.ceil(field_width / (2 * self.int_conv_resolution))
@@ -292,10 +380,11 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
         conv_mx_x, conv_mx_z = array_meshgrid(kernel_conv_grid, kernel_conv_grid, indexing="xy")
 
         # Gaussian penumbra convolution via FFT
+        convolve_per_ray = self._effective_bixel_primary_fluence() == "convolved"
         if not field_based_dose_calc:
             f_pre = xp.ones_like(beam_info["f_x"], dtype=xp.float32)  # relative fluence
 
-            if not self.use_custom_primary_photon_fluence:
+            if not convolve_per_ray:
                 f_pre = _ifft2(
                     _fft2(f_pre, (gauss_conv_size, gauss_conv_size))
                     * _fft2(gauss_filter, (gauss_conv_size, gauss_conv_size))
@@ -342,7 +431,7 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
 
         if not field_based_dose_calc:
             beam_info["f_pre"] = f_pre
-            if not self.use_custom_primary_photon_fluence:
+            if not convolve_per_ray:
                 kernel_interpolators = self._get_kernel_interpolators(beam_info, f_pre)
                 beam_info["kernel_interpolators"] = kernel_interpolators
 
@@ -397,6 +486,8 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
             - ``beamlets``: list of beamlet dicts, of which ``weight`` is used here
             - ``radial_dist_sq``: squared radial distances of the voxels to the current ray [mm^2]
             - ``bixel_width``: the width of the bixel [mm]
+            - ``primary_fluence_weight`` (optional): mean primary fluence across the bixel
+              (``bixel_primary_fluence="weighted"``)
         k : int
             Index of the beamlet on the ray.
 
@@ -444,6 +535,8 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
         bixel_dose = xp.sum(dose_component, axis=0)
         # Scale dose by inverse square law
         bixel_dose = bixel_dose * ((sad / geo_depths) ** 2)
+        if "primary_fluence_weight" in curr_ray:
+            bixel_dose = bixel_dose * curr_ray["primary_fluence_weight"]
 
         bixel["physical_dose"] = bixel_dose
         # Weight of the beamlet corresponding to the bixel
@@ -623,9 +716,10 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
     def _init_ray(self, beam_info: dict[str], j: int) -> dict[str]:
         """Initialize the current ray.
 
-        If ``use_custom_primary_photon_fluence`` is True or the beam is field-based, the
+        If the beam is field-based or ``bixel_primary_fluence`` is ``"convolved"``, the
         kernel interpolators are computed for the ray. Otherwise, the pre-computed kernel
-        interpolators from the beam are used.
+        interpolators from the beam are used, and with ``"weighted"`` the ray carries the
+        mean primary fluence across its bixel as ``primary_fluence_weight``.
 
         Parameters
         ----------
@@ -649,7 +743,8 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
         ray["kernel"] = beam_info["kernel"]
         ray["kernel_depth_parameters"] = beam_info["kernel_depth_parameters"]
 
-        if self.use_custom_primary_photon_fluence or beam_info["field_based_dose_calc"]:
+        bixel_fluence = self._effective_bixel_primary_fluence()
+        if bixel_fluence == "convolved" or beam_info["field_based_dose_calc"]:
             logger.debug("Calculating custom kernel interpolators for ray %d.", j)
             xp = self.xp
 
@@ -671,15 +766,7 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
             f_x = to_namespace(xp, beam_info["f_x"], device=self.device)
             f_z = to_namespace(xp, beam_info["f_z"], device=self.device)
 
-            # Get the primary fluence from the kernel
-            primary_fluence = cast(PhotonSVDKernel, beam_info["kernel"]).primary_fluence
-
-            # f_x and f_z are lateral offsets from the ray in the beam's eye view; compute the
-            # radial distances of the fluence grid to the ray position in the BEV plane.
-            r = xp.sqrt(
-                (f_x + float(ray["ray_pos_bev"][0])) ** 2
-                + (f_z + float(ray["ray_pos_bev"][2])) ** 2
-            )
+            r = self._radial_distance_to_axis(ray, f_x, f_z)
 
             if not (f.shape == f_x.shape == f_z.shape == r.shape):
                 raise ValueError("Shape mismatch in kernel interpolation!")
@@ -689,11 +776,7 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
             if self.force_uniform_fluence:
                 fx = f
             else:
-                fx = f * interp1d(
-                    r,
-                    to_namespace(xp, primary_fluence[:, 0], device=self.device),
-                    to_namespace(xp, primary_fluence[:, 1], device=self.device),
-                )
+                fx = f * self._primary_fluence_at(beam_info, r)
 
             # Convolve the fluence with the Gaussian penumbra filter via FFT, where
             # both inputs are zero-padded to the size of the gaussian convolution grid.
@@ -705,5 +788,36 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
             ray["kernel_interpolators"] = self._get_kernel_interpolators(beam_info, fx)
         else:
             ray["kernel_interpolators"] = beam_info["kernel_interpolators"]
+            if bixel_fluence == "weighted":
+                # The mean over the bixel aperture keeps the bixel's total fluence equal to
+                # the one of the "convolved" mode
+                xp = self.xp
+                f_x = to_namespace(xp, beam_info["f_x"], device=self.device)
+                f_z = to_namespace(xp, beam_info["f_z"], device=self.device)
+                r = self._radial_distance_to_axis(ray, f_x, f_z)
+                ray["primary_fluence_weight"] = float(
+                    xp.mean(self._primary_fluence_at(beam_info, r))
+                )
 
         return ray
+
+    @staticmethod
+    def _radial_distance_to_axis(ray: dict, f_x: Array, f_z: Array) -> Array:
+        """Radial distance [mm] of the fluence grid points of a ray to the central axis.
+
+        ``f_x`` and ``f_z`` are lateral offsets from the ray in the beam's eye view.
+        """
+        xp = array_api_compat.array_namespace(f_x)
+        return xp.sqrt(
+            (f_x + float(ray["ray_pos_bev"][0])) ** 2 + (f_z + float(ray["ray_pos_bev"][2])) ** 2
+        )
+
+    def _primary_fluence_at(self, beam_info: dict, r: Array) -> Array:
+        """Primary fluence of the beam's kernel interpolated at radial distances ``r`` [mm]."""
+        xp = self.xp
+        primary_fluence = cast(PhotonSVDKernel, beam_info["kernel"]).primary_fluence
+        return interp1d(
+            r,
+            to_namespace(xp, primary_fluence[:, 0], device=self.device),
+            to_namespace(xp, primary_fluence[:, 1], device=self.device),
+        )
