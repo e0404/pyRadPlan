@@ -59,11 +59,13 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
     bixel_primary_fluence : {"uniform", "weighted", "convolved"}
         How the machine's primary fluence enters bixel-based dose calculation:
 
-        - ``"uniform"`` (default): every bixel has a uniform unit fluence. Weighting the
-          bixels with the primary fluence is left to the user (e.g. through the optimizer).
-        - ``"weighted"``: the kernel is convolved once per beam with a uniform bixel, and
-          each bixel's dose is scaled by the mean primary fluence across its aperture. This
-          gets the bixel's total fluence right, but not the fluence gradient across it.
+        - ``"weighted"`` (default): the kernel is convolved once per beam with a uniform
+          bixel, and each bixel's dose is scaled by the mean primary fluence across its
+          aperture. This gets the bixel's total fluence right, but not the fluence gradient
+          across it.
+        - ``"uniform"``: every bixel has a uniform unit fluence. The bixel weights are then
+          not machine weights: accounting for the primary fluence (e.g. before sequencing)
+          is left to the user.
         - ``"convolved"``: the primary fluence across each bixel's aperture is convolved
           with the kernel, which recomputes the kernel interpolators for every ray (slower).
 
@@ -103,7 +105,7 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
     bixel_primary_fluence: Annotated[
         BixelPrimaryFluence,
         Field(description="Primary fluence handling in bixel-based dose calculation"),
-    ] = "uniform"
+    ] = "weighted"
     kernel_cutoff: Annotated[float, Field(gt=0.0, description="Lateral kernel cutoff [mm]")] = (
         np.inf
     )
@@ -119,6 +121,7 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
     )
 
     def __init__(self, pln: PhotonPlan = None):
+        self._beam_primary_fluence: list[BixelPrimaryFluence] = []
         super().__init__(pln)
         self._rng = np.random.default_rng(self.random_seed)
 
@@ -186,8 +189,18 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
 
         # Initialize random number generator for the dij sampling
         self._rng = np.random.default_rng(self.random_seed)
+        self._beam_primary_fluence = []
 
         return dij
+
+    def _finalize_dose(self, dij: dict):
+        # A dij mixing beams records the coarsest primary fluence model among them
+        recorded = set(self._beam_primary_fluence)
+        for mode in ("uniform", "weighted", "convolved"):
+            if mode in recorded:
+                dij["primary_fluence"] = mode
+                break
+        return super()._finalize_dose(dij)
 
     @staticmethod
     def _open_field_extent(beamlet: FieldShape) -> float:
@@ -252,6 +265,12 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
         xp = array_api_compat.array_namespace(beam_info["valid_coords_all"])
 
         beam_info["field_based_dose_calc"] = field_based_dose_calc
+        if self.force_uniform_fluence:
+            self._beam_primary_fluence.append("uniform")
+        elif field_based_dose_calc:
+            self._beam_primary_fluence.append("convolved")
+        else:
+            self._beam_primary_fluence.append(self.bixel_primary_fluence)
         beam_info["effective_lateral_cut_off"] = self._effective_lateral_cutoff
 
         field_limit = np.ceil(field_width / (2 * self.int_conv_resolution))

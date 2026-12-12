@@ -188,8 +188,9 @@ one line:
 Primary photon fluence in bixel-based calculation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A photon machine stores the primary fluence profile of its open field, which falls off (or
-rises) away from the central axis. In bixel-based calculation (the dose influence matrix), the
+A photon machine stores the primary fluence profile of its open field, normalized to 1 on the
+central axis. It rises slightly away from the axis for flattened beams and falls off strongly for
+flattening-filter-free (FFF) beams. In bixel-based calculation (the dose influence matrix), the
 ``"SVDPB"`` engine's ``bixel_primary_fluence`` decides how this profile enters each bixel:
 
 .. list-table::
@@ -198,13 +199,15 @@ rises) away from the central axis. In bixel-based calculation (the dose influenc
 
    * - Value
      - Bixel fluence
-   * - ``"uniform"``
-     - Unit fluence (default). Every bixel is computed with the same kernel convolution; the
-       primary fluence is ignored, so its weighting is left to the optimizer or to you.
    * - ``"weighted"``
-     - The uniform bixel scaled by the mean primary fluence across it. As fast as
-       ``"uniform"`` and with the right fluence per bixel, but without the fluence gradient
-       across the bixel.
+     - The default. A uniform bixel scaled by the mean primary fluence across it: the
+       right fluence per bixel at the cost of a single kernel convolution per beam, but
+       without the fluence gradient across the bixel.
+   * - ``"uniform"``
+     - Unit fluence. Every bixel is computed with the same kernel convolution and the primary
+       fluence is ignored, so the bixel weights are not what the machine delivers: accounting
+       for the primary fluence is up to you. Sequencing such a dose influence matrix logs a
+       warning.
    * - ``"convolved"``
      - The primary fluence across the bixel convolved with the kernel, including its gradient
        across the bixel. The kernel convolution is repeated for every bixel, which makes the
@@ -212,12 +215,14 @@ rises) away from the central axis. In bixel-based calculation (the dose influenc
 
 .. code-block:: python
 
-    pln.prop_dose_calc = {"engine": "SVDPB", "bixel_primary_fluence": "weighted"}
+    pln.prop_dose_calc = {"engine": "SVDPB", "bixel_primary_fluence": "convolved"}
 
-Field-based calculation (MLC shapes) always convolves the primary fluence, and
-``force_uniform_fluence=True`` replaces it by a uniform fluence in all cases. The former switch
-``use_custom_primary_photon_fluence`` is deprecated: ``True`` corresponds to ``"convolved"``,
-``False`` to ``"uniform"``.
+With ``"weighted"`` and ``"convolved"`` the bixel weights are relative machine weights, so an
+optimized fluence can be sequenced directly. Field-based calculation (MLC shapes) always
+convolves the primary fluence, and ``force_uniform_fluence=True`` replaces it by a uniform
+fluence in all cases. The dose influence matrix records which model was used in
+``dij.primary_fluence``. The former switch ``use_custom_primary_photon_fluence`` is
+deprecated: ``True`` corresponds to ``"convolved"``, ``False`` to ``"uniform"``.
 
 .. _concept_ai_dose_calculation:
 

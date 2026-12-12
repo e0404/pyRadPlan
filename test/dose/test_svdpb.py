@@ -19,6 +19,8 @@ from pyRadPlan.visualization._plot_slice import plot_slice
 def test_photons(test_data_photons):
     pln, ct, cst, stf, dij, result = test_data_photons
     pln.prop_dose_calc["enable_dij_sampling"] = False
+    # matRad's reference applies no primary fluence to its bixels
+    pln.prop_dose_calc["bixel_primary_fluence"] = "uniform"
     result_py = calc_dose_forward(ct, cst, stf, pln, weights=None)
     result_py = sitk.GetArrayFromImage(result_py.physical_dose.values)
     result_matRad = np.transpose(result["physicalDose"], (2, 0, 1))
@@ -65,6 +67,8 @@ def test_photons_field_based():
     stf = generate_stf(ct, cst, pln)
     masks = [b.mask.copy() for beam in stf.beams for ray in beam.rays for b in ray.beamlets]
     dose = sitk.GetArrayFromImage(calc_dose_forward(ct, cst, stf, pln).physical_dose.values)
+    # Field shapes always carry the primary fluence, whatever the bixel setting
+    assert calc_dose_influence(ct, cst, stf, pln).primary_fluence == "convolved"
 
     # The field shapes are resampled for the calculation only, not in the caller's stf
     after = [b.mask for beam in stf.beams for ray in beam.rays for b in ray.beamlets]
@@ -155,9 +159,10 @@ def test_bixel_dose_is_mirror_symmetric(test_data_photons):
 
 @pytest.mark.parametrize("mode", ["weighted", "convolved"])
 def test_bixel_based_primary_fluence(test_data_photons, mode):
-    """A forced uniform fluence matches the default bixel dose, the primary fluence changes it."""
+    """A forced uniform fluence matches the uniform bixel dose, the primary fluence changes it."""
     pln, ct, cst, stf, _, _ = test_data_photons
     pln.prop_dose_calc["enable_dij_sampling"] = False
+    pln.prop_dose_calc["bixel_primary_fluence"] = "uniform"
     default = sitk.GetArrayFromImage(calc_dose_forward(ct, cst, stf, pln)["physical_dose"].values)
 
     pln.prop_dose_calc["bixel_primary_fluence"] = mode
@@ -213,6 +218,28 @@ def test_config_forms_keep_deprecated_primary_fluence_switch(legacy, expected):
     with pytest.deprecated_call():
         entries = valid_entries(PhotonPencilBeamSVDEngine.config_model(), stored)
     assert entries == {"bixel_primary_fluence": expected, "kernel_cutoff": 40.0}
+
+
+def test_bixel_primary_fluence_defaults_to_weighted():
+    pln = PhotonPlan(machine="Generic")
+    pln.prop_dose_calc = {"engine": "SVDPB"}
+    assert get_engine(pln).bixel_primary_fluence == "weighted"
+
+
+@pytest.mark.parametrize(
+    "settings,expected",
+    [
+        ({}, "weighted"),
+        ({"bixel_primary_fluence": "uniform"}, "uniform"),
+        ({"bixel_primary_fluence": "convolved"}, "convolved"),
+        ({"bixel_primary_fluence": "convolved", "force_uniform_fluence": True}, "uniform"),
+    ],
+)
+def test_dij_records_primary_fluence(test_data_photons, settings, expected):
+    """The dij states how the primary fluence entered its columns."""
+    pln, ct, cst, stf, _, _ = test_data_photons
+    pln.prop_dose_calc.update({"enable_dij_sampling": False, **settings})
+    assert calc_dose_influence(ct, cst, stf, pln).primary_fluence == expected
 
 
 def test_bixel_primary_fluence_rejects_unknown_mode():
