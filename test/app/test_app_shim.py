@@ -45,6 +45,12 @@ session = manager.get(source)
 dose = sitk.Cast(session.workspace.ct.cube_hu, sitk.sitkFloat64) * 0.0 + 2.0
 session.workspace.result = {"physical_dose": dose}
 
+kinds = call("export.options", {}, source)["result"]["kinds"]
+out["export_kinds"] = {k["kind"]: k["available"] for k in kinds}
+bundle = call("export.bundle", {"kind": "dicom", "parts": ["ct", "cst", "doses"],
+                                "options": {"structure_format": "seg"}}, source)
+out["dicom_bundle"] = bundle["result"]["files"] if bundle["ok"] else bundle["error"]
+
 saved = {}
 for obj, fmt, extra in [
     ("pln", "mat", {}), ("pln", "pickle", {}), ("cst", "pickle", {}), ("cst", "npz", {}),
@@ -91,9 +97,19 @@ def shim_run():
     return json.loads(lines[-1][len("RESULT") :])
 
 
+def test_export_kinds_under_the_stand_in(shim_run):
+    """DICOM and workspace export work with the stand-in; binary images need WriteImage."""
+    assert shim_run["export_kinds"] == {"dicom": True, "binary": False, "workspace": True}
+    files = shim_run["dicom_bundle"]
+    assert "SEG.dcm" in files and any(f.startswith("CT") for f in files)
+    assert "RTDOSE_physical_dose.dcm" in files
+
+
 def test_capabilities_detect_the_missing_image_io(shim_run):
     features = shim_run["features"]
-    assert not features["image_file_io"] and not features["dicom_import"]
+    assert not features["image_file_io"]
+    # The DICOM import reads with pydicom only, so it works under the stand-in.
+    assert features["dicom_import"]
     export = shim_run["export"]
     for obj in ("cst", "result"):
         for fmt in ("nifti", "nrrd", "meta"):
@@ -112,7 +128,7 @@ def test_capabilities_detect_the_missing_image_io(shim_run):
         assert export[key] is True, key
     imports = shim_run["import"]
     assert imports["mat"] and imports["npz"] and imports["pickle"]
-    assert not imports["nifti"] and not imports["dcm"]
+    assert not imports["nifti"] and imports["dcm"]
 
 
 def test_browser_formats_save_and_image_formats_are_refused(shim_run):

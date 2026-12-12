@@ -169,9 +169,7 @@ try {
   await openMenu("file");
   expect(await disabled("menu-item-save_pln"), "Save Plan disabled without a plan");
   expect(await disabled("menu-item-save_workspace"), "Save Workspace disabled without a CT");
-  expect(await disabled("menu-item-load_folder"), "Load Folder is a stub");
-  const folderTip = (await tid("menu-item-load_folder").getAttribute("title")) ?? "";
-  expect(folderTip.includes("SimpleITK"), `Load Folder tooltip carries the capability reason: ${folderTip.split("\n").pop()}`);
+  expect(!(await disabled("menu-item-load_folder")), "Load Folder imports DICOM folders");
   await tid("menu-item-phantoms").hover();
   await tid("submenu-phantoms").waitFor();
   await tid("menu-item-phantoms").click();

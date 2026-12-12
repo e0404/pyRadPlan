@@ -119,8 +119,12 @@ production host must send the same headers (or use a service-worker shim such as
   Result Computation = `optimization`. The buttons are the Qt ones in the Qt places (Load File /
   Load Folder / Import from Binary, Calc. Dose Influence / Load Dij, Optimize / Recalculate Dose /
   Run Sequencing, Snapshot Result); there is no Run All, Generate STF or phantom selector, phantoms
-  are opened from File > Open Example Phantom as in Qt. "Load Folder" (capability reason) and "Import from Binary"
-  ("Not yet implemented", as Qt) are disabled. While busy the status label shows the progress label,
+  are opened from File > Open Example Phantom as in Qt. "Import from Binary" ("Not yet implemented", as Qt) is
+  disabled. "Load Folder" opens the browser's folder chooser for DICOM data (`loadDicomFolder` in
+  `store/ioActions.tsx`; the first time in a tab after a note that the files stay in the browser): the
+  files with the DICOM preamble are passed to the Python runtime of the tab with `data.scan_dicom`,
+  the Import DICOM dialog (`components/io/DicomImportDialog.tsx`) picks CT series, structure set
+  and dose, and `data.import_dicom` imports them (Cancel calls `data.discard_dicom`). While busy the status label shows the progress label,
   detail and fraction (Qt shows the progress levels there); there is no separate detail line.
   `workflow.run_all` and `workflow.generate_stf` stay protocol methods (tests, app smoke).
   Calc. Dose Influence generates the stf again every time (v1 amendment 20), so its dot turns

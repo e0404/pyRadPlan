@@ -43,6 +43,31 @@ def _export(tmp_path, ct=None, cst=None, dose=None, **kwargs):
     return out
 
 
+def test_unexported_ct_is_referenced_not_written(dicom_patient, tmp_path):
+    """export_ct=False keeps the CT's identifiers and references its imported series."""
+    ct, cst = dicom_patient
+    info = ct.dicom_info
+    out = _export(tmp_path, ct=ct, cst=cst, export_ct=False)
+    assert sorted(p.name for p in out.glob("*.dcm")) == ["RTSTRUCT.dcm"]
+    ref = _read(out / "RTSTRUCT.dcm").ReferencedFrameOfReferenceSequence[0]
+    assert ref.FrameOfReferenceUID == info.frame_of_reference_uid
+    series = ref.RTReferencedStudySequence[0].RTReferencedSeriesSequence[0]
+    assert series.SeriesInstanceUID == info.series_instance_uid
+    assert [i.ReferencedSOPInstanceUID for i in series.ContourImageSequence] == list(
+        info.sop_instance_uids
+    )
+
+    out = tmp_path / "seg"
+    DicomExporter(out, structure_format="seg", export_ct=False, anonymize=True).save(
+        ct=ct, cst=cst
+    )
+    seg = _read(out / "SEG.dcm")
+    assert sorted(p.name for p in out.glob("*.dcm")) == ["SEG.dcm"]
+    # Anonymized, the original CT series is not referenced.
+    assert "ReferencedSeriesSequence" not in seg
+    assert seg.FrameOfReferenceUID != info.frame_of_reference_uid
+
+
 def _dose_like(ct):
     return sitk.Cast(ct.cube_hu * 0 + 1.0, sitk.sitkFloat64)
 

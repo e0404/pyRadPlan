@@ -1,9 +1,9 @@
 import { useRef } from "react";
-import { featureStatus, type StageStatus } from "../api";
+import type { StageStatus } from "../api";
 import { actions, useApp, type Progress } from "../store/appStore";
-import { chooseAndLoadDij, loadFile, snapshotResult } from "../store/ioActions";
+import { chooseAndLoadDij, chooseAndLoadFolder, exportPatient, loadFile, snapshotResult } from "../store/ioActions";
 import { resolvePendingChanges } from "../store/pendingChanges";
-import { loadAccept } from "./io/capabilities";
+import { FOLDER_IMPORT_TIP, folderImport, LOAD_FILE_TIP, loadAccept } from "./io/capabilities";
 import { statusWithFurtherResults } from "./io/models";
 import { ProgressBar } from "./common";
 
@@ -64,13 +64,7 @@ export function WorkflowWidget() {
 
   const statusText = busy ? busyStatusText(busy, progress) : statusWithFurtherResults(state?.status ?? "Connecting…", state?.results?.tags);
 
-  const dicom = featureStatus(info, "dicom_import");
-  const imageIo = featureStatus(info, "image_file_io");
-  const folderReason = !dicom.available
-    ? dicom.reason
-    : !imageIo.available
-      ? imageIo.reason
-      : "Folder import is not available in the web interface.";
+  const folder = folderImport(info);
   const dijSupported = hasMethod("data.load_dij");
   const dijEnabled = idle && dijSupported && state?.actions.load_dij !== false;
   const snapshotEnabled = idle && hasMethod("workflow.snapshot") && Boolean(state?.actions.snapshot);
@@ -124,7 +118,7 @@ export function WorkflowWidget() {
         </div>
         <div className="wf-head">Export / Save</div>
 
-        <button className="btn" disabled={!idle} onClick={() => fileInput.current?.click()} data-testid="btn-load-file">
+        <button className="btn" disabled={!idle} title={LOAD_FILE_TIP} onClick={() => fileInput.current?.click()} data-testid="btn-load-file">
           Load File
         </button>
         <button
@@ -155,8 +149,9 @@ export function WorkflowWidget() {
 
         <button
           className="btn"
-          disabled
-          title={`Import a folder of DICOM data, or a folder of image files (CT + binary structure masks)\n\nNot available: ${folderReason}`}
+          disabled={!idle || !folder.available}
+          title={folder.available ? FOLDER_IMPORT_TIP : `${FOLDER_IMPORT_TIP}\n\nNot available: ${folder.reason}`}
+          onClick={() => void chooseAndLoadFolder()}
           data-testid="btn-load-folder"
         >
           Load Folder
@@ -179,7 +174,15 @@ export function WorkflowWidget() {
         >
           Recalculate Dose
         </button>
-        <span />
+        <button
+          className="btn"
+          disabled={!idle || !state?.has.ct || !hasMethod("export.bundle")}
+          title="Export the patient as DICOM, as binary images or as a workspace file"
+          onClick={() => void exportPatient()}
+          data-testid="btn-export"
+        >
+          Export…
+        </button>
 
         <button className="btn" disabled title="Not yet implemented" data-testid="btn-import-binary">
           Import from Binary

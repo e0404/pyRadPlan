@@ -204,7 +204,8 @@ physical dose only and prepares again with `physical_only=True`, `invalid_refere
 `Operation.warnings` and are logged and shown in the status line before the run starts.
 Migrated: Calc. Dose Influence, Optimize, Recalculate Dose, phantom and file loads, Load Dij,
 Snapshot Result, the image / binary / DICOM imports (scan and load), every save and export
-(`save_path`, reported by the same "Saved:" box), the objectives table, VOI editor and colour
+(`save_path`, and `export_path` for the Export dialogs built from
+`pyRadPlan.app._export.export_options`, reported by the same "Saved:" box), the objectives table, VOI editor and colour
 edits, the tissue dialog. A save refused at prepare time (missing object, wrong file ending) shows
 the session's message in a warning box. The VOI editor is reachable while a calculation runs (the
 viewer stays enabled); its edit is kept with `call_when_idle` and written when the run ends,
