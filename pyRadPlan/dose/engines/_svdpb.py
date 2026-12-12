@@ -195,7 +195,7 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
 
     def _finalize_dose(self, dij: dict):
         # A dij mixing beams records the coarsest primary fluence model among them
-        recorded = set(self._beam_primary_fluence)
+        recorded = set(getattr(self, "_beam_primary_fluence", ()))
         for mode in ("uniform", "weighted", "convolved"):
             if mode in recorded:
                 dij["primary_fluence"] = mode
