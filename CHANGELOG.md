@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Qt numeric controls reserve space for compact arrow buttons; on Windows 11 the penalty controls in Objectives and constraints no longer overlap their numbers
 - Qt panel title styling preserves explicit widget fonts, including the bold, enlarged Gamma Analysis pass rate
+- Photon SVD pencil beam engine: the absolute dose depended on `int_conv_resolution`. The first entry of the tabulated kernels is the kernel integrated over the central disc of radius `kernel_pos[1]` (0.5 mm), as written by the kernel fit, but it was sampled like a density, so it scaled with the resolution squared: open field doses were about 3 % higher at 0.25 mm and about 3 times higher at 1 mm than at the default 0.5 mm. The disc is now a fixed weight on the central pixel, which leaves doses at 0.5 mm unchanged and keeps them within 1 % at 0.25 and 1 mm, as in matRad
 
 ### Security
 
