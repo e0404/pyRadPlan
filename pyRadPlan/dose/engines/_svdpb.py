@@ -318,16 +318,9 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
             "Kernel SSD = %g mm using %d components", center_ssd, kernel.num_kernel_components
         )
 
-        # Get Interpolators
-        # The kernel [1/mm^2] is scaled with int_conv_resolution^2 [mm^2] for correct normalization
-        # of the convolution (dx and dz in convolution integral), so the kernel_mxs is dimensionless.
         kernel_pos = xp.asarray(kernel.kernel_pos, dtype=kernels_at_ssd.dtype)
-        kernel_mxs = self.int_conv_resolution**2 * interp1d(
-            xp.sqrt(kernel_x**2 + kernel_z**2),
-            kernel_pos,
-            kernels_at_ssd,
-            left=0.0,
-            right=0.0,
+        kernel_mxs = self._kernel_matrices(
+            kernel_pos, kernels_at_ssd, kernel_x, kernel_z, self.int_conv_resolution
         )
 
         beam_info["kernel"] = kernel
@@ -347,6 +340,51 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
                 beam_info["kernel_interpolators"] = kernel_interpolators
 
         return beam_info
+
+    @staticmethod
+    def _kernel_matrices(
+        kernel_pos: Array, kernels: Array, kernel_x: Array, kernel_z: Array, resolution: float
+    ) -> Array:
+        """Kernels sampled on the convolution grid, normalized for the convolution integral.
+
+        The kernels [1/mm^2] are scaled with ``resolution**2`` [mm^2] (dx and dz of the
+        convolution integral), so the matrices are dimensionless. If the kernels are tabulated
+        from r = 0, their first entry is not a density but the kernel integrated over the central
+        disc of radius ``kernel_pos[1]``, divided by ``kernel_pos[1]**2``: the kernel fit lumps
+        the disc into one pixel of the tabulation grid. This weight is put on the central pixel
+        whatever the resolution, and the kernels are zero elsewhere in the disc. On a grid with
+        the tabulation spacing, this equals sampling the kernels directly.
+
+        Parameters
+        ----------
+        kernel_pos : Array
+            Radial positions of the tabulated kernels [mm], shape (n_positions,).
+        kernels : Array
+            Tabulated kernels [1/mm^2], shape (n_components, n_positions).
+        kernel_x : Array
+            Lateral x positions of the convolution grid [mm], symmetric around 0.
+        kernel_z : Array
+            Lateral z positions of the convolution grid [mm], symmetric around 0.
+        resolution : float
+            Resolution of the convolution grid [mm].
+
+        Returns
+        -------
+        Array
+            Kernel matrices, shape (n_components, *kernel_x.shape).
+        """
+        xp = array_api_compat.array_namespace(kernel_x)
+        r = xp.sqrt(kernel_x**2 + kernel_z**2)
+        kernel_mxs = resolution**2 * interp1d(r, kernel_pos, kernels, left=0.0, right=0.0)
+
+        if kernel_pos.shape[0] > 1 and float(kernel_pos[0]) == 0.0:
+            disc_radius = float(kernel_pos[1])
+            disc_weight = xp.reshape(disc_radius**2 * kernels[:, 0], (-1, 1, 1))
+            zeros = xp.zeros_like(kernel_mxs)
+            kernel_mxs = xp.where(r < disc_radius, zeros, kernel_mxs)
+            kernel_mxs = xp.where(r == xp.min(r), disc_weight + zeros, kernel_mxs)
+
+        return kernel_mxs
 
     def _get_kernel_depth_parameters(self, curr_ray: dict, depths: Array) -> tuple:
         """Reuse depth constants for this beam's kernel, depth dtype and device."""
