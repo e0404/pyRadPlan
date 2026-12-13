@@ -6,7 +6,7 @@ from pyRadPlan import PhotonPlan, generate_stf, load_tg119
 from pyRadPlan.ct import create_ct
 from pyRadPlan.cst import create_cst
 from pyRadPlan.dose import calc_dose_forward, calc_dose_influence
-from pyRadPlan.dose.engines import get_engine
+from pyRadPlan.dose.engines import PhotonPencilBeamSVDEngine, get_engine
 from pyRadPlan.geometry import lps
 from pyRadPlan.machines import MLC, create_bld, load_from_name
 from pyRadPlan.result._beam_sequence import BeamSequence
@@ -361,6 +361,68 @@ def test_weighted_primary_fluence_scales_uniform_bixel(
     gx, gz = np.meshgrid(g + ray_pos_bev[0], g + ray_pos_bev[2])
     assert weight == pytest.approx(np.hypot(gx, gz).mean(), rel=1e-4)
     assert weighted.sum() == pytest.approx(convolved.sum(), rel=1e-3)
+
+
+def _generic_kernels():
+    """Kernel positions [mm] and kernel components [1/mm^2] of the Generic photon machine."""
+    machine = load_from_name("photons", "Generic")
+    kernel = next(iter(machine.pb_kernels.values()))
+    return kernel.kernel_pos, kernel.get_kernels_at_ssd(kernel.kernel_ssds[0])
+
+
+def _kernel_matrices(kernel_pos, kernels, resolution, limit):
+    grid = resolution * np.arange(-limit, limit + 1)
+    x, z = np.meshgrid(grid, grid, indexing="xy")
+    return PhotonPencilBeamSVDEngine._kernel_matrices(kernel_pos, kernels, x, z, resolution), x, z
+
+
+def test_kernel_matrices_unchanged_at_tabulation_spacing():
+    """At the tabulation spacing, the central disc weight equals sampling the kernels."""
+    kernel_pos, kernels = _generic_kernels()
+    resolution = kernel_pos[1] - kernel_pos[0]
+    mxs, x, z = _kernel_matrices(kernel_pos, kernels, resolution, 40)
+    r = np.sqrt(x**2 + z**2)
+    for c in range(kernels.shape[0]):
+        sampled = resolution**2 * np.interp(r, kernel_pos, kernels[c], left=0.0, right=0.0)
+        np.testing.assert_allclose(mxs[c], sampled, rtol=0.0, atol=1e-12)
+
+
+def test_kernel_matrices_integral_independent_of_resolution():
+    """The first kernel entry is the integral over the central disc, not a density.
+
+    Sampled like a density, it scaled the kernel integral with the resolution squared (about
+    three times the integral at 1 mm).
+    """
+    kernel_pos, kernels = _generic_kernels()
+    integrals = np.array(
+        [
+            _kernel_matrices(kernel_pos, kernels, res, int(np.ceil(kernel_pos[-1] / res)))[0].sum(
+                axis=(1, 2)
+            )
+            for res in (0.1, 0.25, 0.5, 1.0)
+        ]
+    )
+    # Within 1 % of the dominating first component, compared to the tabulation spacing (0.5 mm)
+    np.testing.assert_allclose(
+        integrals, np.tile(integrals[2], (4, 1)), rtol=0.0, atol=1e-2 * abs(integrals[2, 0])
+    )
+
+
+def test_open_field_dose_independent_of_convolution_resolution():
+    """The central axis dose of an open field does not depend on int_conv_resolution."""
+    ct, cst = _water_cube(31, 2.0, 5)
+    pln = _plan_with_20mm_cutoffs(
+        {"gantry_angles": [0.0], "couch_angles": [0.0], "bixel_width": 5.0}
+    )
+    pln.prop_dose_calc["dose_grid"] = {"resolution": {"x": 2.0, "y": 2.0, "z": 2.0}}
+    stf = generate_stf(ct, cst, pln)
+
+    axis_dose = []
+    for res in (0.25, 0.5, 1.0):
+        pln.prop_dose_calc["int_conv_resolution"] = res
+        dose = sitk.GetArrayFromImage(calc_dose_forward(ct, cst, stf, pln).physical_dose.values)
+        axis_dose.append(dose[15, 15, 15])
+    np.testing.assert_allclose(axis_dose, axis_dose[1], rtol=1e-2)
 
 
 def _plan_with_20mm_cutoffs(prop_stf):
