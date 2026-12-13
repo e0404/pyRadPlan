@@ -193,6 +193,13 @@ problem (``options.linsolve``, ``"auto"`` by default).  The sparse-direct route 
 optional solvers described in :ref:`ipax-accelerations`; with ``force_cpu_inner_solve`` it
 factors on the host, so it reaches the GPU solver cuDSS only without it.
 
+When ipax stops without converging, e.g. at ``max_iter``, it returns the iterate with the lowest
+KKT error, which can be far back: for a warm start (``initial_fluence``) often the start point.
+``return_last_iterate`` (default ``False``) returns the last iterate instead.  The histories in
+``opt_info`` hold every objective evaluation, rejected line-search trials included;
+``opt_info["result_info"]["iterate_evaluations"]`` lists the index of the evaluation at each
+iterate, which reduces them to one value per iteration.
+
 Objectives
 ----------
 

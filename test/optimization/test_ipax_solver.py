@@ -222,3 +222,56 @@ def test_ipax_num_iter_counts_iterations_not_iterates():
 
     assert info["status"] == "max_iter"
     assert info["num_iter"] == 2 == seen[-1]
+
+
+def build_rosenbrock_problem(solver, values):
+    """Rosenbrock in a box; records every objective value in *values*."""
+
+    def objective(x):
+        value = float(100.0 * (x[1] - x[0] ** 2) ** 2 + (1.0 - x[0]) ** 2)
+        values.append(value)
+        return value
+
+    def gradient(x):
+        return np.asarray(
+            [-400.0 * x[0] * (x[1] - x[0] ** 2) - 2.0 * (1.0 - x[0]), 200.0 * (x[1] - x[0] ** 2)]
+        )
+
+    solver.objective = objective
+    solver.gradient = gradient
+    solver.bounds = (-5.0, 5.0)
+    solver.allow_keyboard_cancel = False
+    return np.asarray([-1.2, 1.0])
+
+
+def test_ipax_iterate_evaluations_pick_one_value_per_iteration():
+    """The evaluations at the iterates carry the objective ipax reports per iteration."""
+    solver = get_solver("ipax")
+    values = []
+    x0 = build_rosenbrock_problem(solver, values)
+    solver.max_iter = 30
+    reported = []
+    solver.status_callback = lambda message="", **data: reported.append(data["objective"]) or True
+
+    _, info = solver.solve(x0)
+
+    picked = [values[i] for i in info["iterate_evaluations"]]
+    assert len(values) > len(picked), "no rejected trials, so the test proves nothing"
+    assert picked == pytest.approx(reported, rel=1e-12)
+
+
+def test_ipax_return_last_iterate():
+    """At max_iter the last iterate is returned instead of the best-KKT one."""
+    solver = get_solver("ipax")
+    values = []
+    x0 = build_rosenbrock_problem(solver, values)
+    solver.max_iter = 10
+    solver.return_last_iterate = True
+    reported = []
+    solver.status_callback = lambda message="", **data: reported.append(data["objective"]) or True
+
+    x, info = solver.solve(x0)
+
+    assert info["status"] == "max_iter"
+    assert info["objective"] == pytest.approx(reported[-1], rel=1e-12)
+    assert solver.objective(x) == pytest.approx(reported[-1], rel=1e-12)
