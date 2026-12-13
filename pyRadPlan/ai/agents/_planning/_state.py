@@ -93,7 +93,7 @@ class PlanningState(StructuresMixin, ProtocolMixin, BeamsMixin, OptimizeMixin, P
     # Optimize with numpy on the CPU: the same inputs give the same plan
     cpu_only: bool = True
     # Host metrics of every plan (e.g. an NTCP), name -> function of the CT-grid dose,
-    # reported with each evaluation under "metrics"; they do not change the score
+    # reported with each evaluation under "metrics"
     metrics: dict[str, Callable[[Any], float]] = field(default_factory=dict)
 
     stf: Any = None

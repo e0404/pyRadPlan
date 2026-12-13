@@ -512,6 +512,18 @@ def test_optimize_reports_normal_tissue_and_optimizer(dosed):
     assert "NormalTissue" in dosed.analyze_qis(["NormalTissue"])
 
 
+def test_host_metrics_are_reported_with_every_evaluation(dosed):
+    doses = []
+    dosed.metrics = {"dose_max": lambda dose: doses.append(dose) or 1.23456}
+    try:
+        ev = dosed.optimize(max_iter=10)
+        assert ev["metrics"] == {"dose_max": pytest.approx(1.2346)}
+        assert doses[-1] is dosed.dose
+        assert "dose_max" in dosed.case_overview()["plan_metrics"]
+    finally:
+        dosed.metrics = {}
+
+
 def test_contributions_do_not_depend_on_the_dose_convention():
     contributions = []
     for convention, n in (("per_fraction", 30), ("total", 1)):
