@@ -546,6 +546,13 @@ class PhotonSequencer(Sequencer):
         leaves wider than the beamlets this differs from the interpolated fluence the shapes
         were sequenced for.
         """
+        if dij is not None and dij.primary_fluence == "uniform":
+            logger.warning(
+                "The dij was computed with a uniform primary fluence (bixel_primary_fluence="
+                "'uniform' or force_uniform_fluence): its weights are not machine weights, so "
+                "the sequence delivers them without the machine's primary fluence profile. "
+                "Compute the dij with 'weighted' or 'convolved' for a deliverable sequence."
+            )
         sequence = Sequence(
             beams=[
                 self._beam_sequence(ix, beam, beam_sequencing)
