@@ -21,6 +21,7 @@ in :ref:`quickstart`.
     optimization
     quantities
     visualization
+    gamma_analysis
     ai_agents
     ai_modelhub
 

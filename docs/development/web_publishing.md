@@ -235,12 +235,18 @@ Because the base is relative, the build is identical in all three.
 ## Two channels
 
 Exactly two public deployments: `https://<org>.github.io/<repo>/latest/` (the newest release) and
-`.../develop/` (the head of `develop`), with a landing page at `.../` that links both, says which
-version and commit each is, and carries the disclaimer line and the imprint and privacy policy
-links. After a 5 s countdown it opens the first channel that contains the app (`/latest/`, or
-`/develop/` while the newest release has none) with `location.replace`, so Back does not land on it
-and redirect again; "Stay on this page", Escape or `?stay` in the URL cancel it (the placeholder's
-"All channels" link uses `?stay`). A Pages deployment replaces the
+`.../develop/` (the head of `develop`), with a landing page at `.../` in the colors of the
+documentation, with the pyRadPlan and DKFZ logos (copied to `_site/assets/`). Its main element is
+the button "Launch pyRadPlan (latest: vX.Y.Z)" for the first channel that contains the app
+(`/latest/`, or `/develop/` while the newest release has none); the other channels follow in one
+small line with version and commit. Below the button come the disclaimer line and the imprint and
+privacy policy links. The page first checks the browser: without WebAssembly or workers, or if a
+worker cannot allocate 2 GB of WebAssembly memory (in practice a 32-bit browser, see the memory
+notes of the web app), it shows a warning advising a 64-bit browser and does not open the app by
+itself; `?simulateProbeMb=N` fakes the probe for tests. In a suitable browser it opens the target
+after a 5 s countdown with `location.replace`, so Back does not land on it and redirect again;
+"Stay on this page", Escape or `?stay` in the URL cancel it (the placeholder's "All channels" link
+uses `?stay`). `web/e2e/landing.mjs <site url> [--firefox]` checks all of this. A Pages deployment replaces the
 whole site, so every run of `.github/workflows/web-pages.yml` builds and assembles both channels
 (option 2 of the earlier list, with N = 1 release; a release-asset scheme or a `gh-pages` branch
 remain the ways to keep more versions).
@@ -282,8 +288,9 @@ How a run works (two jobs, `build` and `deploy`):
    saying that this release does not contain the browser version yet, that it is first included
    in a later release, and linking to `/develop/`. The run does not fail.
 5. Smoke test, in the same script: `web/e2e/pages-server.mjs` serves `_site` as Pages does under
-   `/<repo>/`; `/`, `/latest/`, `/develop/`, the notices and `LICENSE.txt` are fetched;
-   `web/e2e/pages.mjs` opens `/develop/` in a fresh profile, checks the first-visit notice and
+   `/<repo>/`; `/`, `/latest/`, `/develop/`, the notices, `LICENSE.txt` and the logos are fetched;
+   `web/e2e/landing.mjs` checks the landing page (launch button, logos, countdown, warning without
+   countdown for a simulated 32-bit browser); `web/e2e/pages.mjs` opens `/develop/` in a fresh profile, checks the first-visit notice and
    that nothing was loaded from jsDelivr before it was acknowledged, boots the real backend, runs
    TG119, tests Stop and fails if any host besides the site and jsDelivr is contacted.
 6. The assembled site is uploaded as the artifact **`web-pages-site`** (7 days) on every run; on
@@ -428,7 +435,8 @@ enabled for the deploy job); that the `github-pages` environment rules are as de
 - `pyRadPlan/app/about.json`, `pyRadPlan/app/_about.py`: disclaimer, license note and description
   for both GUIs; `web/src/components/help/notice.ts`, `NoticeDialog.tsx`: the first-visit notice.
 - `web/e2e/pages-server.mjs`, `web/e2e/pages.mjs`: Pages-like static server and the smoke test used
-  above (`node e2e/pages.mjs <url> [--stop] [--no-isolation]`).
+  above (`node e2e/pages.mjs <url> [--stop] [--no-isolation]`); `web/e2e/landing.mjs`: the landing
+  page check (`node e2e/landing.mjs <site url> [--firefox]`).
 
 The URL overrides `pyodide`, `packages` and `pyrp` are honoured only in development or for URLs on
 the page's own origin (`trustedSource` in `web/src/api/index.ts`).

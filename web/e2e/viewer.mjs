@@ -209,11 +209,20 @@ try {
   await tid("edit-voi-unapplied-pick").waitFor();
   await tid("msg-keep").click();
   expect((await tid("edit-voi-dialog").count()) === 1, "Edit VOI: OK with an unapplied pick asks and can keep editing");
-  // A parameter edited just before must not survive the applied pick.
-  await tid("tissue-OuterTarget-alpha_x").fill("0.77");
-  await tid("tissue-OuterTarget-alpha_x").press("Tab");
-  await tid("tissue-pick-apply").click();
-  await page.waitForFunction((id) => document.querySelector('[data-testid="tissue-picker"]')?.getAttribute("data-value") === id, picked);
+  // A parameter edited just before must not survive the applied pick. Edit and Apply in one task,
+  // so that Apply always falls within the debounce of the edit's evaluation.
+  await page.evaluate(() => {
+    const input = document.querySelector('[data-testid="tissue-OuterTarget-alpha_x"]');
+    input.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "0.77");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.blur();
+    document.querySelector('[data-testid="tissue-pick-apply"]').click();
+  });
+  await page.waitForFunction(() => document.querySelector('[data-testid="tissue-OuterTarget-alpha_x"]')?.value !== "0.77");
+  // Past the debounce of the edit's evaluation, which must not bring the edit back.
+  await page.waitForTimeout(400);
+  expect((await tid("tissue-OuterTarget-alpha_x").inputValue()) !== "0.77", "Edit VOI: the applied pick stays after the edit's debounced evaluation");
   await tid("edit-voi-ok").click();
   await tid("edit-voi-dialog").waitFor({ state: "detached" });
   expect((await tid("edit-voi-unapplied-pick").count()) === 0, "Edit VOI: an applied pick is not asked about");
@@ -272,7 +281,61 @@ try {
   expect(headers2.length > headers.length, `QI point added a column (${headers2.length - 1} metrics)`);
   await tid("analysis-tab-gamma").click();
   await tid("gamma-tab").waitFor();
+  expect((await tid("gamma-interp").inputValue()) === "3", "gamma search step starts at DTA / 3 in the browser");
+  await tid("gamma-compute").click();
+  await page.waitForFunction(() => /%/.test(document.querySelector('[data-testid="gamma-pass-rate"]')?.textContent ?? ""));
+  const passRate = await tid("gamma-pass-rate").textContent();
+  const gammaRows = await tid("gamma-table").locator("tbody tr").count();
+  console.log("Gamma pass rate:", passRate, `(${gammaRows} regions)`);
+  expect(gammaRows > 1, "gamma table lists all evaluated voxels and the structures");
+  await tid("gamma-dta").fill("3");
+  await tid("gamma-dta").press("ArrowUp");
+  expect((await tid("gamma-dta").inputValue()) === "3.5", `DTA steps by 0.5 (${await tid("gamma-dta").inputValue()})`);
+  await tid("gamma-dose-diff").fill("3");
+  await tid("gamma-dose-diff").press("ArrowUp");
+  expect((await tid("gamma-dose-diff").inputValue()) === "3.5", `dose difference steps by 0.5 (${await tid("gamma-dose-diff").inputValue()})`);
+  await tid("gamma-dta").fill("3");
+  await tid("gamma-dose-diff").fill("3");
+  const referenceKey = await tid("gamma-reference-component").inputValue();
+  const peak = await app(async (key) => {
+    const { backend, session } = window.__pyrpApp.useApp.getState();
+    return (await backend.request("view.volume", { name: key }, session)).range[1];
+  }, referenceKey);
+  await tid("gamma-norm-mode").selectOption("custom");
+  const prefilled = Number(await tid("gamma-norm-dose").inputValue());
+  expect(prefilled === +peak.toFixed(3), `custom dose is prefilled with the reference maximum to 3 decimals, as the Qt spin box (${prefilled} vs ${peak})`);
+  const doseStep = 10 ** Math.floor(Math.log10(peak / 100));
+  await tid("gamma-norm-dose").fill(String(2 * doseStep));
+  await tid("gamma-norm-dose").press("ArrowUp");
+  const stepped = Number(await tid("gamma-norm-dose").inputValue());
+  expect(Math.abs(stepped - 3 * doseStep) < 1e-9 * doseStep, `custom dose steps by its step (${stepped} vs ${3 * doseStep})`);
+  await tid("gamma-norm-mode").selectOption("max");
+  await tid("gamma-norm-mode").selectOption("custom");
+  expect(Number(await tid("gamma-norm-dose").inputValue()) === stepped, "an edited custom dose is not overwritten by the reference maximum");
+  await tid("gamma-norm-mode").selectOption("max");
+  await tid("gamma-dta").fill("");
+  await tid("gamma-dta").pressSequentially("2.5");
+  expect((await tid("gamma-dta").inputValue()) === "2.5", `a cleared criterion takes the typed value (${await tid("gamma-dta").inputValue()})`);
+  await tid("gamma-dta").fill("2");
+  await tid("gamma-dta").blur();
+  expect((await tid("gamma-dta").inputValue()) === "2", "the criterion keeps its value on blur");
+  expect(/Compute \*/.test(await tid("gamma-compute").textContent()), "changed criteria mark the result stale");
+  await tid("gamma-slice").fill("0");
+  expect((await tid("gamma-slice").inputValue()) === "0", "the first gamma slice can be shown");
   await shot("analysis-gamma");
+  await tid("gamma-view").selectOption("difference");
+  await shot("analysis-gamma-difference");
+  const structureRows = await tid("gamma-table").locator("tbody tr").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-testid").replace("gamma-row-", "")));
+  expect(structureRows[0] === "All evaluated voxels", "all evaluated voxels is listed first");
+  const sortedRest = [...structureRows.slice(1)].sort((x, y) => x.toLowerCase().localeCompare(y.toLowerCase()));
+  expect(structureRows.slice(1).join("|") === sortedRest.join("|"), "gamma regions are sorted alphabetically ignoring case");
+  await app(async (name) => {
+    const { backend, session } = window.__pyrpApp.useApp.getState();
+    await backend.request("cst.update_structure", { name, changes: { overlap_priority: 7 } }, session);
+  }, structureRows[1]);
+  await page.waitForFunction(() => document.querySelector('[data-testid="gamma-pass-rate"]')?.textContent?.trim() === "–", null, { timeout: 5000 });
+  expect(/Choose the distributions/.test(await tid("gamma-status").textContent()), "a changed structure set clears the stale gamma result");
+  await tid("analysis-tab-gamma").click();
   await tid("analysis-close").click();
 
   // Robust plan through the GUI: scenario model, robust objective, dose influence, optimize;

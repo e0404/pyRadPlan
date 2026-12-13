@@ -213,6 +213,20 @@ def observe_control(control: Optional[ComputeControl]) -> Iterator[None]:
         _active_control.reset(token)
 
 
+def checkpoint() -> bool:
+    """Cooperative pause/stop point for code outside a :class:`ProgressReporter`.
+
+    Blocks while the active :class:`ComputeControl` is paused, then returns
+    ``False`` if it requests a stop and ``True`` otherwise, also without an active
+    control.
+    """
+    control = _active_control.get()
+    if control is None:
+        return True
+    control.wait_if_paused()
+    return not control.stop_requested
+
+
 # ---------------------------------------------------------------------------
 # The mixin
 # ---------------------------------------------------------------------------
@@ -334,10 +348,8 @@ class ProgressReporter:
         :meth:`set_cancel_check`) and ``True`` otherwise.  Algorithms call this at safe
         points (e.g. between iterations) and stop when it returns ``False``.
         """
-        control = _active_control.get()
-        if control is not None:
-            control.wait_if_paused()
-        return not self.should_cancel()
+        proceed = checkpoint()
+        return proceed and not self.should_cancel()
 
     def _raise_if_cancelled(self) -> None:
         """Stop an all-or-nothing computation at a progress step when requested."""

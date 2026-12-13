@@ -6,8 +6,10 @@ from pyRadPlan import PhotonPlan, generate_stf, load_tg119
 from pyRadPlan.ct import create_ct
 from pyRadPlan.cst import create_cst
 from pyRadPlan.dose import calc_dose_forward, calc_dose_influence
-from pyRadPlan.dose.engines import get_engine
-from pyRadPlan.machines import create_bld, load_from_name
+from pyRadPlan.dose.engines import PhotonPencilBeamSVDEngine, get_engine
+from pyRadPlan.geometry import lps
+from pyRadPlan.machines import MLC, create_bld, load_from_name
+from pyRadPlan.result._beam_sequence import BeamSequence
 from pyRadPlan.visualization._plot_slice import plot_slice
 
 
@@ -53,8 +55,7 @@ def test_photons_field_based():
         "gantry_angles": [0.0],
         "couch_angles": [0.0],
         "generator": "photonSingleBixel",
-        "field_based": True,
-        "blds": [mlc],
+        "beam_sequences": [BeamSequence.from_shapes([mlc], [1.0])],
         "resolution": 2.0,
         "energy": 6.0,
     }
@@ -84,6 +85,53 @@ def test_photons_field_based():
     #     plt_show = True,
     #     use_global_max = False,
     # )
+
+
+def _mlc(opening: float) -> MLC:
+    boundaries = np.array([-20.0, -10.0, 0.0, 10.0, 20.0])
+    positions = np.tile([-opening, opening], (len(boundaries), 1))
+    return MLC(
+        device_type="MLCX",
+        leaf_position_boundaries=boundaries,
+        leaf_positions=positions,
+        leaf_width=10.0,
+    )
+
+
+def _forward_dose(ct, cst, mlc_sequence, weights, extra_blds=None):
+    pln = PhotonPlan(machine="Generic")
+    beam_sequence = BeamSequence.from_shapes(mlc_sequence, weights, jaws=extra_blds)
+    pln.prop_stf = {
+        "gantry_angles": [0.0],
+        "couch_angles": [0.0],
+        "generator": "photonSingleBixel",
+        "beam_sequences": [beam_sequence],
+        "resolution": 1.0,
+        "energy": 6.0,
+    }
+    # Lateral dij sampling randomizes the dose tail, which breaks dose linearity
+    pln.prop_dose_calc["enable_dij_sampling"] = False
+    stf = generate_stf(ct, cst, pln)
+    result = calc_dose_forward(ct, cst, stf, pln)
+    return sitk.GetArrayFromImage(result.physical_dose.values), stf
+
+
+def test_grouped_shapes_dose_equals_sum_of_individual_shape_doses():
+    ct, cst = load_tg119()
+
+    mlc_a = _mlc(opening=15.0)
+    mlc_b = _mlc(opening=8.0)
+    weight_a, weight_b = 1.0, 0.6
+
+    combined_dose, stf_combined = _forward_dose(ct, cst, [mlc_a, mlc_b], [weight_a, weight_b])
+    assert len(stf_combined.beams[0].rays) == 1  # grouped into one ray
+
+    dose_a, stf_a = _forward_dose(ct, cst, [mlc_a], [weight_a])
+    dose_b, stf_b = _forward_dose(ct, cst, [mlc_b], [weight_b])
+    assert len(stf_a.beams[0].rays) == 1
+    assert len(stf_b.beams[0].rays) == 1
+
+    np.testing.assert_allclose(combined_dose, dose_a + dose_b, rtol=1e-4, atol=1e-6)
 
 
 def test_bixel_based_lateral_cutoff_includes_half_diagonal(test_data_photons):
@@ -210,6 +258,68 @@ def test_custom_primary_fluence_gantry_invariance(water_sphere, ramp_fluence_mac
     assert np.allclose(integral, integral[0], rtol=1e-3)
 
 
+def _generic_kernels():
+    """Kernel positions [mm] and kernel components [1/mm^2] of the Generic photon machine."""
+    machine = load_from_name("photons", "Generic")
+    kernel = next(iter(machine.pb_kernels.values()))
+    return kernel.kernel_pos, kernel.get_kernels_at_ssd(kernel.kernel_ssds[0])
+
+
+def _kernel_matrices(kernel_pos, kernels, resolution, limit):
+    grid = resolution * np.arange(-limit, limit + 1)
+    x, z = np.meshgrid(grid, grid, indexing="xy")
+    return PhotonPencilBeamSVDEngine._kernel_matrices(kernel_pos, kernels, x, z, resolution), x, z
+
+
+def test_kernel_matrices_unchanged_at_tabulation_spacing():
+    """At the tabulation spacing, the central disc weight equals sampling the kernels."""
+    kernel_pos, kernels = _generic_kernels()
+    resolution = kernel_pos[1] - kernel_pos[0]
+    mxs, x, z = _kernel_matrices(kernel_pos, kernels, resolution, 40)
+    r = np.sqrt(x**2 + z**2)
+    for c in range(kernels.shape[0]):
+        sampled = resolution**2 * np.interp(r, kernel_pos, kernels[c], left=0.0, right=0.0)
+        np.testing.assert_allclose(mxs[c], sampled, rtol=0.0, atol=1e-12)
+
+
+def test_kernel_matrices_integral_independent_of_resolution():
+    """The first kernel entry is the integral over the central disc, not a density.
+
+    Sampled like a density, it scaled the kernel integral with the resolution squared (about
+    three times the integral at 1 mm).
+    """
+    kernel_pos, kernels = _generic_kernels()
+    integrals = np.array(
+        [
+            _kernel_matrices(kernel_pos, kernels, res, int(np.ceil(kernel_pos[-1] / res)))[0].sum(
+                axis=(1, 2)
+            )
+            for res in (0.1, 0.25, 0.5, 1.0)
+        ]
+    )
+    # Within 1 % of the dominating first component, compared to the tabulation spacing (0.5 mm)
+    np.testing.assert_allclose(
+        integrals, np.tile(integrals[2], (4, 1)), rtol=0.0, atol=1e-2 * abs(integrals[2, 0])
+    )
+
+
+def test_open_field_dose_independent_of_convolution_resolution():
+    """The central axis dose of an open field does not depend on int_conv_resolution."""
+    ct, cst = _water_cube(31, 2.0, 5)
+    pln = _plan_with_20mm_cutoffs(
+        {"gantry_angles": [0.0], "couch_angles": [0.0], "bixel_width": 5.0}
+    )
+    pln.prop_dose_calc["dose_grid"] = {"resolution": {"x": 2.0, "y": 2.0, "z": 2.0}}
+    stf = generate_stf(ct, cst, pln)
+
+    axis_dose = []
+    for res in (0.25, 0.5, 1.0):
+        pln.prop_dose_calc["int_conv_resolution"] = res
+        dose = sitk.GetArrayFromImage(calc_dose_forward(ct, cst, stf, pln).physical_dose.values)
+        axis_dose.append(dose[15, 15, 15])
+    np.testing.assert_allclose(axis_dose, axis_dose[1], rtol=1e-2)
+
+
 def _plan_with_20mm_cutoffs(prop_stf):
     """Photon plan on a 1 mm dose grid with 20 mm kernel and lateral cutoffs, no dij sampling."""
     pln = PhotonPlan(machine="Generic")
@@ -262,8 +372,7 @@ def test_field_dose_mirror_symmetric_with_kernel_cutoff():
             "gantry_angles": [0.0],
             "couch_angles": [0.0],
             "generator": "photonSingleBixel",
-            "field_based": True,
-            "blds": [mlc],
+            "beam_sequences": [BeamSequence.from_shapes([mlc], [1.0])],
             "resolution": 1.0,
             "energy": 6.0,
         }
@@ -274,24 +383,42 @@ def test_field_dose_mirror_symmetric_with_kernel_cutoff():
     assert _max_mirror_difference(sitk.GetArrayFromImage(dose)) < 1e-5
 
 
+@pytest.mark.parametrize("gantry_angle", [0.0, 90.0, 225.0])
 @pytest.mark.parametrize(
     ("open_half", "expected_shift"),
     [
-        # IEC Y points toward the gantry, i.e. superior (LPS +z) for a head-first supine patient
+        # Beam limiting devices are positioned in the beam's eye view frame of the ray matrix:
+        # at gantry and couch angle 0, Y is LPS +z ...
         ("+Y", (0.0, 0.0, 1.0)),
-        # IEC X points to the patient's left (LPS +x) at gantry and couch angle 0 (HFS)
+        # ... and X is LPS +x. For a head-first supine patient these are IEC 61217 Y (toward
+        # the gantry) and X (the patient's left) of DICOM RT, which agrees with the dose of a
+        # planning system for single fields with asymmetric jaws and an MLC shape (XiO 4.64
+        # phantom plans of the SlicerRtData repository).
         ("+X", (1.0, 0.0, 0.0)),
+        # Jaws only, with the MLC fully open
+        ("JAWX", (1.0, 0.0, 0.0)),
+        ("JAWY", (0.0, 0.0, 1.0)),
     ],
 )
-def test_field_dose_follows_mlc_opening(water_sphere, open_half, expected_shift):
-    """The dose of a half-open MLC field lies on the side of the opening."""
+def test_field_dose_follows_mlc_opening(water_sphere, open_half, expected_shift, gantry_angle):
+    """The dose of a half-open MLC or jaw field lies on the side of the opening.
+
+    The shift is given in the beam's eye view at gantry angle 0 and rotates with the gantry,
+    so the field shape is applied in the beam's eye view, not in LPS.
+    """
     ct, cst = water_sphere
     leaf_width = 5.0
     boundaries = np.arange(-20.0, 20.0, leaf_width)
+    jaws = []
     if open_half == "+Y":
         positions = [[-20.0, 20.0] if b >= 0 else [0.0, 0.0] for b in boundaries]
-    else:
+    elif open_half == "+X":
         positions = [[0.0, 20.0]] * len(boundaries)
+    else:
+        positions = [[-20.0, 20.0]] * len(boundaries)
+        jaws = [
+            create_bld({"device_type": open_half, "positions": [0.0, 20.0], "field_width": 40.0})
+        ]
     mlc = create_bld(
         {
             "device_type": "MLC",
@@ -304,11 +431,10 @@ def test_field_dose_follows_mlc_opening(water_sphere, open_half, expected_shift)
     )
     pln = PhotonPlan(machine="Generic")
     pln.prop_stf = {
-        "gantry_angles": [0.0],
+        "gantry_angles": [gantry_angle],
         "couch_angles": [0.0],
         "generator": "photonSingleBixel",
-        "field_based": True,
-        "blds": [mlc],
+        "beam_sequences": [BeamSequence.from_shapes([mlc], [1.0], jaws=jaws)],
         "resolution": 1.0,
         "energy": 6.0,
     }
@@ -325,11 +451,15 @@ def test_field_dose_follows_mlc_opening(water_sphere, open_half, expected_shift)
     )
     shift = centroid - center
 
-    lateral = [0, 2]
-    expected = np.asarray(expected_shift)[lateral]
+    # Lateral axes of the beam (ray_pos_bev x and z) in LPS; the depth axis is left out, as
+    # the depth dose moves the centroid along the beam
+    rotation = lps.get_beam_rotation_matrix(gantry_angle, 0.0)
+    lateral = rotation[:, [0, 2]]
+    shift_bev = lateral.T @ shift
+    expected = np.asarray(expected_shift)[[0, 2]]
     # The centroid of the 20 mm wide half field lies about 10 mm off the central axis
-    assert shift[lateral] @ expected > 5.0
-    assert np.abs(shift[lateral] - (shift[lateral] @ expected) * expected).max() < 1.0
+    assert shift_bev @ expected > 5.0
+    assert np.abs(shift_bev - (shift_bev @ expected) * expected).max() < 1.0
 
 
 def test_dij_sampling_keeps_total_dose(test_data_photons):

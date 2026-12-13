@@ -60,6 +60,7 @@ from ._progress import (
     ProgressReporter,
     StatusReport,
     WarningReport,
+    checkpoint,
     observe_control,
     observe_reports,
 )
@@ -117,6 +118,7 @@ __all__ = [
     "ComputeControl",
     "observe_reports",
     "observe_control",
+    "checkpoint",
 ]
 
 _RESAMPLE_EXPORTS = (

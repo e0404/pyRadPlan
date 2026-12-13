@@ -22,6 +22,11 @@ import type {
   BaseDataKind,
   BaseDataList,
   BaseDataRow,
+  ExportChoice,
+  ExportDose,
+  ExportKind,
+  ExportKindSpec,
+  ExportPart,
   LicenseDetail,
   LicenseRow,
   SettingsSection,
@@ -46,9 +51,12 @@ export function mockRuntime(): MockRuntime {
 // Capabilities
 // ---------------------------------------------------------------------------
 
+/** Uploaded DICOM files awaiting `data.import_dicom`, per session. */
+const mockDicomUploads = new WeakMap<MockSession, { structs: string[]; doses: string[]; compressed: boolean }>();
+
 export const BROWSER_REASONS = {
   image_file_io: "Image files need SimpleITK file IO, which the browser runtime does not provide.",
-  dicom_import: "DICOM CT and dose import need SimpleITK file IO, which the browser runtime does not provide.",
+  dicom_import: "DICOM import needs pydicom, which is not installed.",
   ai: "The AI features need pydantic_ai, which is not installed in the browser runtime.",
   ipopt: "IPOPT (ipyopt) is not available in the browser runtime.",
   gpu: "The browser runtime has no GPU array backend.",
@@ -58,6 +66,7 @@ export const BROWSER_REASONS = {
   open_folder: "A browser cannot open folders on your computer.",
   host_paths: "Folders of the host computer are not visible in the browser.",
   base_data_persistence: "Base data added in the browser lasts until the page is closed.",
+  binary_export: "Binary images need SimpleITK file IO (WriteImage), which the browser runtime does not provide.",
   pickle_load:
     "Loading a pickle runs code from the file, which could read the data in this page; it is disabled in the browser. Use .mat or .npz instead",
 } as const;
@@ -66,7 +75,8 @@ export function mockCapabilities(runtime: MockRuntime): Capabilities {
   const web = runtime === "pyodide";
   const features: Capabilities["features"] = {
     image_file_io: { available: !web, reason: web ? BROWSER_REASONS.image_file_io : null },
-    dicom_import: { available: !web, reason: web ? BROWSER_REASONS.dicom_import : null },
+    // The DICOM import reads everything with pydicom, in the browser too.
+    dicom_import: { available: true, reason: null },
     dicom_export: { available: true, reason: null },
     pickle_load: { available: !web, reason: web ? BROWSER_REASONS.pickle_load : null },
     ai: { available: !web, reason: web ? BROWSER_REASONS.ai : null },
@@ -521,6 +531,96 @@ const EXPORT_SIZE = 64;
 /** File name stem of a component key: the `/` after a result name is no file name character. */
 const fileStem = (key: string) => key.replace(/\//g, "_");
 
+/** `export.options` from the mock state (the real ones come from `pyRadPlan.app._export`). */
+export function mockExportKinds(state: SessionState, web: boolean): ExportKindSpec[] {
+  const part = (id: string, label: string, reason: string | null, locked = false): ExportPart => ({
+    id,
+    label,
+    available: reason === null,
+    reason,
+    default: reason === null,
+    locked: locked && reason === null,
+  });
+  const choice = (value: string, label: string, reason: string | null = null): ExportChoice => ({ value, label, available: reason === null, reason });
+  const active = state.results?.active ?? "current";
+  const doses = (dicom: boolean): ExportDose[] =>
+    (state.results?.groups ?? []).flatMap((g) =>
+      g.components
+        .filter((c) => c.kind === "full" && (!dicom || /^(physical_dose|rbe_x_dose)$/.test(g.base)))
+        .map((c) => ({ key: c.key, label: `${g.meta_label} (${g.tag || active})`, result: g.tag || active })),
+    );
+  const noCt = state.has.ct ? null : "Load a CT first";
+  const dicomDoses = doses(true);
+  const allDoses = doses(false);
+  return [
+    {
+      kind: "dicom",
+      label: "DICOM",
+      description: "CT, structures, RT plan and doses as DICOM, for planning systems and viewers",
+      available: noCt === null,
+      reason: noCt,
+      parts: [
+        part("ct", "CT series", state.has.ct ? null : "No CT"),
+        part("cst", "Structure set", state.has.cst ? null : "No structure set"),
+        part("plan", `RT plan (${active})`, state.has.pln && state.has.stf ? null : "Needs a plan with steering information (Calc. Dose Influence)"),
+        part("doses", "Doses (RTDOSE)", dicomDoses.length ? null : "No physical or RBE-weighted dose in the results"),
+      ],
+      doses: dicomDoses,
+      options: [
+        { id: "structure_format", label: "Structures as", type: "choice", value: "rtstruct", choices: [choice("rtstruct", "RTSTRUCT (contours)"), choice("seg", "SEG (masks)")] },
+        { id: "dvh", label: "Add DVHs to the RTDOSE files", type: "bool", value: false, tooltip: "Needs the structure set as RTSTRUCT in the same export" },
+        { id: "anonymize", label: "Anonymize", type: "bool", value: false, tooltip: "Replace the patient identifiers and generate new study UIDs" },
+      ],
+    },
+    {
+      kind: "binary",
+      label: "Binary images",
+      description: "CT, one mask per structure and doses as image files (NIfTI, NRRD, MetaImage)",
+      available: !web && noCt === null,
+      reason: web ? BROWSER_REASONS.binary_export : noCt,
+      parts: [
+        part("ct", "CT image", state.has.ct ? null : "No CT"),
+        part("cst", "Structure masks (one file per structure)", state.has.cst ? null : "No structure set"),
+        part("doses", "Doses", allDoses.length ? null : "No dose in the results"),
+      ],
+      doses: allDoses,
+      options: [{ id: "format", label: "Image format", type: "choice", value: "nifti", choices: [choice("nifti", "NIfTI (*.nii.gz)"), choice("nrrd", "NRRD (*.nrrd)"), choice("meta", "MetaImage (*.mha)")] }],
+    },
+    {
+      kind: "workspace",
+      label: "Workspace",
+      description: "pyRadPlan objects in one file, to continue working later",
+      available: noCt === null,
+      reason: noCt,
+      parts: [
+        part("ct", "CT", state.has.ct ? null : "No CT", true),
+        part("cst", "Structures and objectives", state.has.cst ? null : "No structure set"),
+        part("pln", "Plan", state.has.pln ? null : "No plan"),
+        part("dij", "Steering information and dose influence", state.has.stf || state.has.dij ? null : "No steering information or dose influence"),
+        part("results", "Results", state.results?.names.length || state.has.result ? null : "No result"),
+      ],
+      doses: [],
+      options: [{ id: "format", label: "Format", type: "choice", value: "hdf5", choices: [choice("hdf5", "pyRadPlan workspace, HDF5 (*.h5)"), choice("pickle", "pyRadPlan workspace, pickle (*.pkl)")] }],
+    },
+  ];
+}
+
+function mockExportFiles(kind: ExportKind, parts: string[], doses: string[], options: Record<string, unknown>): string[] {
+  const files: string[] = [];
+  if (kind === "binary") {
+    const ext = options.format === "nrrd" ? ".nrrd" : options.format === "meta" ? ".mha" : ".nii.gz";
+    if (parts.includes("ct")) files.push(`ct${ext}`);
+    if (parts.includes("cst")) files.push(...["Core", "OuterTarget", "BODY"].map((n) => `masks/${n}${ext}`));
+    files.push(...doses.map((d) => `doses/${d.replace(/\//g, "_")}${ext}`));
+    return files;
+  }
+  if (parts.includes("ct")) files.push("CT_0001.dcm");
+  if (parts.includes("cst")) files.push(options.structure_format === "seg" ? "SEG.dcm" : "RTSTRUCT.dcm");
+  if (parts.includes("plan")) files.push("RTPLAN.dcm");
+  for (const key of doses) files.push(key.includes("/") ? `${key.split("/")[0]}/RTDOSE_${key.split("/")[1]}.dcm` : `RTDOSE_${key}.dcm`);
+  return files;
+}
+
 function exportPayload(
   object: string,
   format: string,
@@ -679,6 +779,63 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
       return ctx.fallback();
     },
 
+    // The mock reads no DICOM: the file names decide the catalog, an import loads TG119.
+    "data.scan_dicom": (params, ctx) => {
+      const s = ctx.session();
+      const files = (params.files as Array<{ name?: string }> | undefined) ?? [];
+      const names = files.map((f) => String(f.name ?? "").split(/[\\/]/).pop() ?? "");
+      return ctx.run(s, "Scanning DICOM files", async () => {
+        ctx.progress(s, "Scanning DICOM files", null);
+        await ctx.sleep(150);
+        const dicom = names.filter((n) => /\.dcm$/i.test(n));
+        const structs = dicom.filter((n) => /rtstruct|seg/i.test(n));
+        const doses = dicom.filter((n) => /rtdose/i.test(n));
+        const slices = dicom.filter((n) => !structs.includes(n) && !doses.includes(n) && !/rtplan/i.test(n));
+        if (!slices.length && !structs.length && !doses.length) {
+          throw precondition("No DICOM CT series, structure set or dose was found in the chosen files", "no_dicom");
+        }
+        mockDicomUploads.set(s, { structs, doses, compressed: slices.some((n) => /jpeg/i.test(n)) });
+        return {
+          series: slices.length ? [{ series_uid: "1.2.826.0.1.3680043.8.498.1", description: "Mock CT", num_slices: slices.length }] : [],
+          structs: structs.map((file) => ({ file, modality: "RTSTRUCT", label: "Mock structures", structure_names: ["Core", "OuterTarget", "BODY"] })),
+          doses: doses.map((file) => ({ file, summation: "PLAN", description: "physical dose" })),
+        };
+      });
+    },
+
+    "data.import_dicom": (params, ctx) => {
+      const s = ctx.session();
+      const upload = mockDicomUploads.get(s);
+      if (!upload) throw precondition("No DICOM folder was loaded; choose one first", "no_dicom_upload");
+      mockDicomUploads.delete(s);
+      for (const key of ["struct_file", "dose_file"] as const) {
+        const file = params[key];
+        if (file != null && ![...upload.structs, ...upload.doses].includes(String(file))) {
+          throw new MethodError("ValueError", `'${String(file)}' is not a file of the chosen DICOM folder`);
+        }
+      }
+      return ctx.run(s, "Importing DICOM data", async () => {
+        ctx.progress(s, "Importing DICOM", null);
+        await ctx.sleep(300);
+        // CT slices named "*jpeg*" stand in for compressed pixel data without a decoder.
+        if (upload.compressed) {
+          throw precondition(
+            "CT_0001.dcm is compressed (JPEG Lossless), and no installed decoder reads it. The web version reads uncompressed and RLE DICOM only: decompress the files first (e.g. `gdcmconv --raw`) or import them in the desktop version.",
+            "dicom_decoder_missing",
+          );
+        }
+        ctx.loadPhantom(s, "TG119");
+        if (params.load_dose !== false && upload.doses.length) addMockDoseResult(s, "imported");
+        ctx.log(s, "info", "Mock backend: the DICOM import stands in the TG119 phantom");
+        return ctx.publish(s);
+      });
+    },
+
+    "data.discard_dicom": (_params, ctx) => {
+      mockDicomUploads.delete(ctx.session());
+      return {};
+    },
+
     "data.load_dij": (params, ctx) => {
       const s = ctx.session();
       const filename = String(params.filename ?? "");
@@ -733,6 +890,41 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
           data: ndarray(payload.data, [payload.data.length]),
           ...(payload.files ? { files: payload.files } : {}),
         };
+      });
+    },
+
+    "export.options": (_params, ctx) => ({ kinds: mockExportKinds(ctx.state(ctx.session()), web) }),
+
+    "export.bundle": (params, ctx) => {
+      const s = ctx.session();
+      const kind = String(params.kind ?? "") as ExportKind;
+      const spec = mockExportKinds(ctx.state(s), web).find((k) => k.kind === kind);
+      if (!spec) throw new MethodError("ValueError", `Unknown export kind '${kind}'`);
+      if (!spec.available) throw precondition(`Cannot export ${spec.label}: ${spec.reason}`, "not_available");
+      const parts = [...new Set((params.parts as string[] | undefined) ?? [])];
+      for (const id of parts) {
+        const part = spec.parts.find((p) => p.id === id);
+        if (!part) throw new MethodError("ValueError", `Unknown parts ['${id}'] for ${kind}`);
+        if (!part.available) throw precondition(`Cannot export ${part.label}: ${part.reason}`, "not_available");
+      }
+      for (const part of spec.parts) if (part.locked && !parts.includes(part.id)) parts.push(part.id);
+      const doses = parts.includes("doses") ? ((params.doses as string[] | undefined) ?? spec.doses.map((d) => d.key)) : [];
+      if (!parts.filter((p) => p !== "doses" || doses.length).length) throw precondition("Select at least one part to export", "no_data");
+      const options = { ...Object.fromEntries(spec.options.map((o) => [o.id, o.value])), ...((params.options as Record<string, unknown>) ?? {}) };
+      return ctx.run(s, `Exporting ${spec.label}`, async () => {
+        ctx.progress(s, `Exporting ${spec.label}`, null);
+        await ctx.sleep(150);
+        const base = (params.basename as string | undefined) ?? kind;
+        let payload: { filename: string; mime: string; data: Uint8Array; files?: string[] };
+        if (kind === "workspace") {
+          const ext = options.format === "pickle" ? ".pkl" : ".h5";
+          payload = { filename: `${(params.basename as string | undefined) ?? "workspace"}${ext}`, mime: "application/octet-stream", data: matFile(`mock workspace ${parts.join(", ")}`) };
+        } else {
+          const files = mockExportFiles(kind, parts, doses, options);
+          payload = { filename: `${base}.zip`, mime: "application/zip", data: zip(files.map((name) => ({ name, data: dicomFile(`mock ${name}`) }))), files };
+        }
+        ctx.log(s, "info", `Exported ${spec.label} as ${payload.filename}`);
+        return { filename: payload.filename, mime: payload.mime, data: ndarray(payload.data, [payload.data.length]), ...(payload.files ? { files: payload.files } : {}) };
       });
     },
 

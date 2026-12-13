@@ -97,6 +97,107 @@ export interface BaseDataList {
   rows: BaseDataRow[];
 }
 
+// ---------------------------------------------------------------------------
+// data.scan_dicom / data.import_dicom (v1 amendment 32)
+// ---------------------------------------------------------------------------
+
+export interface DicomUploadFile {
+  /** File name, may carry the relative path within the chosen folder. */
+  name: string;
+  data: NDArray<Uint8Array>;
+}
+
+export interface DicomSeriesEntry {
+  series_uid: string;
+  description: string;
+  num_slices: number;
+}
+
+export interface DicomStructEntry {
+  /** File name in the upload, passed back as `struct_file`. */
+  file: string;
+  modality: string;
+  label: string;
+  structure_names: string[];
+}
+
+export interface DicomDoseEntry {
+  /** File name in the upload, passed back as `dose_file`. */
+  file: string;
+  summation: string;
+  description: string;
+}
+
+export interface DicomCatalog {
+  series: DicomSeriesEntry[];
+  structs: DicomStructEntry[];
+  doses: DicomDoseEntry[];
+}
+
+export interface DicomSelection {
+  /** `null`: the importer's choice. */
+  series_uid?: string | null;
+  /** `null` skips the structures. */
+  struct_file?: string | null;
+  load_dose?: boolean;
+  /** `null`: the plan's physical dose (importer's choice). */
+  dose_file?: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// export.options / export.bundle (v1 amendment 33)
+// ---------------------------------------------------------------------------
+
+export type ExportKind = "dicom" | "binary" | "workspace";
+
+export interface ExportPart {
+  id: string;
+  label: string;
+  available: boolean;
+  reason: string | null;
+  /** Checked when the dialog opens. */
+  default: boolean;
+  /** Always exported (the CT of a workspace). */
+  locked: boolean;
+}
+
+export interface ExportDose {
+  /** Result component key, e.g. `physical_dose` or `first/rbe_x_dose`. */
+  key: string;
+  label: string;
+  result: string;
+}
+
+export interface ExportChoice {
+  value: string;
+  label: string;
+  available: boolean;
+  reason: string | null;
+}
+
+export type ExportOption =
+  | { id: string; label: string; type: "bool"; value: boolean; tooltip?: string }
+  | { id: string; label: string; type: "choice"; value: string; choices: ExportChoice[] };
+
+export interface ExportKindSpec {
+  kind: ExportKind;
+  label: string;
+  description: string;
+  available: boolean;
+  reason: string | null;
+  parts: ExportPart[];
+  doses: ExportDose[];
+  options: ExportOption[];
+}
+
+export interface ExportSelection {
+  kind: ExportKind;
+  parts: string[];
+  /** Dose keys (default: all offered); only with the `doses` part. */
+  doses?: string[];
+  options?: Record<string, string | boolean>;
+}
+
 export interface BaseDataAddParams {
   kind: BaseDataKind;
   filename: string;
@@ -124,7 +225,12 @@ export interface IoMethods {
   };
   "data.load_file": { params: LoadFileParams; result: SessionState };
   "data.load_dij": { params: { filename: string; data: NDArray<Uint8Array> }; result: SessionState };
+  "data.scan_dicom": { params: { files: DicomUploadFile[] }; result: DicomCatalog };
+  "data.import_dicom": { params: DicomSelection; result: SessionState };
+  "data.discard_dicom": { params: Record<string, never>; result: Record<string, never> };
   "export.save": { params: ExportSaveParams; result: FileResult };
+  "export.options": { params: Record<string, never>; result: { kinds: ExportKindSpec[] } };
+  "export.bundle": { params: ExportSelection & { basename?: string }; result: FileResult };
   "base_data.list": { params: { kind: BaseDataKind }; result: BaseDataList };
   "base_data.add": { params: BaseDataAddParams; result: BaseDataAddResult };
   "base_data.remove": { params: { kind: BaseDataKind; file: string }; result: Record<string, never> };

@@ -20,6 +20,14 @@ Columns:
 
 ## Code shared with the Qt GUI
 
+The Qt and web themes follow the brand colors in `docs/_static/css/custom.css`: blue
+(`#0971b9`) for selections and focus, deeper blue (`#11528b`) for light-mode headings,
+and cyan (`#0acbea`) for dark-mode headings. Panels and logos share one surface, with a
+distinct background for editable fields. Keep `pyRadPlan/gui/_theme.py`, `web/src/styles.css`
+and `web/src/theme.css` aligned; `test/gui/test_theme.py` checks the color contract and
+Qt rendering with each installed native style. Qt spin buttons have explicit geometry
+and bundled arrows so Windows 11 cannot draw them over the values.
+
 The Qt GUI runs on the same `pyRadPlan.app` session (see `docs/development/app_layer.md`, "The Qt
 GUI on the session"), so the rules behind most rows below are one implementation for both
 frontends rather than a web copy of Qt code: the workflow steps, loads and the merge of loaded
@@ -47,12 +55,12 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 
 | Capability | Check | Result |
 |---|---|---|
-| SimpleITK image file IO | `grep sitk.ReadImage/WriteImage/ImageSeriesReader pyRadPlan/` (outside gui): `io/sitk_based/_binary_import.py:68,98,179`, `io/sitk_based/base/_serialize.py:33,38`, `io/dicom/_import_ct.py:44`, `io/dicom/_import_dose.py:114`, `ct/_ct.py:547`; shim `__init__.py` raises for anything not implemented | unavailable: NIfTI/NRRD/MHA read and write, DICOM CT/RTDOSE read. Verified: `save_data(format="nifti", dose=...)` → `NotImplementedError: SimpleITK.WriteImage`; loading an exported DICOM folder → `NotImplementedError: SimpleITK.ImageSeriesReader` |
+| SimpleITK image file IO | `grep sitk.ReadImage/WriteImage/ImageSeriesReader pyRadPlan/` (outside gui): `io/sitk_based/_binary_import.py:68,98,179`, `io/sitk_based/base/_serialize.py:33,38`, `io/dicom/_import_ct.py:44`, `io/dicom/_import_dose.py:114`, `ct/_ct.py:547`; shim `__init__.py` raises for anything not implemented | unavailable: NIfTI/NRRD/MHA read and write. The DICOM import no longer needs SimpleITK file IO: pyRadPlan reads CT and RTDOSE pixels with pydicom on every platform (`app.info` reports `dicom_import` available; see `web/pyodide/FINDINGS.md`, "DICOM import"). Verified before that change: `save_data(format="nifti", dose=...)` → `NotImplementedError: SimpleITK.WriteImage`; loading an exported DICOM folder → `NotImplementedError: SimpleITK.ImageSeriesReader` |
 | `.mat` (matRad) | save + `load_data` round trip with the shim | pln, dij, stf, full workspace (ct, cst, pln, stf, dij): ok. A cst-only `.mat` saves but does not load (`KeyError: 'ct'`, a library limitation, also native). A dose saved as `resultGUI` loads to nothing without its CT |
 | `.npz` | same | container for ct, cst, dose only: cst (with ct) and workspace (ct, cst) ok; pln/dij/stf refused by the exporter ("Nothing to export") |
 | pickle | same | everything round-trips within one runtime (ct, cst, pln, stf, dij, result, dose). **Not across runtimes**: a native pickle fails in the browser (`No module named 'SimpleITK.SimpleITK'`) and vice versa (`No module named 'SimpleITK._image'`). Needs a shim fix (see "Dependencies") |
 | HDF5 workspace (`.h5`) | Pyodide e2e (`npm run e2e:pyodide`, stage reload) | h5py is in the bootstrap package list. Save Workspace (default format) and Save CST write HDF5 in the browser; a workspace saved in the browser loads back there with all of its results, without running code from the file. Loading a native HDF5 file in the browser (and vice versa) is not verified yet; the file holds no pickled SimpleITK objects |
-| DICOM export | `save_data(format="dcm", cst=..., dose=...)` with the shim | writes RTSTRUCT (+ CT series) and RTDOSE natively with the shim (pydicom only). RTSTRUCT contours need `contourpy`, which is in the Pyodide lock but not in the bootstrap package list; not verified in Pyodide |
+| DICOM export | `save_data(format="dcm", cst=..., dose=...)` with the shim | writes RTSTRUCT (+ CT series) and RTDOSE natively with the shim (pydicom only). RTSTRUCT contours need `contourpy` (in the bootstrap package list). Run in Pyodide by `web/pyodide/dicom_roundtrip.mjs`; the export re-imports natively with identical CT and masks |
 | AI (`pydantic_ai`) | Pyodide lock file and `bootstrap.js` package list; FINDINGS #2 | not installed (not in the Pyodide distribution; installation is `deps=False` from a pinned list without it); would also need provider API keys and cross-origin network calls from the browser |
 | IPOPT | `optimization/solvers/__init__.py:19-37` registers it only if `ipyopt` imports; FINDINGS #4 | not registered in Pyodide; ipax and scipy are |
 | GPU / array backends / numba | FINDINGS #5, #7 | numpy only; numba missing; `xp.*` settings have no effect |
@@ -95,7 +103,7 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 |---|---|---|---|---|
 | Load File… (any supported file; container formats load directly) | `_file.py:66-67` → `_workflow_widget.py:805-819` | verified on Pyodide | impl: accept `.mat`, `.npz`, `.h5/.hdf5`, `.pkl/.pickle`; file filter from capabilities | `data.load_file`, `app.info.capabilities.formats` |
 | Load File… on a bare image (`.nii/.nrrd/.mha/.mhd`) → Import Image dialog | `_workflow_widget.py:816-818` | stub (as Qt; reason from the real capabilities) | stub: needs SimpleITK file IO | – |
-| Load Folder… (DICOM or binary CT + masks) | `_file.py:69-74` → `_workflow_widget.py:908-925` | stub (as Qt; reason from the real capabilities) | stub: DICOM CT/RTDOSE and image files need SimpleITK file IO | – |
+| Load Folder… (DICOM or binary CT + masks) | `_file.py:69-74` → `_workflow_widget.py:908-925` | verified on Pyodide (DICOM folders; `e2e:pyodide` stage `dicom-folder`) | impl for DICOM: browser folder chooser (the first time in a tab after a note that the files stay in the browser, as the browser's own prompt says "upload"), only files with the DICOM preamble are passed to the Python runtime; image folders (CT + binary masks) not served (warning names the desktop GUI) | `data.scan_dicom`, `data.import_dicom`, `data.discard_dicom` (v1 amendment 32) |
 | Open Example Phantom ▸ (grouped by source, tooltips "Shipped with pyRadPlan" / path) | `_file.py:76-80,130-146` | verified on Pyodide | impl: group by source from `base_data.list {kind:"phantoms"}` | `base_data.list`, `data.load_phantom` |
 | Open Example Phantom ▸ Open Phantom Folder | `_file.py:148-151` | stub (as Qt; reason from the real capabilities) | stub: no host file browser | – |
 | Save Plan… (.mat; pending-edit check) | `_file.py:83-84` → `_workflow_widget.py:1515-1534` | verified on Pyodide | impl (mat, pickle) | `export.save {object:"pln"}` |
@@ -103,6 +111,7 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | Save CST… format choice + "cannot store objectives" warning | `_file.py:87-89` → `_workflow_widget.py:1540-1616` | verified on Pyodide | impl: mat, pickle, HDF5, npz, DICOM RTSTRUCT / SEG (zip); label maps NIfTI/NRRD/MetaImage and the NRRD Slicer segmentation: stub (SimpleITK WriteImage) | `export.save {object:"cst"}`, `app.info.capabilities.formats` |
 | Save Result… (Save Result dialog, then image files) | `_file.py:90-91` → `_workflow_widget.py:1618-1701` | verified on Pyodide | impl with the browser-capable formats (npz, mat `resultGUI`, DICOM CT + RTDOSE + RT (Ion) Plan of the active result as zip; one file or zip); NIfTI/NRRD/MetaImage: stub (WriteImage). Qt asks "Image files" or DICOM first | `export.save {object:"result"}` |
 | Save Workspace… (HDF5 by default or pickle, incl. all results and the active name; requires CT; pending-edit check) | `_file.py:94-95` → `_workflow_widget.py:1489-1513` | verified on Pyodide | impl (HDF5, reloads in the browser; pickle: cross-runtime compatibility depends on the shim fix) | `export.save {object:"workspace"}` |
+| Export DICOM… / Export Binary… (parts dialog: DICOM CT, structures as RTSTRUCT or SEG, RT plan, doses, DVHs, anonymize; binary CT, masks, doses as NIfTI/NRRD/MetaImage) | `_file.py` → `_workflow_widget.py` `export_dicom`, `export_binary`, `_export_dialog.py` | verified on Pyodide (DICOM; `e2e:pyodide` stage `export`) | impl: DICOM as one zip; binary shown disabled with the reason (SimpleITK WriteImage) | `export.options`, `export.bundle` (v1 amendment 33) |
 | UI Mode ▸ Agentic (the left column becomes an Agent tab plus one tab per plan of the planning agent; see "Agentic mode") | `_file.py:27-31,98-110`, `_main_win.py:179-330` | none (Qt only; `web/src/store/uiMode.ts` lists only default and educational) | stub: `pydantic_ai` not installed in Pyodide; needs provider keys and cross-origin network calls from the browser. Not offered in the web menu yet (open) | – |
 | UI Mode ▸ Default / Educational (exclusive, tooltips) | `_file.py:98-110,159-161` | verified on Pyodide | impl (frontend setting; plan form locks `advanced` fields) | `app.settings` (optional), descriptors `advanced` |
 | Exit | `_file.py:113-114` | n/a | n/a (closing the tab) | – |
@@ -206,13 +215,15 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | Button grid exactly as Qt: Loading = Load File / Load Folder / Import from Binary, Dose Influence = Calc. Dose Influence / Load Dij, Result Computation = Optimize / Recalculate Dose, Export / Save = Snapshot Result; no Run All, Generate STF or phantom selector (phantoms: File > Open Example Phantom) | `:284-330` | verified on Pyodide | impl | – |
 | Status dots Loading / Dose Influence / Result Computation (tooltips) | `:302-316,456-477` | verified on Pyodide | done | `state.stages` |
 | Load File | `:286` | verified on Pyodide | impl (formats as in File menu) | `data.load_file` |
-| Load Folder | `:287` | stub (as Qt; reason from the real capabilities) | stub: SimpleITK file IO | – |
+| Load Folder | `:287` | verified on Pyodide | impl (DICOM folders, as the File menu entry) | `data.scan_dicom` |
 | Import from Binary (Qt: permanently disabled "Not yet implemented") | `:288-290` | stub (as Qt; reason from the real capabilities) | mirror-off | – |
 | Calc. Dose Influence (pending-edit check, bio-model check dialog, always generates the stf again; v1 amendment 20) | `:291,1199-1220` | verified on Pyodide | done | `workflow.calc_dose_influence` |
 | Load Dij (stf + dij from .mat; warns when the file has no dij) | `:292,1014-1035` | verified on Pyodide | impl | `data.load_dij` |
 | Optimize (pending-edit check, biological-objective check, opens the status window) | `:293,1268-1316` | verified on Pyodide | impl (status window) | `workflow.optimize`, `progress` events |
+| Run Sequencing (photon plan with sequencing enabled, dose influence and a current result; tooltip gives the reason while disabled; replaces the active result, adding the sequence and the `_sequenced` doses) | `_on_sequence`, `_update_button_states` | verified on Pyodide (the pending-edit check: mock e2e) | impl (pending-edit check; the sequence window opens after the run, see Show Sequence) | `workflow.sequence`, `state.sequencing` |
 | Recalculate Dose (weights, angle match, bio check, moves beams to iso) | `:294,1333-1402` | done (mock e2e) | done | `workflow.recalc` |
 | Snapshot Result (name prompt, default "<mode>_<n>fx", sanitized; a result of its own, the name of the active result is refused) | `:295-300,1408-1442` | verified on Pyodide | impl | `workflow.snapshot` |
+| Export… (kind chooser: DICOM, binary images, workspace; then the parts dialog) | `_workflow_widget.py` `export`, `_export_dialog.py` | verified on Pyodide | impl (downloads; workspace of chosen parts) | `export.options`, `export.bundle` |
 | Warnings collected during a run, shown once afterwards | `:699-702` | verified on Pyodide | frontend: dialog with the run's `log` warnings | `log` events |
 | Error dialog "<Type>: <message>" | `:704-705` | verified on Pyodide | done | error responses |
 | "Physical dose only?" question for a failing bio model; "invalid α_x/β_x" blocker | `:1107-1182` | done (mock e2e) | done | `PreconditionError` codes |
@@ -224,7 +235,7 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | Element | Qt | Web | Target | Methods |
 |---|---|---|---|---|
 | Import Binary Patient (CT file, masks table File/Name/Type, Add file(s)/Add folder/Remove) | `_binary_import_dialog.py:61-193` | stub (as Qt; reason from the real capabilities) | stub: CT and masks are read with `sitk.ReadImage` | – |
-| Import DICOM (CT series, structure set, dose combos) | `_dicom_import_dialog.py:48-127` | stub (as Qt; reason from the real capabilities) | stub: CT needs `sitk.ImageSeriesReader`, RTDOSE `sitk.ReadImage` (the pydicom-only catalog alone is no use) | – |
+| Import DICOM (CT series, structure set, dose combos) | `_dicom_import_dialog.py:48-127` | verified on Pyodide | impl: same combos and defaults (first structure set, "Auto (plan physical dose)"); "No CT series found in this folder." as Qt; Cancel discards the upload. All DICOM reading is pydicom (compressed pixel data needs a plugin the browser lacks) | `data.import_dicom` |
 | Import Image (CT new / CT replace / structures / dose + result name, kind inference) | `_image_import_dialog.py:64-172` | stub (as Qt; reason from the real capabilities) | stub: needs `sitk.ReadImage` | – |
 
 ## Plan widget (`widgets/plan/_plan_widget.py`)
@@ -257,7 +268,8 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | Tissue marker ⚠ (error) / ℹ (warning) with issue tooltips | `:528-531,1165-1205` | done (mock e2e) | impl (evaluated for the unapplied form model) | `plan.tissue_check` |
 | Dose grid res. x/y/z 0.1..50 (Qt 3.0; web default 5.0, possibly locked) | `:594-614,669-674` | verified on Pyodide | impl: default from the session profile, `editable:false` when locked | `state.options`, `plan.options` descriptors |
 | Use CT grid | `:598-599,1602-1611` | done (mock e2e) | done (disabled when locked) | `state.ct` |
-| Sequencing: Run sequencing / Levels / Run DAO / 3D conformal (all disabled) `[adv]` | `:567-592` | stub (as Qt; reason from the real capabilities) | mirror-off | – |
+| Sequencing: Run sequencing + sequencer combo + "…" → config form (photon plans; the settings do not outdate the dose influence or the result) `[adv]` | `_build_sequencing_row`, `_form_sequencing`, `_on_sequencer_config` | verified on Pyodide (modified frames, form validation and the educational lock: mock e2e) | impl (the combo shows the sequencers' labels, Qt their identifiers) | `plan.options.sequencers`, `plan.form {kind:"sequencer"}`, `plan.set {sequencing}` |
+| Run DAO / 3D conformal (disabled) `[adv]` | `_build_sequencing_row` | stub (as Qt; reason from the real capabilities) | mirror-off | – |
 | Optimization problem combo `[adv]` | `:548-550,1312-1325` | verified on Pyodide | impl | `plan.options`, `plan.set {problem}` |
 | Problem "…" → Optimization dialog `[adv]` | `:1327-1338` | verified on Pyodide | impl (see below) | `plan.form {kind:"problem"}`, `plan.form {kind:"solver"}` |
 | Status label (applied / default applied / discarded / CT grid / errors in red / "Modified — not applied") | `:297,1871-2008` | verified on Pyodide | frontend | – |
@@ -392,7 +404,8 @@ No constraints editor exists in Qt (`:9`); only objectives.
 | Overlay quantity selector (two combos: quantity group incl. the groups of further results, component full / beam i / scenario i: label of the group's own result; scenario components after a robust optimization verified on Pyodide with a worst-case grid plan) | `:117-126`, `widgets/_quantity_selector.py:20-188` | verified on Pyodide | impl | `state.results`, `view.volume` (component keys) |
 | Set isolines dialog (OK / Cancel / Reset; says "(Gy)") | `:130-132,167-199` | done (mock e2e) | done | – |
 | Recenter | `:134-136` | done (mock e2e) | done | – |
-| Show DVH / QI → analysis window | `:145-149`, `_result_widget.py:861-887` | verified on Pyodide | impl (see Analysis) | `analysis.*` |
+| Show Sequence → sequence window "pyRadPlan Sequence Viewer" (enabled while the active result has a sequence; opened by Run Sequencing too; header with sequencer and levels, stacking axis leaf pair # / physical; one tab per beam with its own player: aperture shaded by weight, shape slider, Play / Pause with dwell by weight, speed, Loop; fluence delivered / optimized / difference with colorbar; overlays MLC boundaries, target outline with colour, bixel grid; opens on the beam of the shown per-beam quantity) | `result/visualization_widget.py`, `_result_widget.py:_on_show_sequence`, `result/aperture_widget.py`, `windows/_sequence_win.py`, `visualization/_plot_aperture_info.py` | verified on Pyodide for a one-beam plan (opened by the run, tab and header, the first shape next to the fluence, `view.sequence` data: shapes, both fluence maps with empty bixels, target, and the delivered map equal to the sum of the shapes with row 0 at the lowest leaf pair; slider, physical axis, difference, bixel grid, close and reopen). Mock e2e only: several beam tabs with their own players, the beam of the per-beam quantity, playback (Play / Pause, speed, Loop), refresh with reset options after a new run, closing with the result, dragging, dark mode | impl (a floating window inside the page drawn on a canvas, not matplotlib: ticks and fonts differ; the window follows the active result by itself: it refetches when the result changes, resetting the view options, and closes when the result has no sequence, where Qt keeps showing the old sequence until Show Sequence is clicked again; the target colour uses the browser's colour input; in leaf pair mode the target outline is the mm contour mapped onto the leaf-pair axis instead of a contour of re-binned points, so its steps differ slightly; a speed change restarts the current dwell) | `view.sequence`, `state.sequencing.sequenced` |
+| Analyze plan → analysis window | `:145-149`, `_result_widget.py:861-887` | verified on Pyodide | impl (see Analysis) | `analysis.*` |
 | Default quantity after each result change (rbe_x_dose > physical_dose > first) | `_result_widget.py:62-74,553-556` | verified on Pyodide | done | `state.results.default` |
 
 ### VOIs widget (`result/vois_widget.py`)
@@ -617,12 +630,12 @@ Methods: `plan.get {detail}`, `plan.options`, `plan.form`, `plan.set` (v1), `pla
 
 Components: `SliceViewer.tsx` + renderer (beams overlay and drag, pending beams, orientation
 mannequin, compact masks), `VisualizationWidget.tsx` (beams toggle, quantity selector),
-`QuantitySelector.tsx` (new), `StructureVisibility.tsx` (overlap grouping, tooltips, colour pick,
+`sequence/SequenceWindow.tsx` (sequence viewer), `QuantitySelector.tsx` (new), `StructureVisibility.tsx` (overlap grouping, tooltips, colour pick,
 Edit VOI dialog `vois/EditVoiDialog.tsx` embedding A's tissue single-row mode), `analysis/AnalysisWindow.tsx`
 (replaces `DvhDialog.tsx`: DVH plot, QI table, QI point dialog, gamma placeholder),
 `store/revisions.ts`.
 Methods: `view.volume` (v1 encodings and component keys), `view.structure_masks` (v1 encodings),
-`view.beams`, `cst.get`, `cst.update_structure`, `analysis.dvh` (v1), `analysis.qi`,
+`view.beams`, `view.sequence`, `cst.get`, `cst.update_structure`, `analysis.dvh` (v1), `analysis.qi`,
 `analysis.compare_units`, `state.results`, `state.revisions`, `workflow.snapshot` (the Snapshot
 Result button lives in the workflow widget but its data model is B's; B adds the button handler in
 `results/snapshot.ts`, C only wires the button).

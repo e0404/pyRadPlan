@@ -1,10 +1,11 @@
-"""DVH sets, quality indicators and unit comparison of the analysis window (protocol v1).
+"""DVH sets, quality indicators, unit comparison and gamma analysis (protocol v1).
 
 Mirrors ``gui/widgets/_analysis_widget.py``: DVHs per structure (``DVH.compute``), the QI
-table (``QICollection.from_masks`` with the Qt parameter fallbacks) and the shared-axis
-decision for a compared quantity (``pyRadPlan.analysis._units.compare_units``). All
-arrays come from the session's :class:`~pyRadPlan.app._views.ViewCache`, so they are the
-CT-grid volumes the viewer shows.
+table (``QICollection.from_masks`` with the Qt parameter fallbacks), the shared-axis
+decision for a compared quantity (``pyRadPlan.analysis._units.compare_units``) and the
+gamma tab (``gui/widgets/analysis/_gamma.py``), whose table and histogram helpers live
+here for both frontends. All arrays come from the session's
+:class:`~pyRadPlan.app._views.ViewCache`, so they are the CT-grid volumes the viewer shows.
 """
 
 from __future__ import annotations
@@ -13,7 +14,14 @@ from typing import Any, Optional, Sequence
 
 import numpy as np
 
-from ._views import component_info, result_entry, unit_info
+from ._views import _finite_range, component_info, grid_info, result_entry, unit_info
+
+#: Width of the gamma histogram bins.
+GAMMA_HIST_BIN_WIDTH = 0.05
+#: The gamma histogram reaches at least this far (the gamma colormap's range).
+GAMMA_HIST_MIN_TOP = 2.0
+#: Name of the region of all evaluated voxels in the gamma table.
+GAMMA_ALL_REGION = "All evaluated voxels"
 
 
 def _require_entry(session: Any, key: str) -> None:
@@ -170,3 +178,147 @@ def compare_quantity_units(session: Any, a: str, b: str) -> dict[str, Any]:
         component_info(result, a)["unit"], component_info(result, b)["unit"]
     )
     return {"shareable": bool(shareable), "scale": float(scale) if shareable else None}
+
+
+def _finite_or_none(value: float) -> Optional[float]:
+    return float(value) if np.isfinite(value) else None
+
+
+def gamma_region_stats(result: Any, mask: Optional[Any] = None) -> dict[str, Any]:
+    """Pass rate, mean and maximum gamma and voxel count of a region of a gamma result.
+
+    Values above ``result.max_gamma`` are only upper bounds, so mean and maximum are
+    taken over the values capped there and ``capped`` says that one was. Without
+    evaluated voxels in the region, the numbers are ``None``.
+    """
+    values = result.values(mask)
+    if values.size == 0:
+        return {"pass_rate": None, "mean": None, "max": None, "capped": False, "voxels": 0}
+    clipped = np.minimum(values, result.max_gamma)
+    return {
+        "pass_rate": _finite_or_none(result.pass_rate(mask)),
+        "mean": float(clipped.mean()),
+        "max": float(clipped.max()),
+        "capped": bool(values.max() > result.max_gamma),
+        "voxels": int(values.size),
+    }
+
+
+def gamma_histogram_edges(result: Any) -> np.ndarray:
+    """Bin edges of the gamma histogram, from 0 to at least ``GAMMA_HIST_MIN_TOP``."""
+    top = max(float(result.max_gamma), GAMMA_HIST_MIN_TOP)
+    return np.arange(0.0, top + GAMMA_HIST_BIN_WIDTH / 2, GAMMA_HIST_BIN_WIDTH)
+
+
+def gamma_histogram(result: Any, mask: Optional[Any] = None) -> np.ndarray:
+    """Percentage of the region's evaluated voxels per bin of :func:`gamma_histogram_edges`.
+
+    Values beyond the last edge are counted in the last bin.
+    """
+    edges = gamma_histogram_edges(result)
+    values = result.values(mask)
+    if values.size == 0:
+        return np.zeros(edges.size - 1)
+    counts, _ = np.histogram(np.clip(values, 0.0, edges[-1] - 1e-9), bins=edges)
+    return 100.0 * counts / values.size
+
+
+def gamma_analysis(  # noqa: PLR0913
+    session: Any,
+    reference: str,
+    evaluated: str,
+    dta: Optional[float] = None,
+    dose_diff: Optional[float] = None,
+    threshold: Optional[float] = None,
+    local: bool = False,
+    normalization_dose: Optional[float] = None,
+    interp_fraction: Optional[int] = None,
+    names: Optional[Sequence[Any]] = None,
+) -> dict[str, Any]:
+    """Gamma index of *evaluated* against *reference* on the CT grid, as the Qt gamma tab.
+
+    Returns the gamma map (NaN where not evaluated), the criteria used, and for all
+    evaluated voxels and each structure (all without *names*) the statistics of
+    :func:`gamma_region_stats` with the histogram of :func:`gamma_histogram`.
+    Invalid criteria raise ``ValueError`` from :func:`~pyRadPlan.analysis.gamma_index`.
+    """
+    from pyRadPlan.analysis._gamma import (  # noqa: PLC0415
+        DEFAULT_DOSE_DIFF,
+        DEFAULT_DTA,
+        DEFAULT_INTERP_FRACTION,
+        DEFAULT_THRESHOLD,
+        gamma_index,
+    )
+
+    for key in (reference, evaluated):
+        _require_entry(session, key)
+    results = session.workspace.result_entries()
+    ref_info = component_info(results, reference)
+    ev_info = component_info(results, evaluated)
+    grid = grid_info(session.views._require_ct())
+    spacing_x, spacing_y, spacing_z = grid["spacing"]
+    gamma = gamma_index(
+        session.views.volume_array(reference),
+        session.views.volume_array(evaluated),
+        (spacing_z, spacing_y, spacing_x),
+        dta=DEFAULT_DTA if dta is None else float(dta),
+        dose_diff=DEFAULT_DOSE_DIFF if dose_diff is None else float(dose_diff),
+        threshold=DEFAULT_THRESHOLD if threshold is None else float(threshold),
+        local=bool(local),
+        normalization_dose=None if normalization_dose is None else float(normalization_dose),
+        interp_fraction=DEFAULT_INTERP_FRACTION if interp_fraction is None else interp_fraction,
+    )
+    gamma_map = np.asarray(gamma.gamma, dtype=np.float32)
+
+    regions = [
+        {
+            "index": None,
+            "name": GAMMA_ALL_REGION,
+            "color": None,
+            **gamma_region_stats(gamma),
+            "histogram": gamma_histogram(gamma).tolist(),
+        }
+    ]
+    vois = session.workspace.cst.vois if session.workspace.cst is not None else []
+    for i in session.views.structure_indices(names) if vois else []:
+        mask = session.views.mask_array(i)
+        regions.append(
+            {
+                "index": i,
+                "name": vois[i].name,
+                "color": list(vois[i].color),
+                **gamma_region_stats(gamma, mask),
+                "histogram": gamma_histogram(gamma, mask).tolist(),
+            }
+        )
+
+    warnings = []
+    if ref_info["unit"] != ev_info["unit"]:
+        units = sorted({ref_info["unit"] or "no unit", ev_info["unit"] or "no unit"})
+        warnings.append(f"Comparing different units ({' vs. '.join(units)}).")
+    return {
+        "reference": reference,
+        "evaluated": evaluated,
+        "unit": ref_info["unit"],
+        "criteria": {
+            "dta": float(gamma.dta),
+            "dose_diff": float(gamma.dose_diff),
+            "threshold": float(gamma.threshold),
+            "local": bool(gamma.local),
+            "max_gamma": float(gamma.max_gamma),
+            "interp_fraction": float(gamma.interp_fraction),
+            "normalization_dose": _finite_or_none(gamma.normalization_dose),
+            "custom_normalization": normalization_dose is not None,
+        },
+        "criteria_label": gamma.criteria_label(),
+        "gamma": {
+            "name": "gamma",
+            "unit": "",
+            "data": gamma_map,
+            "grid": grid,
+            "range": _finite_range(gamma_map),
+        },
+        "histogram_edges": gamma_histogram_edges(gamma).tolist(),
+        "regions": regions,
+        "warnings": warnings,
+    }

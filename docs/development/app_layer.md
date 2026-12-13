@@ -204,7 +204,8 @@ physical dose only and prepares again with `physical_only=True`, `invalid_refere
 `Operation.warnings` and are logged and shown in the status line before the run starts.
 Migrated: Calc. Dose Influence, Optimize, Recalculate Dose, phantom and file loads, Load Dij,
 Snapshot Result, the image / binary / DICOM imports (scan and load), every save and export
-(`save_path`, reported by the same "Saved:" box), the objectives table, VOI editor and colour
+(`save_path`, and `export_path` for the Export dialogs built from
+`pyRadPlan.app._export.export_options`, reported by the same "Saved:" box), the objectives table, VOI editor and colour
 edits, the tissue dialog. A save refused at prepare time (missing object, wrong file ending) shows
 the session's message in a warning box. The VOI editor is reachable while a calculation runs (the
 viewer stays enabled); its edit is kept with `call_when_idle` and written when the run ends,
@@ -375,6 +376,11 @@ notice in-place mutation of an image, which pyRadPlan code does not do to stored
   npm pre-hooks) and not committed, so building the frontend needs Python with pyRadPlan's
   dependencies. Once the API is stable, committing them together with a drift test (regenerate
   and compare in the Python test suite) lets the frontend build without Python.
+- **Sequencing is desktop-only in the frontends.** The session serves it
+  (`Session.sequence`, `workflow.sequence`, the `sequencing` param of `plan.set`,
+  `state.sequencing`), the Qt GUI uses it; the web frontend still shows its sequencing
+  controls disabled and has no sequence viewer, for which the session has no view method
+  yet (`web/docs/parity.md`).
 - **Not run under Pyodide yet.** Everything is tested natively on CPython 3.11/Windows only.
   `tempfile`, `logging` and the synchronous design should be fine in Pyodide; the library
   underneath (SimpleITK, numba, h5py, scipy under wasm) is the porting work's concern.

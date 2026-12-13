@@ -95,6 +95,16 @@ input.invalid,
   border: 1px solid red !important;
 }
 
+label.check.modified {
+  outline: 1px solid var(--stale);
+  outline-offset: 1px;
+}
+
+label.check.invalid {
+  outline: 1px solid red;
+  outline-offset: 1px;
+}
+
 .pw-status {
   flex: 1;
   min-width: 0;
@@ -223,6 +233,7 @@ input.invalid,
 .qt-group > legend {
   padding: 0 4px;
   font-weight: 600;
+  color: var(--accent-text);
 }
 
 .solver-note {
@@ -353,6 +364,37 @@ input.invalid,
   height: auto;
   border: 1px solid var(--border);
   font: 11px var(--font);
+}
+
+/* Compact screens (common.tsx useCompactWindow): pinned and capped to the screen; the plot
+   shrinks so the summary and Pause / Stop stay visible. */
+.opt-window.compact {
+  top: 4px;
+  left: 4px;
+  right: 4px;
+  width: auto;
+  max-width: none;
+  max-height: calc(100vh - 8px);
+  max-height: calc(100dvh - 8px);
+}
+
+.opt-window.compact .opt-titlebar {
+  cursor: default;
+}
+
+.opt-window.compact .opt-body {
+  flex: 0 1 auto;
+  min-height: 0;
+}
+
+.opt-window.compact .opt-body > * {
+  flex: none;
+}
+
+.opt-window.compact .opt-body > .opt-plot {
+  flex: 0 1 auto;
+  min-height: 0;
+  background: var(--base);
 }
 
 .opt-plot-bg {

@@ -1,8 +1,9 @@
 import numpy as np
 import pytest
 
-from pyRadPlan.analysis import DEFAULT_REF_VOLS, DVH, QICollection
+from pyRadPlan.analysis import DEFAULT_REF_VOLS, DVH, GammaResult, QICollection, gamma_index
 from pyRadPlan.analysis._units import safe_unit
+from pyRadPlan.app._analysis import GAMMA_ALL_REGION, gamma_histogram, gamma_region_stats
 
 
 @pytest.fixture(scope="module")
@@ -160,3 +161,102 @@ def test_compare_units_of_rbe_weighted_doses_of_two_saved_results(client):
     assert dvh["label"] == "RBE-weighted Dose"
     sets = client.ok("analysis.dvh", {"keys": ["protons/effect"]})["result"]["sets"]
     assert sets[0]["name"] == "Effect (protons)"
+
+
+def _gamma_map(response):
+    descriptor = response["result"]["gamma"]["data"]
+    data = np.frombuffer(response["buffers"][descriptor["$array"]], dtype=np.float32)
+    return data.reshape(descriptor["shape"])
+
+
+def test_gamma_matches_gamma_index_on_the_ct_grid(pipeline):
+    client, session = pipeline
+    params = {
+        "reference": "physical_dose",
+        "evaluated": "physical_dose_beam 0",
+        "dta": 3.0,
+        "dose_diff": 3.0,
+        "threshold": 10.0,
+        "interp_fraction": 3,
+        "names": ["Core"],
+    }
+    response = client.ok("analysis.gamma", params)
+    result = response["result"]
+    views = session.views
+    spacing = result["gamma"]["grid"]["spacing"]
+    expected = gamma_index(
+        views.volume_array("physical_dose"),
+        views.volume_array("physical_dose_beam 0"),
+        spacing[::-1],
+        interp_fraction=3,
+    )
+    gamma = _gamma_map(response)
+    assert gamma.shape == tuple(result["gamma"]["grid"]["shape"])
+    np.testing.assert_allclose(gamma, expected.gamma.astype(np.float32), equal_nan=True)
+
+    assert result["criteria_label"] == expected.criteria_label()
+    assert result["criteria"]["normalization_dose"] == pytest.approx(
+        float(views.volume_array("physical_dose").max())
+    )
+    assert not result["criteria"]["custom_normalization"]
+    assert result["criteria"]["interp_fraction"] == 3
+    assert result["warnings"] == []
+
+    every, core = result["regions"]
+    assert every["name"] == GAMMA_ALL_REGION and every["index"] is None
+    assert every["pass_rate"] == pytest.approx(expected.pass_rate())
+    assert core["name"] == "Core" and core["color"] is not None
+    mask = views.mask_array(core["index"])
+    stats = gamma_region_stats(expected, mask)
+    for field in ("pass_rate", "mean", "max", "voxels", "capped"):
+        assert core[field] == pytest.approx(stats[field])
+    np.testing.assert_allclose(core["histogram"], gamma_histogram(expected, mask))
+    assert len(result["histogram_edges"]) == len(core["histogram"]) + 1
+    assert sum(every["histogram"]) == pytest.approx(100.0)
+
+
+def test_gamma_of_identical_doses_passes_everywhere(pipeline):
+    client, _ = pipeline
+    response = client.ok(
+        "analysis.gamma",
+        {
+            "reference": "physical_dose",
+            "evaluated": "physical_dose",
+            "local": True,
+            "normalization_dose": 2.0,
+            "interp_fraction": 2,
+        },
+    )
+    result = response["result"]
+    assert result["criteria"]["local"] and result["criteria"]["custom_normalization"]
+    assert result["criteria"]["normalization_dose"] == 2.0
+    evaluated = _gamma_map(response)
+    evaluated = evaluated[np.isfinite(evaluated)]
+    assert evaluated.size and np.all(evaluated == 0.0)
+    every = result["regions"][0]
+    assert every["pass_rate"] == 100.0 and every["max"] == 0.0
+    assert every["histogram"][0] == pytest.approx(100.0)
+
+
+def test_gamma_refuses_unknown_quantities_and_invalid_criteria(pipeline):
+    client, _ = pipeline
+    response = client.call("analysis.gamma", {"reference": "nope", "evaluated": "physical_dose"})
+    assert not response["ok"] and response["error"]["type"] == "KeyError"
+    response = client.call(
+        "analysis.gamma",
+        {"reference": "physical_dose", "evaluated": "physical_dose", "dta": 0.0},
+    )
+    assert not response["ok"] and response["error"]["type"] == "ValueError"
+
+
+def test_gamma_region_stats_cap_values_beyond_the_search():
+    gamma = np.array([[[0.5, 1.0, 1.5, 5.0, np.nan]]])
+    result = GammaResult(gamma, dta=3.0, dose_diff=3.0, threshold=10.0, max_gamma=2.0)
+    stats = gamma_region_stats(result)
+    assert stats["voxels"] == 4 and stats["pass_rate"] == 50.0
+    assert stats["capped"] and stats["max"] == 2.0
+    assert stats["mean"] == pytest.approx((0.5 + 1.0 + 1.5 + 2.0) / 4)
+    empty = gamma_region_stats(result, np.zeros_like(gamma, dtype=bool))
+    assert empty == {"pass_rate": None, "mean": None, "max": None, "capped": False, "voxels": 0}
+    histogram = gamma_histogram(result)
+    assert histogram.sum() == pytest.approx(100.0) and histogram[-1] == pytest.approx(25.0)
