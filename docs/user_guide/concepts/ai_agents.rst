@@ -388,6 +388,15 @@ patient volume more than ``state.normal_tissue_margin_mm`` (default 5 mm) outsid
 targets: its maximum dose should stay below the highest target dose level. It keeps the agent
 from placing hot spots where no goal looks.
 
+**Your own metrics.** ``state.metrics`` reports further numbers to the agent, e.g. an NTCP. It maps
+a name to a function that gets the dose of a plan on the CT grid (a ``SimpleITK.Image``) and
+returns a number, found in the evaluation of every plan under ``metrics``. A metric is not a goal
+and does not change the score; tell the agent in the task what to do with it:
+
+.. code-block:: python
+
+    state.metrics = {"xerostomia_ntcp_pct": lambda dose: 100 * my_ntcp_model(dose)}
+
 Goal files
 ~~~~~~~~~~
 

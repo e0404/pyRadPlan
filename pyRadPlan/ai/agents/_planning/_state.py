@@ -89,6 +89,9 @@ class PlanningState(StructuresMixin, ProtocolMixin, BeamsMixin, OptimizeMixin, P
     solver: Optional[str] = "scipy"
     # Optimize with numpy on the CPU: the same inputs give the same plan
     cpu_only: bool = True
+    # Host metrics of every plan (e.g. an NTCP), name -> function of the CT-grid dose,
+    # reported with each evaluation under "metrics"; they do not change the score
+    metrics: dict[str, Callable[[Any], float]] = field(default_factory=dict)
 
     stf: Any = None
     dij: Optional[Dij] = None
@@ -193,6 +196,11 @@ class PlanningState(StructuresMixin, ProtocolMixin, BeamsMixin, OptimizeMixin, P
             },
             "current_beams": self.current_beams(),
             "current_objectives": self.current_objectives(),
+            **(
+                {"plan_metrics": f"{', '.join(self.metrics)}: reported with every evaluation"}
+                if self.metrics
+                else {}
+            ),
             "budget": {
                 "dij_calcs_left": self.max_dij_calcs - self.num_dij_calcs,
                 "optimizations_left": self.max_optimizations - self.num_optimizations,

@@ -40,6 +40,7 @@ from pyRadPlan.ai.agents._planning import (
 from pyRadPlan.ai.agents._planning import _geometry as geo
 from pyRadPlan.ai.agents._planning._constraints import ConstraintTable
 from pyRadPlan.ai.agents._planning._state import _cpu_backend, _dose_is_linear, sitk_array
+from pyRadPlan.ai.agents._planning._views import model_evaluation
 from pyRadPlan.optimization.objectives import (
     MeanDose,
     MeanOverdosing,
@@ -502,6 +503,20 @@ def test_contributions_do_not_depend_on_the_dose_convention():
         s.optimize(max_iter=30)
         contributions.append([c["value"] for c in s.optimizer_report()["contributions"]])
     assert contributions[1] == pytest.approx(contributions[0], rel=1e-3)
+
+
+def test_metrics_are_reported_with_every_evaluation(dosed):
+    mask = geo.as_bool(dosed._voi("Core").mask)
+    dosed.metrics = {"core_mean": lambda dose: float(sitk_array(dose)[mask].mean())}
+    try:
+        assert "core_mean" in dosed.case_overview()["plan_metrics"]
+        ev = dosed.optimize(max_iter=25)  # 30 would repeat an earlier test's plan
+        assert ev["metrics"]["core_mean"] == pytest.approx(
+            float(sitk_array(dosed.dose)[mask].mean()), abs=1e-3
+        )
+        assert model_evaluation(ev)["metrics"] == ev["metrics"]  # what the agent is sent
+    finally:
+        dosed.metrics = {}
 
 
 def test_restore_brings_back_dose_and_helpers(dosed):

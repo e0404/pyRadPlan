@@ -65,13 +65,17 @@ class ProtocolMixin:
         return evaluate_protocol(self._full_protocol(), qis, self.aliases)
 
     def _evaluate_dose(self) -> dict:
-        """Evaluate the goals on the current dose, with the NormalTissue QIs."""
+        """Evaluate the goals on the current dose, with the NormalTissue QIs and host metrics."""
         qis = self._qis()
         evaluation = self._evaluate(qis)
         evaluation["normal_tissue"] = {
             k: round(float(qis[NORMAL_TISSUE][k].value), 2)
             for k in ("mean", "D50", "D5", "D2", "max")
         }
+        if self.metrics:
+            evaluation["metrics"] = {
+                name: round(float(fn(self.dose)), 4) for name, fn in self.metrics.items()
+            }
         return evaluation
 
     def _implicit_goals(self) -> list[Goal]:

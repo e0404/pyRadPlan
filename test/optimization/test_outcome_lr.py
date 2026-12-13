@@ -18,6 +18,7 @@ import SimpleITK as sitk
 from pydantic import ValidationError
 
 from pyRadPlan.ai.modelhub import OutcomeFeature, OutcomeModelSpec, load_pyanno4rt_model
+from pyRadPlan.ai.modelhub._pyanno4rt_loader import STATIC_FEATURE
 from pyRadPlan import settings
 from pyRadPlan.core import Grid
 from pyRadPlan.optimization.objectives import OutcomeLR, OutcomeSklearn
@@ -239,6 +240,36 @@ def test_loader_rejects_feature_count_mismatch(tmp_path):
         load_pyanno4rt_model(config.parent)
 
 
+@pytest.mark.parametrize(
+    "recorded, expected",
+    [
+        (None, ["left_dose", "age", "right_dose"]),
+        (["age", "right_dose", "left_dose"], ["age", "right_dose", "left_dose"]),
+    ],
+)
+def test_loader_reads_static_features(tmp_path, recorded, expected):
+    """Clinical covariates ('Static Feature') are model inputs too, ordered like the others."""
+    config, model_dir = _write_snapshot(
+        tmp_path, _logistic([0.1, 0.2, 0.3]), JSON_COLUMNS[2:], None
+    )
+    cfg = json.loads(config.read_text(encoding="utf-8"))
+    columns = cfg["optimization"]["components"][1]["Logistic Regression Outcome"]["model"][
+        "dataset"
+    ]["columns"]
+    columns.insert(1, {"Static Feature": {"column": "age", "value": 65, "scale": "metric"}})
+    config.write_text(json.dumps(cfg), encoding="utf-8")
+    if recorded:
+        (model_dir / "configuration.json").write_text(
+            json.dumps({"feature_names": recorded}), encoding="utf-8"
+        )
+
+    _, spec = load_pyanno4rt_model(config.parent)
+
+    assert [feature.name for feature in spec.features] == expected
+    age = spec.features[expected.index("age")]
+    assert age.segment is None and age.value == 65.0
+
+
 def test_loader_rejects_a_fitted_preprocessor(tmp_path):
     config, model_dir = _write_snapshot(
         tmp_path, _logistic([0.1, 0.2, 0.3, 0.4]), JSON_COLUMNS, None
@@ -433,6 +464,18 @@ def test_geometry_features_do_not_contribute_to_the_gradient():
     gradient_b = objective_b.compute_gradient(dose)
 
     assert gradient_a == pytest.approx(gradient_b)
+
+
+def test_static_features_shift_the_logit_like_an_intercept():
+    features = _features(("Dose Mean",))
+    static = OutcomeFeature(name="age", segment=None, function=STATIC_FEATURE, value=65.0)
+    with_age, grid = _objective(_logistic([0.03, 0.02, 0.06]), [features[0], static, features[1]])
+    without_age, _ = _objective(_logistic([0.03, 0.06], intercept=0.05 + 0.02 * 65.0), features)
+    dose = _dose(grid, seed=3)
+
+    assert with_age.extractor.compute_values(dose, np)[1] == 65.0
+    assert with_age.compute_objective(dose) == pytest.approx(without_age.compute_objective(dose))
+    assert with_age.compute_gradient(dose) == pytest.approx(without_age.compute_gradient(dose))
 
 
 def test_monitor_only_reports_but_does_not_steer():
