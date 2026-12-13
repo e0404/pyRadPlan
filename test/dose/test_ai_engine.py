@@ -260,6 +260,31 @@ def test_dose_is_the_same_on_numpy_and_torch(test_data_protons, monkeypatch):
     assert np.allclose(reference.toarray(), torch_dose.toarray(), rtol=1e-4, atol=1e-8)
 
 
+def test_cutoff_compensation_scales_the_dose(test_data_protons, monkeypatch):
+    """The compensation scales the dose and what is weighted with it, so the LET stays the same."""
+    pln, ct, cst, stf, dij, _result = test_data_protons
+    _use_backend(monkeypatch, "numpy", None)
+    pln = _ai_pln(pln, dij)
+    pln.prop_dose_calc["dose_threshold"] = 0.0
+    reference = calc_dose_influence(ct, cst, stf, pln)
+
+    pln.prop_dose_calc["cutoff_compensation"] = 1.5
+    compensated = calc_dose_influence(ct, cst, stf, pln)
+
+    assert reference.physical_dose.flat[0].nnz > 0
+    for quantity, factor in (
+        ("physical_dose", 1.5),
+        ("let_dose", 1.5),
+        ("physical_dose_var", 2.25),
+    ):
+        _assert_sparse_close(
+            getattr(compensated, quantity).flat[0],
+            factor * getattr(reference, quantity).flat[0],
+            rtol=1e-5,
+            atol=0.0,
+        )
+
+
 # --- geometry --------------------------------------------------------------
 #
 # The dummy model predicts a near-constant cuboid, so it cannot reveal transposed or

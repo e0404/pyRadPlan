@@ -363,6 +363,12 @@ Besides the usual dose engine parameters, ``pln.prop_dose_calc`` accepts:
      - ``1e-7``
      - Predicted dose at or below which a voxel is not stored in the influence matrix, in the
        unit of the model's ``physical_dose`` output. Raising it makes the ``Dij`` sparser.
+   * - ``cutoff_compensation``
+     - ``1.0``
+     - Global factor on the predicted dose, to make up for the dose a beamlet deposits outside
+       the model's cuboid. It restores the integral dose, not where that dose lies. The
+       dose-weighted quantities are scaled along (the dose variance by the factor squared), so
+       the LET does not change. Applied before ``dose_threshold``.
 
 Scenarios
 ^^^^^^^^^

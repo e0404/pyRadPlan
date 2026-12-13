@@ -59,6 +59,7 @@ def test_ai_engine_settings_come_from_prop_dose_calc():
                 "max_batch_size": 8,
                 "ensemble_size": 4,
                 "dose_threshold": 1e-5,
+                "cutoff_compensation": 1.01,
             },
         }
     )
@@ -67,9 +68,11 @@ def test_ai_engine_settings_come_from_prop_dose_calc():
     assert engine.max_batch_size == 8
     assert engine.ensemble_size == 4
     assert engine.dose_threshold == 1e-5
+    assert engine.cutoff_compensation == 1.01
 
     defaults = AIBeamletEngine()
     assert defaults.model is None
     assert defaults.max_batch_size == 32
     assert defaults.ensemble_size is None
+    assert defaults.cutoff_compensation == 1.0
     assert defaults.assumed_sparsity == 1e-2

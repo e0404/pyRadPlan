@@ -199,6 +199,10 @@ class AIBeamletEngine(PencilBeamEngineAbstract):
 
     Positions are float32 on every backend; each ray's transforms are composed in float64
     on the host.
+
+    The model's cuboid cuts off the dose a beamlet deposits outside it (mostly its nuclear
+    halo), which the sum over the beamlets then misses. ``cutoff_compensation`` makes up for
+    it with one global factor: it restores the integral dose, not where that dose lies.
     """
 
     short_name = "AIBeamlet"
@@ -235,6 +239,14 @@ class AIBeamletEngine(PencilBeamEngineAbstract):
         float,
         Field(ge=0.0, description="Predicted dose at or below which a voxel is not stored"),
     ] = 1e-7
+    cutoff_compensation: Annotated[
+        float,
+        Field(
+            gt=0.0,
+            description="Factor on the predicted dose, to make up for the dose a beamlet "
+            "deposits outside the model's cuboid",
+        ),
+    ] = 1.0
     assumed_sparsity = 1e-2
 
     @classmethod
@@ -716,9 +728,12 @@ class AIBeamletEngine(PencilBeamEngineAbstract):
             interp = ArrayBackendGridInterpolator(
                 axes, xp.permute_dims(cuboid_batch, (1, 2, 3, 0))
             )
-            vals_by_qty[q_name] = xp.astype(
+            values = xp.astype(
                 _interpolate_or_fill(interp, axes, pts_eval, fill_value=0.0), xp.float32
             )
+            # The other quantities are dose-weighted: scaled along, LET and RBE stay the same.
+            exponent = 2 if q_name == "physical_dose_var" else 1
+            vals_by_qty[q_name] = values * self.cutoff_compensation**exponent
 
         # Build per-bixel precomputed entries; non-zero mask is driven by physical_dose
         dose_vals = vals_by_qty["physical_dose"]
