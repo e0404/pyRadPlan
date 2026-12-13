@@ -705,7 +705,9 @@ class AIBeamletEngine(PencilBeamEngineAbstract):
         vdose_sub = self._vdose_grid_mask[ix_mask]
 
         num_bixels = ray["num_of_bixels"]
-        energies_arr = xp.asarray([b["energy"] for b in ray["beamlets"]], device=self.device)
+        energies_arr = xp.asarray(
+            [self._model_energy(b["energy"]) for b in ray["beamlets"]], device=self.device
+        )
         quantities = self.model_cfg.quantities
 
         # Model inference — split into mini-batches when max_batch_size is set
@@ -852,6 +854,29 @@ class AIBeamletEngine(PencilBeamEngineAbstract):
                     energy_range[1],
                     out_of_range,
                 )
+
+    def _model_energy(self, energy: float) -> float:
+        """Energy fed to the model: the machine spectrum's mean if tabulated, else ``energy``.
+
+        Parameters
+        ----------
+        energy : float
+            Nominal bixel energy from the stf.
+
+        Returns
+        -------
+        float
+            The mean energy of the machine's spectrum for ``energy``, or ``energy`` itself
+            if the machine has no spectrum for it.
+        """
+        spectra = getattr(self._machine, "spectra", None)
+        if not spectra:
+            return energy
+        ix = self._machine.get_energy_index(energy, 4)
+        if ix is None:
+            return energy
+        spectrum = spectra.get(self._machine.energies[int(ix)])
+        return energy if spectrum is None else spectrum.mean
 
     def _init_dose_calc(self, ct: CT, cst: StructureSet, stf: SteeringInformation):
         """Prepare the CT interpolator, load the model and build its sampling grid.

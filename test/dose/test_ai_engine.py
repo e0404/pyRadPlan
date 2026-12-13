@@ -12,6 +12,7 @@ from pyRadPlan.ai.modelhub import UntrustedModelError, _resolve, trust_model
 from pyRadPlan.core.xp_utils import to_namespace, to_numpy
 from pyRadPlan.dose import calc_dose_forward, calc_dose_influence
 from pyRadPlan.dose.engines import AIBeamletEngine, DoseEngineBase
+from pyRadPlan.machines import load_from_name
 from pyRadPlan.scenarios import CTPhaseUncertainty, RangeUncertainty, ScenarioSet, SetupUncertainty
 
 
@@ -34,6 +35,19 @@ def _local_ai_models_dir(monkeypatch):
     models_dir = Path(__file__).resolve().parents[1] / "data" / "ai_models"
     monkeypatch.setattr(get_settings().ai, "modelhub_local_models_dir", models_dir)
     monkeypatch.setattr(get_settings().ai, "modelhub_offline", True)
+
+
+def test_model_energy_is_the_spectrum_mean():
+    engine = AIBeamletEngine()
+    engine._machine = load_from_name("protons", "Generic")
+    energy = float(engine._machine.energies[10])
+
+    assert engine._model_energy(energy) == engine._machine.spectra[energy].mean
+    assert engine._model_energy(energy) != energy
+    assert engine._model_energy(energy + 0.123) == energy + 0.123
+
+    engine._machine.spectra = None
+    assert engine._model_energy(energy) == energy
 
 
 def test_AIBeamletEngine_init(test_data_protons):
