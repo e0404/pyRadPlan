@@ -90,7 +90,9 @@ class SessionManager:
 
     def close(self, session_id: str) -> None:
         """Close and forget a session."""
-        self.get(session_id).close()
+        session = self.get(session_id)
+        _io.discard_dicom_upload(session)
+        session.close()
         del self._sessions[session_id]
 
     def close_all(self) -> None:
@@ -230,6 +232,12 @@ def _recalc(session: Session, physical_only: bool = False) -> dict:
     return session.state()
 
 
+@method("workflow.sequence")
+def _sequence(session: Session) -> dict:
+    session.sequence()
+    return session.state()
+
+
 @method("workflow.run_all")
 def _run_all(
     session: Session,
@@ -325,6 +333,60 @@ def _load_dij(session: Session, filename: str, data: Any) -> dict:
     return session.state()
 
 
+@method("data.scan_dicom")
+def _scan_dicom(session: Session, files: list) -> dict:
+    return session.execute(_io.prepare_scan_dicom_upload(session, files))
+
+
+@method("data.import_dicom")
+def _import_dicom(
+    session: Session,
+    series_uid: Optional[str] = None,
+    struct_file: Optional[str] = None,
+    load_dose: bool = True,
+    dose_file: Optional[str] = None,
+) -> dict:
+    selection = {
+        "series_uid": series_uid,
+        "struct_file": struct_file,
+        "load_dose": load_dose,
+        "dose_file": dose_file,
+    }
+    try:
+        session.execute(_io.prepare_import_dicom_upload(session, selection))
+    finally:
+        _io.discard_dicom_upload(session)
+    return session.state()
+
+
+@method("data.discard_dicom")
+def _discard_dicom(session: Session) -> dict:
+    _io.discard_dicom_upload(session)
+    return {}
+
+
+@method("export.options")
+def _export_options(session: Session) -> dict:
+    from ._export import export_options  # noqa: PLC0415
+
+    return export_options(session)
+
+
+@method("export.bundle")
+def _export_bundle(
+    session: Session,
+    kind: str,
+    parts: Optional[list] = None,
+    doses: Optional[list] = None,
+    options: Optional[dict] = None,
+    basename: Optional[str] = None,
+) -> dict:
+    from ._export import export_bundle  # noqa: PLC0415
+
+    selection = {"kind": kind, "parts": parts or [], "doses": doses, "options": options or {}}
+    return export_bundle(session, selection, basename)
+
+
 @method("export.save")
 def _export_save(
     session: Session,
@@ -376,6 +438,11 @@ def _view_beams(session: Session, draft: Optional[dict] = None) -> dict:
     return beam_geometry(ws.pln, ws.stf, ws.cst, draft)
 
 
+@method("view.sequence")
+def _view_sequence(session: Session) -> dict:
+    return session.sequence_view()
+
+
 @method("analysis.qi")
 def _analysis_qi(
     session: Session,
@@ -390,6 +457,33 @@ def _analysis_qi(
 @method("analysis.compare_units")
 def _analysis_compare_units(session: Session, a: str, b: str) -> dict:
     return _analysis.compare_quantity_units(session, a, b)
+
+
+@method("analysis.gamma")
+def _analysis_gamma(  # noqa: PLR0913
+    session: Session,
+    reference: str,
+    evaluated: str,
+    dta: Optional[float] = None,
+    dose_diff: Optional[float] = None,
+    threshold: Optional[float] = None,
+    local: bool = False,
+    normalization_dose: Optional[float] = None,
+    interp_fraction: Optional[int] = None,
+    names: Optional[list] = None,
+) -> dict:
+    return _analysis.gamma_analysis(
+        session,
+        reference,
+        evaluated,
+        dta,
+        dose_diff,
+        threshold,
+        local,
+        normalization_dose,
+        interp_fraction,
+        names,
+    )
 
 
 _default_manager = SessionManager()

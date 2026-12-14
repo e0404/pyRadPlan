@@ -720,11 +720,19 @@ class ParticleTOPASMCEngine(ScoredLETBioMixin, MonteCarloEngineAbstract):
                         pb_topas.append(pb_dict)
 
                     emittance = tmp_machine.foci[value["full_energy"]][0].emittance
+                    spectra = tmp_machine.spectra
+                    if emittance is None or spectra is None:
+                        missing = "beam emittance" if emittance is None else "energy spectra"
+                        raise ValueError(
+                            f"TOPAS needs the {missing} of the machine, which the "
+                            f"{tmp_machine.radiation_mode} machine '{tmp_machine.name}' "
+                            f"does not provide (energy {value['full_energy']} MeV/u)."
+                        )
 
                     layer_dict = {
                         "T": value["full_energy"],
-                        "Emean": tmp_machine.spectra[value["full_energy"]].mean,
-                        "ESpread": tmp_machine.spectra[value["full_energy"]].sigma,
+                        "Emean": spectra[value["full_energy"]].mean,
+                        "ESpread": spectra[value["full_energy"]].sigma,
                         "sigma_x": emittance.sigma_x,
                         "sigma_y": emittance.sigma_y,
                         "div_x": emittance.div_x,

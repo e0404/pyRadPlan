@@ -36,6 +36,7 @@ from pyRadPlan.app._io import (
     path_label,
     writes_folder,
 )
+from pyRadPlan.app._export import export_extension, export_options, export_target_is_folder
 from pyRadPlan.app._results import default_tag
 from pyRadPlan.app._stages import available_actions, nested_fraction, progress_detail
 from pyRadPlan.app._stages import status_text
@@ -93,6 +94,10 @@ class WorkflowWidget(WorkspaceWidget):
     #: Emitted when a background computation starts (True) or ends (False).
     #: Hosts (e.g. the main window) can use it to lock other input widgets.
     busy_changed = Signal(bool)
+
+    #: Emitted once sequencing has finished and the sequenced result is in the
+    #: workspace, so a host can bring up the sequence viewer for it.
+    sequencing_finished = Signal()
 
     #: Internal: a compute report marshalled from the worker thread to the GUI
     #: thread.  Carries a :class:`~pyRadPlan.core.ComputeReport`.
@@ -173,11 +178,17 @@ class WorkflowWidget(WorkspaceWidget):
         self._btn_load_dij = self._add_button("Load Dij", self._on_load_dij)
         self._btn_optimize = self._add_button("Optimize", self._on_optimize)
         self._btn_recalc = self._add_button("Recalculate Dose", self._on_recalc_dose)
+        self._btn_sequence = self._add_button("Run Sequencing", self._on_sequence)
         self._btn_save_result = self._add_button(
             "Snapshot Result",
             self._on_save_result,
             tooltip="Keep a copy of the current result in the workspace. "
             "Use File > Save Result… to write it to disk.",
+        )
+        self._btn_export = self._add_button(
+            "Export…",
+            self.export,
+            tooltip="Export the patient as DICOM, as binary images or as a workspace file",
         )
 
         # Each column is a workflow stage, progressing left to right (as in
@@ -203,11 +214,13 @@ class WorkflowWidget(WorkspaceWidget):
         # Col 1: dose influence
         grid.addWidget(self._btn_calc_dose, 1, 1)
         grid.addWidget(self._btn_load_dij, 2, 1)
-        # Col 2: result computation (optimization, recalculation)
+        # Col 2: result computation (optimization, recalculation, sequencing)
         grid.addWidget(self._btn_optimize, 1, 2)
         grid.addWidget(self._btn_recalc, 2, 2)
-        # Col 3: keep result in-memory (file saves live in the File menu)
+        grid.addWidget(self._btn_sequence, 3, 2)
+        # Col 3: keep a result in memory, export to files (also in the File menu)
         grid.addWidget(self._btn_save_result, 1, 3)
+        grid.addWidget(self._btn_export, 2, 3)
         root.addLayout(grid)
 
         root.addStretch()
@@ -320,7 +333,11 @@ class WorkflowWidget(WorkspaceWidget):
         self._btn_load_dij.setEnabled(True)
         self._btn_optimize.setEnabled(actions["optimize"])
         self._btn_recalc.setEnabled(actions["recalc"])
+        blocker = self.session.sequencing_blocker()
+        self._btn_sequence.setEnabled(blocker is None)
+        self._btn_sequence.setToolTip(blocker or "")
         self._btn_save_result.setEnabled("result" in present)
+        self._btn_export.setEnabled("ct" in present)
 
     # ------------------------------------------------------------------
     # Background-thread runner
@@ -661,6 +678,73 @@ class WorkflowWidget(WorkspaceWidget):
         """Export selected result quantities as image files."""
         self._on_save_result_to_disk()
 
+    def export(self) -> None:
+        """Ask what to export (DICOM, binary images, workspace), then export it."""
+        from ._export_dialog import ExportKindDialog  # noqa: PLC0415
+
+        dialog = ExportKindDialog(export_options(self.session)["kinds"], self)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.kind():
+            self.export_kind(dialog.kind())
+
+    def export_dicom(self) -> None:
+        """Export CT, structures, RT plan and doses as DICOM (File > Export DICOM…)."""
+        self.export_kind("dicom")
+
+    def export_binary(self) -> None:
+        """Export CT, structure masks and doses as image files (File > Export Binary…)."""
+        self.export_kind("binary")
+
+    def export_kind(self, kind: str) -> None:
+        """Ask for the parts and options of an export of *kind*, its target, and write it."""
+        from ._export_dialog import ExportDialog  # noqa: PLC0415
+
+        spec = next(k for k in export_options(self.session)["kinds"] if k["kind"] == kind)
+        title = f"Export {spec['label']}"
+        if not spec["available"]:
+            QMessageBox.warning(self, title, f"Not available: {spec['reason']}")
+            return
+        # The plan form's edits belong to the exported plan (as for Save Workspace).
+        if not self._resolve_pending_changes(title):
+            return
+        dialog = ExportDialog(spec, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        selection = dialog.selection()
+        if export_target_is_folder(kind):
+            target = QFileDialog.getExistingDirectory(self, f"{title} — choose a folder")
+        else:
+            extension = export_extension(selection)
+            target, _ = QFileDialog.getSaveFileName(
+                self, title, f"workspace{extension}", f"{spec['label']} (*{extension})"
+            )
+        if target:
+            self._export(title, selection, target)
+
+    def _export(self, title: str, selection: dict, target: str, overwrite: bool = False) -> None:
+        """Prepare and run the export; files of an earlier export are replaced on request."""
+        try:
+            operation = self.session.prepare(
+                "export_path", selection=selection, path=target, overwrite=overwrite
+            )
+        except PreconditionError as exc:
+            if exc.code != "exists":
+                QMessageBox.warning(self, title, str(exc))
+                return
+            answer = QMessageBox.question(
+                self,
+                title,
+                f"{exc}\n\nReplace these files?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                self._export(title, selection, target, overwrite=True)
+            return
+        except ValueError as exc:
+            QMessageBox.warning(self, title, str(exc))
+            return
+        self._run_save(operation, title)
+
     def _load_into_workspace(self, path: str, label: str) -> None:
         """Load everything available from *path* and merge it into the workspace.
 
@@ -771,7 +855,16 @@ class WorkflowWidget(WorkspaceWidget):
             "Import DICOM", "import_dicom", importer=importer, selection=dialog.selection()
         )
         if operation is not None:
-            self._run_operation(operation, on_done=self._show_load_warnings)
+            self._run_operation(
+                operation, on_done=self._show_load_warnings, on_error=self._explain_dicom_error
+            )
+
+    def _explain_dicom_error(self, exc: BaseException) -> bool:
+        """Warn about compressed DICOM that no installed decoder reads (what to install)."""
+        if isinstance(exc, PreconditionError) and exc.code == "dicom_decoder_missing":
+            QMessageBox.warning(self, "Import DICOM", str(exc))
+            return True
+        return False
 
     def _on_load_dij(self) -> None:
         filepath, _ = QFileDialog.getOpenFileName(
@@ -964,6 +1057,19 @@ class WorkflowWidget(WorkspaceWidget):
         if not self._resolve_pending_changes("Recalculate Dose", outdates_input=True):
             return
         self._run_calculation("Recalculate Dose", "recalc")
+
+    # ------------------------------------------------------------------
+    # Sequencing callbacks
+    # ------------------------------------------------------------------
+
+    def _on_sequence(self) -> None:
+        # Only the active result is replaced, snapshots and imported doses are kept.
+        if not self._resolve_pending_changes("Run Sequencing"):
+            return
+        operation = self._prepare("Run Sequencing", "sequence")
+        if operation is None:
+            return
+        self._run_operation(operation, on_done=lambda _: self.sequencing_finished.emit())
 
     # ------------------------------------------------------------------
     # Result callbacks

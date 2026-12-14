@@ -325,7 +325,10 @@ class QuantityWidget(QWidget):
         self._quantity_opacity: float = 0.4
         self._ct_window: Optional[tuple[float, float]] = None
         self._quantity_window: Optional[tuple[float, float]] = None
-        self._quantity_colormap: str = "jet"
+        #: A matplotlib colormap name, or a pyqtgraph ColorMap.
+        self._quantity_colormap: str | pg.ColorMap = "jet"
+        #: Draw quantity voxels of exactly 0 transparent, as for dose outside the field.
+        self.zero_transparent: bool = True
         self._ct_colormap: str = "gray"
         self._active_mode: str = "quantity"
 
@@ -807,10 +810,10 @@ class QuantityWidget(QWidget):
             return None
 
         quantity_slice = self._extract_slice(quantity_arr, self._plane, idx).astype(float)
-        quantity_slice[quantity_slice == 0] = np.nan
+        self._hide_zeros(quantity_slice)
 
         if self._quantity_item is None:
-            cmap = pg.colormap.getFromMatplotlib(self._quantity_colormap)
+            cmap = self._quantity_cmap()
             lut = cmap.getLookupTable(0.0, 1.0, 256)
             self._last_cmap = cmap
             self._quantity_item = pg.ImageItem(
@@ -819,7 +822,7 @@ class QuantityWidget(QWidget):
             self._quantity_item.setZValue(5)
             self._view_box.addItem(self._quantity_item)
         else:
-            cmap = pg.colormap.getFromMatplotlib(self._quantity_colormap)
+            cmap = self._quantity_cmap()
             lut = cmap.getLookupTable(0.0, 1.0, 256)
             self._quantity_item.setLookupTable(lut)
             self._quantity_item.setImage(quantity_slice, autoLevels=not self._global_max)
@@ -833,6 +836,15 @@ class QuantityWidget(QWidget):
 
         return quantity_slice
 
+    def _quantity_cmap(self) -> pg.ColorMap:
+        if isinstance(self._quantity_colormap, pg.ColorMap):
+            return self._quantity_colormap
+        return pg.colormap.getFromMatplotlib(self._quantity_colormap)
+
+    def _hide_zeros(self, quantity_slice: np.ndarray) -> None:
+        if self.zero_transparent:
+            quantity_slice[quantity_slice == 0] = np.nan
+
     def _manage_colorbar(
         self,
         idx: int,
@@ -844,7 +856,7 @@ class QuantityWidget(QWidget):
         if self._active_mode == "quantity" and quantity_arr is not None:
             if quantity_slice is None:
                 quantity_slice = self._extract_slice(quantity_arr, self._plane, idx).astype(float)
-                quantity_slice[quantity_slice == 0] = np.nan
+                self._hide_zeros(quantity_slice)
             self._ensure_colorbar("quantity", quantity_slice)
         elif self._active_mode == "ct" and self._ct is not None:
             self._ensure_colorbar("ct", ct_slice)
@@ -864,7 +876,7 @@ class QuantityWidget(QWidget):
             unit = self._get_active_unit()
             name = self._get_active_label()
             label = f"{name} [{unit}]" if unit else name
-            cmap = pg.colormap.getFromMatplotlib(self._quantity_colormap)
+            cmap = self._quantity_cmap()
             self._last_cmap = cmap
             return volume, item, label, cmap
         if mode == "ct" and self._ct is not None:
@@ -907,7 +919,8 @@ class QuantityWidget(QWidget):
             return
 
         volume, item, label, cmap = params
-        vmin, vmax = self._volume_range(volume)
+        # The bar sets the levels of its image item, so it must span the displayed window.
+        vmin, vmax = self._compute_display_range(mode, slice_data)
         self._colorbar = pg.ColorBarItem(values=(vmin, vmax), colorMap=cmap, interactive=False)
         self._plot_widget.addItem(self._colorbar, row=0, col=1)
         if item is not None:
@@ -982,7 +995,7 @@ class QuantityWidget(QWidget):
             levels = [0.5 * max_val, 0.8 * max_val, 0.95 * max_val]
 
         try:
-            cmap = pg.colormap.getFromMatplotlib(self._quantity_colormap)
+            cmap = self._quantity_cmap()
         except Exception:
             cmap = pg.colormap.getFromMatplotlib("jet")
 
@@ -1518,7 +1531,13 @@ class QuantityWidget(QWidget):
         """``(min, max)`` of a full volume, computed once per array."""
         cached = self._range_cache.get(id(arr))
         if cached is None or cached[0] is not arr:
-            cached = (arr, float(arr.min()), float(arr.max()))
+            finite = np.isfinite(arr)
+            if finite.all():
+                cached = (arr, float(arr.min()), float(arr.max()))
+            elif finite.any():
+                cached = (arr, float(arr[finite].min()), float(arr[finite].max()))
+            else:
+                cached = (arr, 0.0, 1.0)
             self._range_cache[id(arr)] = cached
         return cached[1], cached[2]
 
@@ -1668,8 +1687,8 @@ class QuantityWidget(QWidget):
             return self._quantity_window
         return self._ct_window
 
-    def get_colormap(self, mode: Optional[str] = None) -> str:
-        """Get current colormap name for the specified mode."""
+    def get_colormap(self, mode: Optional[str] = None) -> str | pg.ColorMap:
+        """Get the current colormap of the specified mode: a name or a ``pg.ColorMap``."""
         target_mode = mode if mode else self._active_mode
         if target_mode == "quantity":
             return self._quantity_colormap
@@ -1682,8 +1701,8 @@ class QuantityWidget(QWidget):
         self._active_mode = mode
         self.update_slice()
 
-    def set_colormap(self, name: str, mode: str = "quantity") -> None:
-        """Set colormap for quantity or CT."""
+    def set_colormap(self, name: str | pg.ColorMap, mode: str = "quantity") -> None:
+        """Set colormap for quantity (a matplotlib name or a pyqtgraph ColorMap) or CT."""
         if mode == "quantity":
             self._quantity_colormap = name
             if self._quantity_item is not None:
@@ -1753,6 +1772,10 @@ class QuantityWidget(QWidget):
             )
             self._set_slice(slice_idx)
             self._follow_isocenter = True
+        self._view_box.autoRange()
+
+    def reset_view(self) -> None:
+        """Undo zooming and panning: fit the slice into the view."""
         self._view_box.autoRange()
 
     def reset_options(self) -> None:

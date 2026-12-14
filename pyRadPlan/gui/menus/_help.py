@@ -40,6 +40,8 @@ from pyRadPlan.app._about import (
     IMPRINT_URL,
     LICENSE_NOTE,
     PRIVACY_URL,
+    QUICKSTART_INTRO,
+    QUICKSTART_STEPS,
 )
 from pyRadPlan.app._settings import (  # noqa: F401 - re-exported for the GUI
     DistributionInfo,
@@ -146,6 +148,33 @@ class ThirdPartyLicensesDialog(QDialog):
         self._text.setPlainText(self._texts[info.name])
 
 
+class QuickstartDialog(QDialog):
+    """Short first-workflow guide (texts from ``about.json``, shared with the web GUI)."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Quickstart")
+        root = QVBoxLayout(self)
+        self._lbl_text = QLabel(
+            f"<p>{QUICKSTART_INTRO}</p><ol>"
+            + "".join(f"<li>{step}</li>" for step in QUICKSTART_STEPS)
+            + "</ol>"
+        )
+        self._lbl_text.setWordWrap(True)
+        font = self._lbl_text.font()
+        font.setPointSizeF(font.pointSizeF() * 1.3)
+        self._lbl_text.setFont(font)
+        root.addWidget(self._lbl_text)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        root.addWidget(buttons)
+        self.setMinimumWidth(600)
+
+    def text(self) -> str:
+        """Plain text of the dialog, for inspection."""
+        return self._lbl_text.text()
+
+
 class AboutDialog(QDialog):
     """Minimal *About* dialog: logo, version, license note and disclaimer.
 
@@ -236,6 +265,9 @@ class HelpMenu(QMenu):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__("&Help", parent)
+        self._act_quickstart = self.addAction("Quickstart")
+        self._act_quickstart.triggered.connect(lambda checked=False: self._show_quickstart())
+        self.addSeparator()
         self._act_docs = self.addAction("Documentation")
         self._act_docs.triggered.connect(lambda checked=False: self._open_url(DOCUMENTATION_URL))
         self._act_source = self.addAction("Source Code")
@@ -249,6 +281,9 @@ class HelpMenu(QMenu):
     @staticmethod
     def _open_url(url: str) -> None:
         QDesktopServices.openUrl(QUrl(url))
+
+    def _show_quickstart(self) -> None:
+        QuickstartDialog(self.parentWidget()).exec()
 
     def _show_licenses(self) -> None:
         ThirdPartyLicensesDialog(self.parentWidget()).exec()

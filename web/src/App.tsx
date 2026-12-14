@@ -12,6 +12,7 @@ import { ViewerOptionsWidget } from "./components/ViewerOptionsWidget";
 import { VisualizationWidget } from "./components/VisualizationWidget";
 import { WorkflowWidget } from "./components/WorkflowWidget";
 import { dismissConfirm, dismissError, useApp } from "./store/appStore";
+import { MEMORY_TOOLTIP, memoryStatus, useMemory } from "./store/memoryStore";
 
 function ErrorDialog() {
   const error = useApp((s) => s.error);
@@ -87,6 +88,7 @@ export function App() {
   const statusMessage = useApp((s) => s.statusMessage);
   const showLog = useApp((s) => s.showLogPanel);
   const kind = useApp((s) => s.backend?.kind);
+  const memory = memoryStatus(useMemory());
   const layout = useLayoutMode();
   const [fold, setFold] = useState(() => initialFold(layout));
   if (fold.layout !== layout) setFold(initialFold(layout));
@@ -167,6 +169,11 @@ export function App() {
         <button type="button" className="status-notice" onClick={() => void openNoticeDialog()} data-testid="status-notice" title="Disclaimer and privacy">
           {ABOUT.disclaimer_title} · data stays in this browser
         </button>
+        {memory && (
+          <span className={`status-env status-memory ${memory.warn ? "warn" : ""}`} data-testid="status-memory" title={MEMORY_TOOLTIP}>
+            {memory.text}
+          </span>
+        )}
         <span className="status-env">{kind === "mock" ? "mock backend" : kind === "pyodide" ? "Pyodide backend" : ""}</span>
         <span className="status-env">{globalThis.crossOriginIsolated ? "cross-origin isolated" : "not isolated"}</span>
       </div>

@@ -3,7 +3,10 @@
 // a failing stage is screenshotted (pyodide-fail-<stage>.png), recorded and the run continues.
 // Needs the wheels in public/pyrp/ (`npm run build` in web/pyodide) and network access to the
 // Pyodide CDN. Usage: npm run e2e:pyodide [-- --headed] [-- --preview] [-- --only=a,b]
-import { mkdirSync, writeFileSync } from "node:fs";
+// [-- --chromium[=PATH]] (Playwright's Chromium or that executable instead of Edge) [-- --dicom=DIR] (the DICOM folder of
+// the "dicom-folder" stage; default: exported natively by web/pyodide/tests/_dicom_reference.py)
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
@@ -29,8 +32,14 @@ if (usePreview) {
 }
 const base = server.resolvedUrls.local[0];
 console.log(`${usePreview ? "preview" : "dev"} server: ${base}`);
+/** `--chromium` (Playwright's Chromium) or `--chromium=PATH` (that executable) instead of Edge. */
+function chromiumOption() {
+  const arg = process.argv.find((a) => a === "--chromium" || a.startsWith("--chromium="));
+  if (!arg) return { channel: "msedge" };
+  return arg.includes("=") ? { executablePath: arg.slice(arg.indexOf("=") + 1) } : {};
+}
 const browser = await chromium.launch({
-  channel: "msedge",
+  ...chromiumOption(),
   headless: !headed,
   args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
 });
@@ -106,6 +115,24 @@ async function download(trigger, timeout = 10 * 60 * 1000) {
   const chunks = [];
   for await (const chunk of stream) chunks.push(chunk);
   return { name: dl.suggestedFilename(), data: Buffer.concat(chunks) };
+}
+
+/** Member names of a zip archive (central directory). */
+function zipNames(data) {
+  const names = [];
+  for (let i = data.length - 22; i >= 0; i--) {
+    if (data.readUInt32LE(i) !== 0x06054b50) continue;
+    let offset = data.readUInt32LE(i + 16);
+    const count = data.readUInt16LE(i + 10);
+    for (let k = 0; k < count; k++) {
+      const nameLength = data.readUInt16LE(offset + 28);
+      const extra = data.readUInt16LE(offset + 30) + data.readUInt16LE(offset + 32);
+      names.push(data.subarray(offset + 46, offset + 46 + nameLength).toString("utf8"));
+      offset += 46 + nameLength + extra;
+    }
+    break;
+  }
+  return names;
 }
 
 async function chooseFile(trigger, file) {
@@ -219,6 +246,123 @@ try {
     await shot("status-window-default");
     await closeStatusWindow();
     await memory("after_default_run");
+  });
+
+  await stage("sequencing", async () => {
+    if ((await tid("dot-result").getAttribute("data-status")) !== "done") {
+      await computeResult("sequencing");
+      await closeStatusWindow();
+    }
+    const applied = () => page.waitForFunction(() => /Plan applied/.test(document.querySelector('[data-testid="plan-note"]')?.textContent ?? ""), null, { timeout: 120000 });
+    expect((await tid("btn-sequence").isDisabled()) && /Enable 'Run sequencing'/.test((await tid("btn-sequence").getAttribute("title")) ?? ""), "Run Sequencing disabled until the plan asks for sequencing");
+    await tid("plan-sequencing").check();
+    await pick("plan-sequencer", "xia");
+    await tid("plan-sequencer-config").click();
+    await tid("sequencer-dialog").waitFor();
+    await page.waitForTimeout(300);
+    await fillSpin("sequencer-dialog-form-num_of_levels", "4");
+    await shot("sequencer-dialog", tid("sequencer-dialog"));
+    await tid("sequencer-dialog-ok").click();
+    await tid("plan-apply").click();
+    await applied();
+    await page.waitForFunction(() => window.__pyrpApp.useApp.getState().state?.sequencing?.available === true);
+    const before = await state();
+    expect(before.stages.dij === "done" && before.stages.optimization === "done", "sequencing settings outdate neither dose influence nor result");
+    const start = Date.now();
+    await runStep("btn-sequence", "sequencing");
+    metrics.sequencing_s = +((Date.now() - start) / 1000).toFixed(1);
+    const after = await state();
+    const group = after.results.groups.find((g) => g.base === "physical_dose_sequenced");
+    expect(group?.label === "dose (sequenced)" && group.unit === "Gy" && group.meta_label === "Dose", `sequenced dose in the active result (${metrics.sequencing_s} s): ${JSON.stringify(group?.components.map((c) => c.key))}`);
+    expect(after.stages.optimization === "done" && after.results.default === "physical_dose", "the result stays up to date and the optimized dose the default");
+
+    // The sequence window opens with the run and draws what `view.sequence` delivers.
+    await tid("sequence-window").waitFor();
+    await page.waitForFunction(() => Number(document.querySelector('[data-testid="sequence-window"]')?.dataset.beams) > 0, null, { timeout: 60000 });
+    expect(after.sequencing.sequenced === true, "the state reports the sequenced result");
+    const tabs = await tid("sequence-window").locator(".sequence-tabs .tab").allTextContents();
+    const expectedTabs = after.plan.gantry_angles.map((g, i) => `Beam ${i} (${g.toFixed(0)}°)`);
+    expect(tabs.join("|") === expectedTabs.join("|"), `one tab per beam: ${tabs.join(", ")}`);
+    expect((await tid("sequence-sequencer").textContent()) === "Sequencer: xia (4 levels)", "sequencer and levels in the header");
+    const beams = await page.evaluate(async () => {
+      const { backend, session } = window.__pyrpApp.useApp.getState();
+      const view = await backend.request("view.sequence", {}, session);
+      return view.beams.map((beam) => {
+        const { window: w, bixel_width: bw, optimized, delivered } = beam.fluence;
+        const [rows, cols] = delivered.shape;
+        // What the shapes add up to in every bixel, with row 0 of the map at the lowest leaf row
+        // (`flipped`: at the highest), to compare with the delivered fluence the backend sends.
+        const summed = (flipped) => {
+          let worst = 0;
+          for (let r = 0; r < rows; r++)
+            for (let c = 0; c < cols; c++) {
+              const value = delivered.data[(flipped ? rows - 1 - r : r) * cols + c];
+              if (Number.isNaN(value)) continue;
+              const x = w[0] + (c + 0.5) * bw;
+              const y = w[2] + (r + 0.5) * bw;
+              let sum = 0;
+              beam.shapes.forEach((shape, j) => {
+                const row = shape.boundaries.findIndex((b) => b <= y && y < b + shape.leaf_width);
+                if (row >= 0 && shape.leaf_positions[row][0] < x && x < shape.leaf_positions[row][1]) sum += beam.weights[j];
+              });
+              worst = Math.max(worst, Math.abs(sum - value));
+            }
+          return worst;
+        };
+        const finite = (a) => [...a.data].filter((v) => !Number.isNaN(v));
+        const total = (a) => finite(a).reduce((x, y) => x + y, 0);
+        return {
+          orientation: beam.orientation,
+          shapes: beam.shapes.length,
+          weights: beam.weights.length,
+          leafRows: beam.shapes[0]?.leaf_positions.length,
+          map: delivered.shape,
+          sameShape: optimized.shape.join() === delivered.shape.join(),
+          rays: finite(delivered).length,
+          gaps: delivered.data.length - finite(delivered).length,
+          max: Math.max(...finite(delivered)),
+          optimized: total(optimized),
+          delivered: total(delivered),
+          mismatch: summed(false),
+          mismatchFlipped: summed(true),
+          target: beam.target ? [...beam.target.mask.data].reduce((x, y) => x + y, 0) : 0,
+        };
+      });
+    });
+    expect(beams.length === expectedTabs.length && beams.every((b) => b.orientation === "X" && b.shapes > 0 && b.weights === b.shapes && b.leafRows > 0), `shapes per beam: ${beams.map((b) => `${b.shapes} of ${b.leafRows} leaf pairs`).join(", ")}`);
+    expect(
+      beams.every((b) => b.sameShape && b.rays > 0 && b.gaps > 0 && b.max > 0 && Math.abs(b.delivered - b.optimized) < 0.35 * b.optimized),
+      `optimized and delivered fluence per beam: ${beams.map((b) => `${b.map.join(" x ")} bixels, ${b.rays} rays, sum ${b.optimized.toFixed(1)} -> ${b.delivered.toFixed(1)}`).join("; ")}`,
+    );
+    expect(
+      beams.every((b) => b.mismatch <= 1e-3 * b.max && b.mismatchFlipped > 0.1 * b.max),
+      `the delivered fluence is what the shapes add up to with row 0 at the lowest leaf pair (off by ${beams.map((b) => b.mismatch.toExponential(1))}; upside down: ${beams.map((b) => b.mismatchFlipped.toFixed(2))})`,
+    );
+    expect(beams.every((b) => b.target > 0), `projected target per beam: ${beams.map((b) => b.target)} bins`);
+    expect((await tid("sequence-beam-0-label").textContent()) === `1 / ${beams[0].shapes}` && (await tid("sequence-beam-0").getAttribute("data-fluence")) === "true", "the first beam shows its first shape next to the fluence");
+    expect((await tid("sequence-overlays").isVisible()) && (await tid("sequence-fluence").inputValue()) === "delivered", "overlay bar shown, delivered fluence first");
+    await shot("sequence-window", tid("sequence-window"));
+    await tid("sequence-beam-0-slider").fill(String(beams[0].shapes - 1));
+    await tid("sequence-coordinate").selectOption("physical");
+    await tid("sequence-fluence").selectOption("difference");
+    await tid("sequence-bixelGrid").check();
+    expect((await tid("sequence-beam-0-label").textContent()) === `${beams[0].shapes} / ${beams[0].shapes}`, "the slider steps to the last shape");
+    await shot("sequence-window-difference", tid("sequence-window"));
+    await tid("sequence-close").click();
+    expect((await tid("sequence-window").count()) === 0 && (await tid("btn-sequence-view").isEnabled()), "Show Sequence enabled for the sequenced result");
+    await tid("btn-sequence-view").click();
+    await page.waitForFunction(() => Number(document.querySelector('[data-testid="sequence-window"]')?.dataset.beams) > 0, null, { timeout: 60000 });
+    expect((await tid("sequence-fluence").inputValue()) === "delivered", "Show Sequence reopens the window");
+    await tid("sequence-close").click();
+    await tid("quantity-select-group").selectOption({ label: "dose (sequenced)" });
+    await page.waitForFunction(() => window.__pyrpApp.useApp.getState().quantities["physical_dose_sequenced"], null, { timeout: 60000 });
+    await shot("sequenced");
+    await tid("quantity-select-group").selectOption({ label: "dose" });
+    // The following stages run the plan without sequencing, as before.
+    await tid("plan-sequencing").uncheck();
+    await tid("plan-apply").click();
+    await applied();
+    expect((await state()).sequencing.available === false, "unticking Run sequencing disables the button again");
   });
 
   await stage("plan", async () => {
@@ -394,6 +538,45 @@ try {
       saved[`${f.object}.${f.format}${f.structure_format ? `.${f.structure_format}` : ""}`] = path;
     }
     await shot("after-saves");
+  });
+
+  await stage("export", async () => {
+    // The workflow's Export…: DICOM with the plan and the dose of the active result.
+    if (!(await state()).has.result) await computeResult("export");
+    await closeStatusWindow();
+    await tid("btn-export").click();
+    await tid("export-kind-dialog").waitFor();
+    expect(await tid("export-kind-binary").isDisabled(), "binary images are not offered in the browser (no image writer)");
+    await shot("export-kind", tid("export-kind-dialog"));
+    await tid("export-kind-dicom").check();
+    await tid("export-kind-next").click();
+    await tid("export-dialog").waitFor();
+    for (const part of ["ct", "cst", "plan", "doses"]) expect(await tid(`export-part-${part}`).isChecked(), `DICOM part ${part} is checked by default`);
+    await tid("export-option-dvh").check();
+    await tid("export-name").fill("tg119_dicom");
+    await shot("export-dicom", tid("export-dialog"));
+    const start = Date.now();
+    const file = await download(() => tid("export-ok").click());
+    metrics.export_dicom_s = +((Date.now() - start) / 1000).toFixed(1);
+    await tid("saved-dialog").waitFor();
+    await tid("msg-ok").click();
+    const names = zipNames(file.data);
+    expect(file.name === "tg119_dicom.zip", `DICOM export downloaded as ${file.name} (${(file.data.length / 1e6).toFixed(1)} MB)`);
+    expect(names.includes("RTSTRUCT.dcm") && names.includes("RTPLAN.dcm") && names.some((n) => n.startsWith("RTDOSE")) && names.some((n) => n.startsWith("CT")), `DICOM zip holds CT, RTSTRUCT, RTPLAN and RTDOSE (${names.length} files)`);
+    saved["export.dicom"] = { name: file.name, data: file.data };
+
+    // File > Export Binary… is disabled with the reason; a workspace of chosen parts downloads.
+    await openMenu("file");
+    expect((await tid("menu-item-export_binary").getAttribute("aria-disabled")) === "true", "File > Export Binary… is disabled in the browser");
+    await page.keyboard.press("Escape");
+    await tid("btn-export").click();
+    await tid("export-kind-workspace").check();
+    await tid("export-kind-next").click();
+    await tid("export-part-dij").uncheck();
+    const ws = await download(() => tid("export-ok").click());
+    await tid("saved-dialog").waitFor();
+    await tid("msg-ok").click();
+    expect(ws.name === "workspace.h5" && ws.data.subarray(0, 4).toString("latin1") === "\x89HDF", `workspace export without the dose influence: ${ws.name} (${(ws.data.length / 1e6).toFixed(1)} MB)`);
   });
 
   await stage("reload", async () => {
@@ -646,6 +829,103 @@ try {
     expect((await tid("dot-result").getAttribute("data-status")) === "done", "the stopped optimization keeps its last iterate");
     await closeStatusWindow();
     await shot("optimization-stopped");
+  });
+
+  await stage("dicom-folder", async () => {
+    // A native DICOM export (CT series, RTSTRUCT, RTDOSE, RTPLAN) through Load Folder.
+    let dir = (process.argv.find((a) => a.startsWith("--dicom=")) ?? "").slice(8);
+    if (!dir) {
+      dir = join(here, "downloads", "dicom-tg119");
+      if (!existsSync(join(dir, "RTSTRUCT.dcm"))) {
+        const python = process.env.PYTHON ?? "python";
+        const script = join(repo, "web", "pyodide", "tests", "_dicom_reference.py");
+        const run = spawnSync(python, [script, dir, join(here, "downloads", "dicom-tg119.npz")], { stdio: "inherit", env: { ...process.env, PYTHONPATH: repo } });
+        if (run.status !== 0) throw new Error(`the native DICOM export failed (${python} ${script})`);
+      }
+    }
+    const files = readdirSync(dir).length;
+    expect(!(await tid("btn-load-folder").isDisabled()), "Load Folder is enabled (DICOM import with pydicom)");
+
+    // The first time in a tab a note says the files stay in the browser, before the browser's own "upload" prompt.
+    await chooseFile(async () => {
+      await tid("btn-load-folder").click();
+      await tid("local-folder-notice").waitFor();
+      const note = (await tid("local-folder-notice").textContent()) ?? "";
+      expect(/locally into this browser tab/.test(note) && /nothing is sent to a server/.test(note), "Load Folder first explains that the files stay in the browser");
+      await shot("local-folder-notice", tid("local-folder-notice"));
+      await tid("local-folder-choose").click();
+    }, dir);
+    await tid("dicom-import-dialog").waitFor({ timeout: 5 * 60 * 1000 });
+    expect(/read locally in this browser tab/.test((await tid("dicom-local-note").textContent()) ?? ""), "the Import DICOM dialog repeats that nothing was sent");
+    await tid("dicom-import-cancel").click();
+    await page.waitForTimeout(300);
+    const discarded = await store(async () => {
+      const app = window.__pyrpApp.useApp.getState();
+      return app.backend.request("data.import_dicom", {}, app.session).then(
+        () => "imported",
+        (err) => err.code,
+      );
+    });
+    expect(discarded === "no_dicom_upload", "Cancel discards the loaded folder");
+
+    const start = Date.now();
+    await chooseFile(() => tid("menu-file").click().then(() => tid("menu-item-load_folder").click()), dir);
+    await tid("dicom-import-dialog").waitFor({ timeout: 5 * 60 * 1000 });
+    metrics.dicom_scan_s = +((Date.now() - start) / 1000).toFixed(1);
+    const options = async (id) => tid(id).locator("option").allTextContents();
+    const series = await options("dicom-series");
+    const structs = await options("dicom-struct");
+    const doses = await options("dicom-dose");
+    expect(series.length === 1 && /\(129 slices\)/.test(series[0]), `CT series offered: ${series.join(" | ")}`);
+    expect(structs.length === 2 && /RTSTRUCT, 3 structures/.test(structs[1]), `structure sets offered: ${structs.join(" | ")}`);
+    expect(doses[1] === "Auto (plan physical dose)" && doses.length === 4, `doses offered: ${doses.join(" | ")}`);
+    expect((await tid("dicom-struct").inputValue()) === "RTSTRUCT.dcm" && (await tid("dicom-dose").inputValue()) === "__auto__", "Qt defaults: first structure set, the plan's physical dose");
+    await shot("dicom-import-dialog", tid("dicom-import-dialog"));
+    const importStart = Date.now();
+    await tid("dicom-import-ok").click();
+    await page.waitForTimeout(300);
+    await waitIdle();
+    if (await tid("run-warnings").count()) await tid("msg-ok").click();
+    if (await tid("error-dialog").count()) throw new Error(`DICOM import: ${await tid("error-dialog").textContent()}`);
+    metrics.dicom_import_s = +((Date.now() - importStart) / 1000).toFixed(1);
+    metrics.dicom_folder_total_s = +((Date.now() - start) / 1000).toFixed(1);
+    const s = await state();
+    expect(s.ct.shape.join("x") === "129x167x167" && s.ct.spacing.join(" ") === "3 3 2.5", `imported CT ${s.ct.shape.join("x")} at ${s.ct.spacing.join(" ")} mm from ${files} files`);
+    expect(JSON.stringify(s.structures.map((v) => v.name).sort()) === JSON.stringify(["BODY", "Core", "OuterTarget"]), `structures ${s.structures.map((v) => v.name).join(", ")}`);
+    expect(s.results.names.includes("imported"), `the RTDOSE is the result 'imported' (${s.results.names.join(", ")})`);
+    await memory("dicom");
+    await shot("dicom-imported");
+
+    // Compressed CT: the browser has no JPEG decoder, so the import warns with the way out.
+    const jpegDir = join(here, "downloads", "dicom-tg119-jpeg");
+    if (!existsSync(join(jpegDir, "RTSTRUCT.dcm"))) {
+      const python = process.env.PYTHON ?? "python";
+      const code = [
+        "import os, shutil, sys, pydicom",
+        "from pydicom.encaps import encapsulate",
+        "from pydicom.uid import JPEGLosslessSV1",
+        "src, dst = sys.argv[1:3]",
+        "shutil.copytree(src, dst, dirs_exist_ok=True)",
+        "for n in os.listdir(dst):",
+        "    if n.startswith('CT'):",
+        "        p = os.path.join(dst, n); ds = pydicom.dcmread(p)",
+        "        ds.file_meta.TransferSyntaxUID = JPEGLosslessSV1",
+        "        ds.PixelData = encapsulate([b'\\xff\\xd8 not decoded here \\xff\\xd9']); ds['PixelData'].VR = 'OB'",
+        "        ds.save_as(p)",
+      ].join("\n");
+      const made = spawnSync(python, ["-c", code, dir, jpegDir], { stdio: "inherit" });
+      if (made.status !== 0) throw new Error("could not write the compressed DICOM copy");
+    }
+    await chooseFile(() => tid("btn-load-folder").click(), jpegDir);
+    await tid("dicom-import-dialog").waitFor({ timeout: 5 * 60 * 1000 });
+    await tid("dicom-import-ok").click();
+    await tid("dicom-decoder-warning").waitFor({ timeout: 5 * 60 * 1000 });
+    const warning = (await tid("dicom-decoder-warning").textContent()) ?? "";
+    expect(/JPEG Lossless/.test(warning) && /web version/.test(warning) && !/pip install/.test(warning), `compressed CT gives the browser's decoder warning: ${warning.replace(/\s+/g, " ").slice(0, 160)}`);
+    expect(!(await tid("error-dialog").count()), "no error dialog for compressed CT, only the warning");
+    await shot("dicom-decoder-warning", tid("dicom-decoder-warning"));
+    await tid("msg-ok").click();
+    expect((await state()).ct.shape.join("x") === "129x167x167", "the patient imported before stays loaded");
   });
 } finally {
   console.log(`\nmetrics: ${JSON.stringify(metrics)}`);

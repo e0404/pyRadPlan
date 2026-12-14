@@ -3,7 +3,8 @@
 // whole site, so every deployment assembles all channels. A checkout without web/ (releases
 // before the web version) gets a static placeholder instead of the app. The landing page opens the
 // first channel that contains the app (latest, or develop while the newest release has none)
-// after a short countdown, unless the visitor stays or the URL has ?stay.
+// after a short countdown, unless the visitor stays, the URL has ?stay or the browser is unsuitable
+// (no WebAssembly, or too little WebAssembly memory: a 32-bit browser).
 //
 //   node web/scripts/assemble_pages.mjs --out _site --channel latest=<checkout> --channel develop=<checkout>
 //        [--build] [--install] [--skip-wheels] [--coi]
@@ -66,26 +67,50 @@ function git(dir, ...gitArgs) {
 const escapeHtml = (text) =>
   String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
+// Colors of the documentation (docs/_static/css/custom.css, pydata-sphinx-theme).
 const PAGE_STYLE = `
-  :root { color-scheme: light dark; --bg: #f0f0f0; --card: #fff; --text: #1a1a1a; --dim: #5a5a5a; --border: #c8c8c8; --link: #005fb8; --danger: #c0392b; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #2a2a2a; --card: #353535; --text: #f0f0f0; --dim: #a0a0a0; --border: #555; --link: #56a0e8; --danger: #ff6b5a; } }
+  :root { color-scheme: light dark; --bg: #ffffff; --surface: #f4f6f8; --text: #222222; --dim: #5c6670; --border: #d1d9e0;
+    --primary: #0971b9; --secondary: #11528b; --link: #0971b9; --link-hover: #11528b; --on-primary: #ffffff; --hover-text: #ffffff;
+    --danger: #c0392b; --warn: #8a5300; --warn-bg: #fff4e0; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #121212; --surface: #1e1e1e; --text: #eeeeee; --dim: #a0a8b0; --border: #3a3f44;
+    --secondary: #0acbea; --link: #0acbea; --link-hover: #0971b9; --hover-text: #222222;
+    --danger: #ff6b5a; --warn: #f0b37e; --warn-bg: #2e2416; } }
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
-  main { max-width: 640px; margin: 0 auto; padding: 32px 16px; }
-  h1 { font-size: 22px; margin: 0 0 16px; }
+  main { max-width: 680px; margin: 0 auto; padding: 24px 16px 32px; }
+  .brand { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+  .brand .logo-pyradplan { height: 64px; max-width: 100%; }
+  .brand .logo-dkfz { height: 26px; }
+  .brand .logo-dkfz.dark { display: none; }
+  @media (prefers-color-scheme: dark) { .brand .logo-dkfz.light { display: none; } .brand .logo-dkfz.dark { display: inline; } }
+  h1 { font-size: 22px; margin: 0 0 12px; color: var(--primary); }
+  @media (prefers-color-scheme: dark) { h1 { color: var(--secondary); } }
   a { color: var(--link); }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin: 12px 0; }
-  .card h2 { font-size: 17px; margin: 0 0 4px; }
+  a:hover { color: var(--link-hover); }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin: 16px 0; }
   .dim { color: var(--dim); font-size: 13px; }
   .disclaimer { color: var(--danger); border: 1px solid var(--danger); border-radius: 4px; padding: 8px 12px; margin: 16px 0; }
   code { font-size: 13px; overflow-wrap: anywhere; }
-  .redirect { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; border-color: var(--link); }
-  .redirect[hidden] { display: none; }
-  .redirect .text { flex: 1 1 260px; }
-  .redirect button { font: inherit; padding: 4px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); cursor: pointer; }
+  .launch { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+  .launch-button { display: inline-block; padding: 12px 24px; border-radius: 6px; background: var(--primary); color: var(--on-primary);
+    font-size: 18px; font-weight: 600; text-decoration: none; }
+  .launch-button:hover, .launch-button:focus-visible { background: var(--secondary); color: var(--hover-text); }
+  .launch-button .version { font-weight: 400; white-space: nowrap; }
+  .redirect { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+  .redirect[hidden], .warning[hidden] { display: none; }
+  .redirect button { font: inherit; padding: 2px 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); cursor: pointer; }
+  .warning { color: var(--warn); background: var(--warn-bg); border: 1px solid var(--warn); border-radius: 4px; padding: 8px 12px; }
+  .others { margin: 0; }
   footer { margin-top: 24px; }
 `;
 
-function page(title, body) {
+const LOGOS = ["pyradplan_logo_full_landscape.svg", "dkfz_logo_blue.svg", "dkfz_logo_white.svg"];
+
+const brandHtml = (assets) => `<header class="brand">
+<img class="logo-pyradplan" src="${assets}pyradplan_logo_full_landscape.svg" alt="pyRadPlan">
+<a href="https://www.dkfz.de"><img class="logo-dkfz light" src="${assets}dkfz_logo_blue.svg" alt="DKFZ: German Cancer Research Center"><img class="logo-dkfz dark" src="${assets}dkfz_logo_white.svg" alt="DKFZ: German Cancer Research Center"></a>
+</header>`;
+
+function page(title, body, assets) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -96,6 +121,7 @@ function page(title, body) {
 </head>
 <body>
 <main>
+${brandHtml(assets)}
 ${body}
 </main>
 </body>
@@ -112,43 +138,74 @@ const footerHtml = (about, allChannels) =>
 <a href="${escapeHtml(about.imprint_url)}">Imprint</a> ·
 <a href="${escapeHtml(about.privacy_url)}">Privacy policy</a></footer>`;
 
-// Counts down and opens the target with location.replace, so Back does not return to the landing
+// Below this much WebAssembly memory (web/src/store/memoryStore.ts LOW_MEMORY_BYTES) pyRadPlan
+// does not load: in practice a 32-bit browser, whose compiled-code limit loading scipy exceeds.
+const LOW_MEMORY_MB = 2048;
+
+// Checks the browser first: without WebAssembly and workers, or with less than LOW_MEMORY_MB of
+// WebAssembly memory, it shows a warning instead of the countdown. The probe runs in a worker,
+// so terminating it frees the allocation before the app starts. ?simulateProbeMb=N fakes the
+// probe result (tests).
+// The countdown opens the target with location.replace, so Back does not return to the landing
 // page and redirect again. "Stay on this page", Escape or ?stay in the URL cancel it.
 const REDIRECT_SCRIPT = `
 (() => {
-  const box = document.getElementById("redirect");
-  if (!box || new URLSearchParams(location.search).has("stay")) return;
-  const counter = document.getElementById("redirect-seconds");
-  let left = Number(box.dataset.seconds);
-  box.hidden = false;
-  const timer = setInterval(() => {
-    left -= 1;
-    counter.textContent = String(Math.max(left, 0));
-    if (left <= 0) {
-      clearInterval(timer);
-      location.replace(box.dataset.target);
+  const LOW_MB = ${LOW_MEMORY_MB};
+  const params = new URLSearchParams(location.search);
+  const probe = () => new Promise((resolve) => {
+    if (params.has("simulateProbeMb")) return resolve(Number(params.get("simulateProbeMb")) || 0);
+    const code = "let mb = 0; for (const s of [" + LOW_MB + ", 1536, 1024, 768, 512, 256]) { try { new WebAssembly.Memory({ initial: s * 16 }); mb = s; break; } catch {} } postMessage(mb);";
+    let worker;
+    try {
+      worker = new Worker(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
+    } catch {
+      return resolve(null);
     }
-  }, 1000);
-  const stay = () => {
-    clearInterval(timer);
-    box.hidden = true;
+    const done = (mb) => { worker.terminate(); resolve(mb); };
+    worker.onmessage = (e) => done(e.data);
+    worker.onerror = () => done(null);
+    setTimeout(() => done(null), 5000);
+  });
+  const problem = async () => {
+    if (typeof WebAssembly !== "object" || typeof Worker !== "function") {
+      return "This browser does not support WebAssembly or web workers, which pyRadPlan needs. Please use a current Firefox, Chrome, Edge or Safari.";
+    }
+    const mb = await probe();
+    if (mb === null || mb >= LOW_MB) return null;
+    const amount = mb === 0 ? "less than 256 MB" : "only about " + (mb >= 1024 ? mb / 1024 + " GB" : mb + " MB");
+    return "This browser can give pyRadPlan " + amount + " of memory, probably because it is a 32-bit browser. pyRadPlan will most likely fail to load. Please use a 64-bit browser (e.g. the 64-bit Firefox or Chrome).";
   };
-  document.getElementById("redirect-stay").addEventListener("click", stay);
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") stay(); });
+  const box = document.getElementById("redirect");
+  problem().then((message) => {
+    if (message) {
+      const warning = document.getElementById("browser-warning");
+      warning.textContent = message;
+      warning.hidden = false;
+      return;
+    }
+    if (box && !params.has("stay")) countdown();
+  });
+  function countdown() {
+    const counter = document.getElementById("redirect-seconds");
+    let left = Number(box.dataset.seconds);
+    box.hidden = false;
+    const timer = setInterval(() => {
+      left -= 1;
+      counter.textContent = String(Math.max(left, 0));
+      if (left <= 0) {
+        clearInterval(timer);
+        location.replace(box.dataset.target);
+      }
+    }, 1000);
+    const stay = () => {
+      clearInterval(timer);
+      box.hidden = true;
+    };
+    document.getElementById("redirect-stay").addEventListener("click", stay);
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") stay(); });
+  }
 })();
 `;
-
-function redirectHtml(target, channels) {
-  if (!target) return "";
-  const latest = channels.find((c) => c.name === "latest");
-  const why = latest && !latest.app ? "The newest release does not contain the browser version yet. " : "";
-  return `<div class="card redirect" id="redirect" data-target="./${target.name}/" data-seconds="${REDIRECT_SECONDS}" role="status" aria-live="polite" hidden>
-<div class="text">${why}Opening <b>${escapeHtml(target.name)}</b> (${escapeHtml(target.version)}) in <span id="redirect-seconds">${REDIRECT_SECONDS}</span>&nbsp;s…</div>
-<a href="./${target.name}/">Open now</a>
-<button type="button" id="redirect-stay">Stay on this page</button>
-</div>
-<script>${REDIRECT_SCRIPT}</script>`;
-}
 
 const describe = (c) => [c.version, c.commit && `commit ${c.commit}`].filter(Boolean).join(", ");
 
@@ -162,29 +219,47 @@ version yet. It is first included in a later release.</p>
 ${others ? `<p>Until then, try the development version: ${others}.</p>` : ""}
 ${disclaimerHtml(about)}
 ${footerHtml(about, true)}`,
+    "../assets/",
   );
+}
+
+function launchHtml(target, channels) {
+  const warning = `<div class="warning" id="browser-warning" role="alert" hidden></div>`;
+  if (!target) return `<div class="launch">${warning}</div>`;
+  const latest = channels.find((c) => c.name === "latest");
+  const why = latest && !latest.app ? `<div class="dim">The newest release does not contain the browser version yet.</div>` : "";
+  return `<div class="launch">
+<a class="launch-button" id="launch" href="./${target.name}/">Launch pyRadPlan <span class="version">(${escapeHtml(target.name)}: ${escapeHtml(target.version)})</span></a>
+${why}
+<div class="redirect" id="redirect" data-target="./${target.name}/" data-seconds="${REDIRECT_SECONDS}" role="status" aria-live="polite" hidden>
+<span>Opening in <span id="redirect-seconds">${REDIRECT_SECONDS}</span>&nbsp;s…</span>
+<button type="button" id="redirect-stay">Stay on this page</button>
+</div>
+${warning}
+</div>`;
 }
 
 function landing(channels, about) {
   const target = channels.find((c) => c.app);
-  const cards = channels
+  const others = channels
+    .filter((c) => c !== target)
     .map(
-      (c) => `<div class="card">
-<h2><a href="./${c.name}/">${escapeHtml(c.name)}</a></h2>
-<div>${escapeHtml(c.summary)}${c.app ? "" : " It does not contain the browser version yet."}</div>
-<div class="dim">${escapeHtml(describe(c))}</div>
-</div>`,
-    )
-    .join("\n");
+      (c) =>
+        `<a href="./${c.name}/">${escapeHtml(c.name)}</a>${describe(c) ? ` (${escapeHtml(describe(c))})` : ""}: ${escapeHtml(c.summary)}${c.app ? "" : " It does not contain the browser version yet."}`,
+    );
   return page(
     "pyRadPlan in the browser (NOT FOR CLINICAL USE)",
     `<h1>pyRadPlan in the browser</h1>
 <p>pyRadPlan, the Python radiotherapy treatment planning toolkit, running in the browser with
 <a href="https://pyodide.org">Pyodide</a>. All computation and data stay in your browser.</p>
-${redirectHtml(target, channels)}
-${cards}
+<div class="card">
+${launchHtml(target, channels)}
+</div>
+${others.length ? `<p class="others dim">Other versions: ${others.join("; ")}</p>` : ""}
 ${disclaimerHtml(about)}
-${footerHtml(about, false)}`,
+${footerHtml(about, false)}
+<script>${REDIRECT_SCRIPT}</script>`,
+    "./assets/",
   );
 }
 
@@ -243,6 +318,8 @@ for (const channel of channels) {
   console.log(`${channel.name}: ${channel.version} (${channel.commit}) from ${dist}`);
 }
 
+mkdirSync(join(out, "assets"));
+for (const logo of LOGOS) cpSync(join(here, "..", "src", "assets", logo), join(out, "assets", logo));
 writeFileSync(join(out, "index.html"), landing(channels, about));
 writeFileSync(
   join(out, "channels.json"),

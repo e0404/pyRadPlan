@@ -10,6 +10,14 @@ export interface WorkerConfig {
   pyrpBaseUrl: string;
   /** Shared Int32Array buffer for `pyodide.setInterruptBuffer` (cross-origin isolated only). */
   interruptBuffer?: SharedArrayBuffer;
+  /** Fail the boot with a simulated out-of-memory error (development and e2e only). */
+  simulateOutOfMemory?: boolean;
+}
+
+export interface WorkerMemory {
+  wasmBytes: number | null;
+  /** Native libraries loaded so far and the size of their WebAssembly (compiled code follows it). */
+  libraries: { count: number; bytes: number } | null;
 }
 
 export type MainToWorker =
@@ -22,4 +30,4 @@ export type WorkerToMain =
   | { type: "response"; response: WireResponse }
   | { type: "event"; event: BackendEvent }
   | { type: "stdio"; stream: "stdout" | "stderr"; text: string }
-  | { type: "memory"; wasmBytes: number | null };
+  | ({ type: "memory" } & WorkerMemory);

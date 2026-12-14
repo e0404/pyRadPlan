@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import pyradplanLogo from "../assets/pyradplan_logo_full_landscape.svg";
 import { actions, useApp } from "../store/appStore";
+import { lowMemoryWarning, outOfMemoryAdvice, probeLabel, useMemory } from "../store/memoryStore";
 import { ProgressBar } from "./common";
 import { SHORT_NOTICE } from "./help/notice";
 import { patientFromUrl, splashPhase } from "./io/models";
@@ -13,6 +14,7 @@ export function Splash() {
   // The state event of session.create arrives before the response that sets the session.
   const connected = useApp((s) => s.state !== null && s.session !== null);
   const info = useApp((s) => s.info);
+  const probeBytes = useMemory((s) => s.probeBytes);
   const patient = useRef(patientFromUrl()).current;
   const [patientState, setPatientState] = useState<"waiting" | "loading" | "done">(patient ? "waiting" : "done");
 
@@ -36,7 +38,16 @@ export function Splash() {
             <div className="splash-status failed" data-testid="splash-status">
               {boot.message}
             </div>
-            <div className="dim">The Python backend could not be started. Use ?backend=mock to try the interface without it.</div>
+            {boot.reason === "memory" ? (
+              <>
+                <div data-testid="splash-advice">{outOfMemoryAdvice(probeBytes)}</div>
+                <button type="button" className="btn primary" onClick={() => location.reload()} data-testid="splash-reload">
+                  Reload
+                </button>
+              </>
+            ) : (
+              <div className="dim">The Python backend could not be started. Use ?backend=mock to try the interface without it.</div>
+            )}
           </>
         ) : (
           <>
@@ -47,10 +58,25 @@ export function Splash() {
               </span>
             </div>
             <ProgressBar fraction={phase.fraction} testId="splash-progress" />
+            {boot.notice && (
+              <div className="splash-warning" data-testid="splash-warning">
+                {boot.notice}
+              </div>
+            )}
             <div className="dim splash-detail msg" data-testid="splash-detail">
               {kind === "pyodide" && boot.phase === "starting" ? boot.message : ""}
             </div>
           </>
+        )}
+        {probeLabel(probeBytes) && (
+          <div className="dim splash-memory" data-testid="splash-memory">
+            {probeLabel(probeBytes)}
+          </div>
+        )}
+        {lowMemoryWarning(probeBytes) && !failed && (
+          <div className="splash-warning" data-testid="splash-low-memory">
+            {lowMemoryWarning(probeBytes)}
+          </div>
         )}
         <div className="splash-notice" data-testid="splash-notice">
           {SHORT_NOTICE}

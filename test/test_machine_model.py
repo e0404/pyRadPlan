@@ -61,6 +61,40 @@ def test_machine_model_only_required():
     assert machine.version == 1
 
 
+def test_machine_model_empty_matlab_strings():
+    # pymatreader reads an empty MATLAB char ('') as an empty array
+    empty = np.array([], dtype="<U1")
+    machine = Machine(
+        radiation_mode="photons",
+        name="Generic",
+        key="generic_key",
+        description=empty,
+        created_by=empty,
+        last_modified_by=empty,
+        data_type=empty,
+        created_on=empty,
+        last_modified=empty,
+    )
+    assert machine.description == ""
+    assert machine.created_by == ""
+    assert machine.last_modified_by == ""
+    assert machine.data_type == ""
+    assert machine.created_on is None
+    assert machine.last_modified is None
+
+
+def test_machine_model_blank_date_strings():
+    machine = Machine(
+        radiation_mode="photons",
+        name="Generic",
+        key="generic_key",
+        created_on="",
+        last_modified=" ",
+    )
+    assert machine.created_on is None
+    assert machine.last_modified is None
+
+
 def test_machine_model_invalid_version():
     with pytest.raises(ValueError):
         machine = Machine(radiation_mode="photons", name="Generic_name", version="abc")

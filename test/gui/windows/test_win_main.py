@@ -8,6 +8,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QToolBar
 
+from pyRadPlan.gui._theme import FONT_POINT_SIZE
 from pyRadPlan.gui.windows._main_win import MainWindow
 from pyRadPlan.gui.workspace import WorkspaceManager
 
@@ -292,6 +293,26 @@ def test_dark_mode_judges_an_unreported_scheme_by_the_native_palette(qapp, dark_
     assert menu.dark_mode_action.isChecked()
 
 
+def test_start_hint_until_something_is_loaded(qapp, test_data_photons):
+    ws = WorkspaceManager()
+    win = MainWindow(ws)
+    file_menu = win._file_menu
+    phantom_action = file_menu._phantom_menu.menuAction()
+    assert file_menu.start_hint
+    assert win.menuBar().hint_action is file_menu.menuAction()
+    assert phantom_action.font().bold()
+    tg119 = [a for a in file_menu._phantom_menu.actions() if a.data() == "TG119"]
+    assert tg119 and tg119[0].font().bold()
+    assert not file_menu._act_load_file.font().bold()
+    win.menuBar().grab()  # paints the tint
+
+    ct, cst, _ = test_data_photons
+    ws.set_many(ct=ct, cst=cst)
+    assert not file_menu.start_hint
+    assert win.menuBar().hint_action is None
+    assert not phantom_action.font().bold()
+
+
 def test_file_menu_opens_phantoms_from_all_folders(qapp, tmp_path, monkeypatch):
     from pyRadPlan._settings import get_settings
     from pyRadPlan.gui.widgets.workflow import WorkflowWidget
@@ -355,24 +376,31 @@ def test_file_menu_opens_phantoms_from_all_folders(qapp, tmp_path, monkeypatch):
 #     assert not fm._act_save_result.isEnabled()  # still no result
 
 
-def test_compact_font_is_smaller(qapp):
-    applied = qapp.property("compact_font_applied")
-    default = qapp.font().pointSizeF()
+def test_app_font_matches_web_ui(qapp):
     win = MainWindow(WorkspaceManager())
-    assert qapp.property("compact_font_applied")
-    if not applied and default > 0:
-        assert qapp.font().pointSizeF() < default
-    # Existing widgets receive the application font change as posted events.
+    assert qapp.property("app_font_applied")
+    assert qapp.font().pointSizeF() == FONT_POINT_SIZE
     qapp.processEvents()
     assert win.font() == qapp.font()
 
 
-def test_style_sheet_keeps_compact_font(qapp):
+def test_style_sheet_keeps_app_font(qapp):
     win = MainWindow(WorkspaceManager())
     btn = win.plan_widget._btn_apply
     btn.setStyleSheet("font-weight: bold;")
     btn.setStyleSheet("")
     assert btn.font().pointSizeF() == qapp.font().pointSizeF()
+
+
+def test_style_sheet_follows_color_scheme(qapp, ignored_color_scheme_requests):
+    from pyRadPlan.gui._theme import TOKENS
+
+    win = MainWindow(WorkspaceManager())
+    action = win._view_menu.dark_mode_action
+    action.trigger()
+    assert TOKENS[True]["window"] in win.styleSheet()
+    action.trigger()
+    assert TOKENS[False]["window"] in win.styleSheet()
 
 
 def test_settings_dialog_shows_subconfig_tabs(qapp):

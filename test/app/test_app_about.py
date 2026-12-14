@@ -16,7 +16,11 @@ def test_about_texts_come_from_the_json_file():
         "disclaimer",
         "imprint_url",
         "privacy_url",
+        "quickstart_intro",
+        "quickstart_steps",
     }
+    assert about.QUICKSTART_INTRO == texts["quickstart_intro"]
+    assert about.QUICKSTART_STEPS == texts["quickstart_steps"]
     assert about.DISCLAIMER == texts["disclaimer"]
     assert about.DISCLAIMER_TITLE == texts["disclaimer_title"]
     assert about.LICENSE_NOTE == texts["license_note"]
