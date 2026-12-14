@@ -10,7 +10,7 @@ import { crc32, zip } from "../src/api/mock/zip";
 import { exportBlockedReason, feature, folderImport, loadAccept, structureFormatOf, unavailableImport } from "../src/components/io/capabilities";
 import { defaultDicomSelection, seriesLabel } from "../src/components/io/DicomImportDialog";
 import { defaultExportSelection, exportSelectionProblem } from "../src/components/io/ExportDialogs";
-import { isDicomBytes } from "../src/store/ioActions";
+import { folderHasDicom, isDicomBytes } from "../src/store/ioActions";
 import { describeDownload, downloadFile, safeFilename, type DownloadEnv } from "../src/components/io/download";
 import { buildMenus, canSave, findEntry, type MenuInput } from "../src/components/io/menuModel";
 import { baseNameOf, formatLogLine, sanitizeTag, splashPhase, statusWithFurtherResults, visibleLogs } from "../src/components/io/models";
@@ -354,6 +354,14 @@ describe("DICOM folder upload", () => {
     expect(isDicomBytes(dicomBytes())).toBe(true);
     expect(isDicomBytes(new Uint8Array(200))).toBe(false);
     expect(isDicomBytes(new TextEncoder().encode("DICM"))).toBe(false);
+  });
+
+  it("prefers DICOM in a folder that also holds Voxelplan files, as the desktop does", async () => {
+    const voxelplan = [new File(["dimx 1"], "synth000.hed"), new File([new Uint8Array(64)], "synth000.ctx")];
+    expect(await folderHasDicom(voxelplan)).toBe(false);
+    expect(await folderHasDicom([...voxelplan, new File([dicomBytes()], "IM0001")])).toBe(true);
+    expect(await folderHasDicom([...voxelplan, new File([], "CT.1.dcm")])).toBe(true);
+    expect(await folderHasDicom([new File([dicomBytes()], ".hidden")])).toBe(false);
   });
 
   it("preselects as Qt: first series and structure set, the plan's dose", () => {

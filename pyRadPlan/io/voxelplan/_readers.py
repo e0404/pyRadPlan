@@ -6,6 +6,7 @@ conversion to world-referenced images.
 """
 
 import gzip
+import math
 import os
 import re
 import warnings
@@ -176,9 +177,12 @@ def read_raw_cube(path, hed: dict) -> np.ndarray:
     """
     shape = (int(hed["dimz"]), int(hed["dimy"]), int(hed["dimx"]))
     dtype = hed_dtype(hed)
+    if min(shape) <= 0:
+        raise ValueError(f"{os.fspath(path)}: invalid cube shape {shape}.")
+    expected = math.prod(shape) * dtype.itemsize
     with _open_binary(path) as f:
-        buffer = f.read()
-    expected = int(np.prod(shape)) * dtype.itemsize
+        # Bound gzip expansion by the declared cube, including one byte to detect excess data.
+        buffer = f.read(expected + 1)
     if len(buffer) != expected:
         raise ValueError(
             f"{os.fspath(path)}: found {len(buffer)} bytes, expected {expected} for the "

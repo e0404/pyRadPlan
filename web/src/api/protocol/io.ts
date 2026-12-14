@@ -217,6 +217,11 @@ export interface BaseDataAddResult {
 }
 
 export interface IoMethods {
+  "data.voxelplan_files": { params: { files: { name: string; size: number }[] }; result: VoxelplanFiles };
+  "data.scan_voxelplan": { params: { directory: string }; result: VoxelplanCatalog };
+  "data.import_voxelplan": { params: { selection: VoxelplanSelection; memory_context?: BrowserMemoryHints }; result: SessionState };
+  "data.voxelplan_memory": { params: { memory_context?: BrowserMemoryHints }; result: ImportMemoryBudget };
+  "data.discard_voxelplan": { params: Record<string, never>; result: Record<string, never> };
   "app.licenses": { params: { name?: string }; result: LicenseRow[] | LicenseDetail };
   "app.settings": { params: Record<string, never>; result: SettingsResult };
   "app.settings_set": {
@@ -239,3 +244,45 @@ export interface IoMethods {
 }
 
 export type { LogHistoryEntry };
+
+export interface VoxelplanFiles {
+  files: { index: number; name: string; size: number; kind: string; patient: string; default: boolean; blocked: boolean }[];
+  ignored: number;
+  large_bytes: number;
+}
+
+export interface BrowserMemoryHints {
+  probe_bytes: number | null;
+  device_bytes: number | null;
+}
+
+export interface ImportMemoryBudget {
+  budget_bytes: number;
+  basis: "allocator" | "heap" | "fallback";
+  used_bytes: number | null;
+  capacity_bytes: number | null;
+  reserve_bytes: number | null;
+}
+
+export interface VoxelplanCatalog {
+  patient: string | null;
+  patients: {
+    patient: string;
+    series: { series: string; size: number[] | null }[];
+    plans: { plan: string; complete: boolean; has_dij: boolean; doses: string[] }[];
+    structures: { path: string; label: string; kind: string }[];
+    constraints: { path: string; label: string }[];
+  }[];
+}
+
+export interface VoxelplanSelection {
+  patient: string;
+  series: string | null;
+  plan: string | null;
+  structures: string | null;
+  constraints: string | null;
+  load_plan: boolean;
+  load_dij: boolean;
+  doses: string[];
+  isocenter: "auto" | "pln";
+}

@@ -325,10 +325,12 @@ class TestFormats:
     def test_load_filter_lists_it(self):
         assert "*.pln" in load_filter()
 
-    def test_unavailable_in_the_browser(self, monkeypatch):
+    def test_available_in_the_browser_without_sitk_file_io(self, monkeypatch):
+        """The browser uses Voxelplan readers, not SimpleITK file IO."""
         monkeypatch.setattr(_io, "running_in_pyodide", lambda: True)
+        monkeypatch.setattr(_io, "sitk_missing", lambda *args: "No file IO")
         (row,) = [r for r in import_formats() if r["format"] == "voxelplan"]
-        assert not row["available"] and "web" in row["reason"]
+        assert row["available"] and "Load Folder" in row["note"]
 
 
 class TestLoadedResults:

@@ -91,8 +91,8 @@ assumed from the stf energies (up to 25: photons, otherwise protons) unless give
     hit = load_machine("path/to/protons_HITfixedBL.mat")
     plan = imp.load_plan(107, machine=hit, energy_tolerance=0.5)
 
-In the GUI
-----------
+In the desktop GUI
+------------------
 
 *Load Folder* detects a Voxelplan / KonRad folder (a folder that is also a DICOM folder is
 imported as DICOM, one that also holds image files as Voxelplan) and opens an import dialog;
@@ -114,6 +114,33 @@ The plan result with the imported weights is the active result and each dose is 
 own (``KonRad_dose``, ``KonRad_best_case``, ``KonRad_worst_case``, ``KonRad_dose_(.dos)``).
 A plan or dose that cannot be imported (for example particle energies further from the machine
 than the tolerance) does not stop the import: the rest is loaded and the reason is shown.
+
+In the browser (prototype)
+--------------------------
+
+Use *Load Folder*, choose a patient, and check the files to make available to the importer.
+As in the desktop GUI, a folder that also holds DICOM files is imported as DICOM.
+Only recognized input files in that folder are offered; backups, reports and nested folders
+are ignored. Files of 128 MiB or more, and all ``.dij`` / ``.dij.info`` files, start unchecked.
+The next dialog selects the CT series, structures, plan and doses. Structures, doses and
+full dose-influence matrices require explicit selection.
+
+Files stay on your computer and are accessed read-only, on demand. Checking a ``.dij`` file
+lets the importer read its steering metadata and isocenter samples; loading the complete
+matrix requires the separate *Load full dose-influence matrix* option. Without the file,
+some plans cannot recover steering or the isocenter and may fall back to their target point.
+
+The prototype compares estimated decoded memory with a budget shown in the import dialog.
+The budget adapts to current Python allocator use and the runtime's memory ceiling, constrained
+by browser capacity hints, with headroom reserved for other allocations. It is refreshed before
+loading. A conservative 1 GiB fallback applies only if runtime memory counters are unavailable.
+The estimate follows the choices in the import dialog, not every file made available in the
+file checklist. It counts image data once, allows for conversion and viewer copies, and uses
+the actual organ count for labelmaps. Rejection messages break the estimate down by component.
+Compressed file size alone is not a useful memory limit. This check is conservative and
+cannot guarantee enough free memory in the tab; use the desktop importer for larger data.
+The browser prototype uses the default machine and isocenter settings; their overrides
+remain available in the desktop dialog. Canceling or finishing an import releases file access.
 
 Which file feeds which pyRadPlan object
 ---------------------------------------

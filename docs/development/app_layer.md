@@ -95,8 +95,12 @@ selections)`, `scan_dicom(directory)` (returns the importer and the catalog) and
 results of their own and a failing plan is reported, not raised; `folder_kind` picks the import of
 a folder by the priority DICOM, Voxelplan, images). Loads put the user warnings of the importers
 into the loaded data (`LOAD_NOTES_KEY`), which the commit reports. Image imports need SimpleITK
-file IO and refuse with `PreconditionError(code="not_available")` without it; Voxelplan folder
-import is desktop-only. DICOM import uses pydicom and also works under the Pyodide stand-in,
+file IO and refuse with `PreconditionError(code="not_available")` without it. The Voxelplan
+browser prototype uses the same importer with read-only WORKERFS mounts. Its protocol methods
+classify file names and sizes, scan a selected subset, check decoded allocation estimates, and
+import into the session (`_voxelplan_browser` holds the shared selection/memory policy).
+The frontend owns and releases the mount on completion, failure or cancellation. DICOM import
+uses pydicom and also works under the Pyodide stand-in,
 through the browser's folder-upload operations. `load_path` reads a dose-only `.npz` as a bare dose, as
 the upload does. The format tables (`EXPORT_FORMATS`, `import_formats()`) also give the Qt file
 dialog filters (`load_filter`, `export_filter`, `entry_for_filter`, `path_label`).
@@ -398,8 +402,9 @@ notice in-place mutation of an image, which pyRadPlan code does not do to stored
   visibility).
 - The native imports are session operations using host paths. DICOM folder upload is available
   through `data.scan_dicom`, `data.import_dicom` and `data.discard_dicom`, using the same importer.
-  Image and binary imports still need SimpleITK file IO, and Voxelplan folder import remains
-  desktop-only.
+  Voxelplan folders are read in place from read-only WORKERFS mounts (`data.voxelplan_files`,
+  `data.scan_voxelplan`, `data.import_voxelplan`, `data.discard_voxelplan`). Image and binary
+  imports still need SimpleITK file IO.
 - Qt-side logic left in `pyRadPlan/gui`: in the plan form the per-field dirty snapshot (`_capture_state`; the web's
   `captureState` is its twin), the couch / beam-count coupling, the widget-setting part of
   `_sync_from_workspace`; the Qt config forms are not rendered from `build_form` descriptors (both

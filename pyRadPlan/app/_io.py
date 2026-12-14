@@ -131,9 +131,8 @@ def module_missing(*modules: str) -> Optional[str]:
 
 def voxelplan_missing() -> Optional[str]:
     """Why the Voxelplan folder import cannot run here, ``None`` if it can."""
-    if running_in_pyodide():
-        return "Folder import is not available in the web interface"
-    return sitk_missing("ReadImage") or module_missing("h5py")
+    # Voxelplan uses its own readers; only in-memory SimpleITK operations are needed.
+    return module_missing("h5py")
 
 
 def dicom_import_missing() -> Optional[str]:
@@ -574,7 +573,7 @@ def import_formats(allow_pickle: bool = True) -> list[dict[str, Any]]:
             [".pln", ".hed"],
             ["ct", "cst", "stf", "pln", "result", "dose"],
             voxelplan_missing(),
-            "Opens the import dialog of its folder (desktop only)",
+            "Opens the import dialog of its folder; use Load Folder in the browser",
         ),
     ]
     rows = []
