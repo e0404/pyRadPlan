@@ -1,6 +1,6 @@
 """Contains the dij class as a (collection of) influence matrices."""
 
-from typing import Any, Union, Annotated, Optional, Sequence, cast, ClassVar
+from typing import Any, Union, Annotated, Literal, Optional, Sequence, cast, ClassVar
 from typing_extensions import Self
 import importlib
 import logging
@@ -292,6 +292,10 @@ class Dij(PyRadPlanBaseModel):
         (``alphax``, ``betax``, ``tissue_class_ix``) carry one column per voxel parameter set
         of the set. ``None`` keeps the implicit layout: one slot per container entry and one
         column per slot (or a single shared column).
+    primary_fluence : {"uniform", "weighted", "convolved"}, optional
+        How a photon engine applied the machine's primary fluence to the columns (see
+        ``bixel_primary_fluence`` of the SVD pencil beam engine). With ``"uniform"`` the
+        weights are not machine weights. ``None`` if unknown or not applicable.
     """
 
     dose_grid: Annotated[Grid, Field(default=None)]
@@ -324,6 +328,11 @@ class Dij(PyRadPlanBaseModel):
 
     rad_depth_cubes: Optional[list[Array]] = Field(default=None)
 
+    primary_fluence: Optional[Literal["uniform", "weighted", "convolved"]] = Field(
+        default=None,
+        description="How the photon primary fluence entered the columns (None: unknown).",
+    )
+
     bio_model: Optional[Any] = Field(
         default=None,
         description="Biological model the alpha/beta influence matrices or the constant RBE "
@@ -352,7 +361,7 @@ class Dij(PyRadPlanBaseModel):
         """Drop the scalar placeholders matRad export writes for absent optional fields."""
         if not isinstance(data, dict) or not (info.context or {}).get("from_matRad"):
             return data
-        optional = (*_QUANTITY_FIELDS[1:], *_VOXEL_FIELDS, "rad_depth_cubes")
+        optional = (*_QUANTITY_FIELDS[1:], *_VOXEL_FIELDS, "rad_depth_cubes", "primary_fluence")
         keys = {name for f in optional for name in (f, cls.model_fields[f].alias) if name}
         return {k: v for k, v in data.items() if not (k in keys and _is_matrad_placeholder(v))}
 

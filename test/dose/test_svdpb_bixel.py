@@ -21,7 +21,7 @@ def engine(request):
     result.xp = array_api_compat.array_namespace(module.asarray([0.0]))
     result.device = array_api_compat.device(module.asarray([0.0]))
     result.enable_dij_sampling = False
-    result.use_custom_primary_photon_fluence = False
+    result.bixel_primary_fluence = "uniform"
     return result
 
 

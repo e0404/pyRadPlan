@@ -75,6 +75,19 @@ def test_invalid_initial_values_dropped(qapp):
     assert form.values()["iterations"] == 20
 
 
+def test_deprecated_initial_entries_are_migrated(qapp):
+    """Accepting a form opened on settings with a deprecated entry keeps its meaning."""
+    from pyRadPlan.dose.engines import PhotonPencilBeamSVDEngine
+
+    with pytest.deprecated_call():
+        form = ConfigFormWidget(
+            PhotonPencilBeamSVDEngine.config_model(),
+            initial={"use_custom_primary_photon_fluence": True},
+        )
+    assert form.values()["bixel_primary_fluence"] == "convolved"
+    assert "use_custom_primary_photon_fluence" not in form.values()
+
+
 def test_invalid_edit_flags_error_without_crash(form):
     failures = []
     form.validation_failed.connect(lambda name, msg: failures.append(name))
