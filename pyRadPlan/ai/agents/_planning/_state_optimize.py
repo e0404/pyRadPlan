@@ -175,6 +175,8 @@ class OptimizeMixin:
         if isinstance(solver, (str, dict)):
             solver = {"name": solver} if isinstance(solver, str) else dict(solver)
             prop_opt["solver"] = {**solver, "max_iter": max_iter}
+        # The problem forwards a top-level max_iter to the solver over the solver's own
+        prop_opt["max_iter"] = max_iter
         opt_info: dict = {}
         self._notify("phase", phase="optimize")
         # A stop keeps the last iterate, so stopping on a stalled objective ends the run
@@ -343,22 +345,7 @@ class OptimizeMixin:
         if len(hist) > 1 and hist[-1]:
             improvement = round((hist[int(0.8 * (len(hist) - 1))] - hist[-1]) / abs(hist[-1]), 4)
 
-        dose = sitk_array(self.dose)
-        cst = self.cst.apply_overlap_priorities() if apply_overlap else self.cst
-        # As the solver sees them: one fraction for total-course references
-        n = self.pln.num_of_fractions if self.pln.dose_convention == "total" else 1
-        rows = []
-        for v in cst.vois:
-            values = dose[geo.as_bool(v.mask)] / n
-            for o in v.objectives:
-                solved = o.model_copy().normalize_to_fraction_num(n) if n > 1 else o
-                f = float(o.priority * solved.compute_objective(values)) if values.size else 0.0
-                rows.append({"voi": v.name, "objective": type(o).__name__, "value": f})
-        total = sum(r["value"] for r in rows) or 1.0
-        for r in rows:
-            r["share_pct"] = round(100 * r["value"] / total, 1)
-            r["value"] = round(r["value"], 5)
-        return {
+        summary = {
             "status": info.get("message", info.get("status")),
             "iterations": iterations,
             "max_iter": max_iter,
@@ -366,8 +353,45 @@ class OptimizeMixin:
             "objective_start": round(hist[0], 5) if hist else None,
             "objective_final": round(hist[-1], 5) if hist else None,
             "improvement_last_20pct": improvement,
-            "contributions": sorted(rows, key=lambda r: r["share_pct"], reverse=True),
         }
+        # Called after a completed solve: a failing report must not discard the plan
+        try:
+            summary["contributions"] = self._objective_contributions(apply_overlap)
+        except Exception as exc:  # noqa: BLE001
+            summary["contributions"] = []
+            summary["contributions_error"] = f"{type(exc).__name__}: {exc}"
+        return summary
+
+    def _objective_contributions(self, apply_overlap: bool) -> list[dict]:
+        """Each objective's value on the current dose and its share of the total."""
+        dose = sitk_array(self.dose)
+        cst = self.cst.apply_overlap_priorities() if apply_overlap else self.cst
+        # As the solver sees them: one fraction for total-course references
+        n = self.pln.num_of_fractions if self.pln.dose_convention == "total" else 1
+        rows = []
+        for v in cst.vois:
+            in_voi = geo.as_bool(v.mask)
+            values = dose[in_voi] / n
+            index = np.flatnonzero(in_voi)
+            for o in v.objectives:
+                f = 0.0
+                if values.size:
+                    # Prepared like the optimizer's copies: image references and setup-
+                    # dependent objectives are evaluated on the CT grid of the dose
+                    solved = o.model_copy()
+                    solved.setup(ct=self.ct, cst=cst)
+                    solved.preprocess_image_reference_parameters(
+                        target_grid=self.ct.grid, index_list=index
+                    )
+                    if n > 1:
+                        solved.normalize_to_fraction_num(n)
+                    f = float(o.priority * solved.compute_objective(values))
+                rows.append({"voi": v.name, "objective": type(o).__name__, "value": f})
+        total = sum(r["value"] for r in rows) or 1.0
+        for r in rows:
+            r["share_pct"] = round(100 * r["value"] / total, 1)
+            r["value"] = round(r["value"], 5)
+        return sorted(rows, key=lambda r: r["share_pct"], reverse=True)
 
     # ---- plan versions -----------------------------------------------------------------
     def _current_plan_index(self) -> Optional[int]:

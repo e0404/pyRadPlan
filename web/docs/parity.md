@@ -507,13 +507,14 @@ Qt has no context menu here; editing goes through the click on the name.
 ## Agentic mode (`widgets/agent/`, `windows/_main_win.py`)
 
 Qt only: the web frontend has no agentic UI mode. Besides the missing AI runtime (see "Runtime
-checks behind the stubs"), the run logic (worker thread, pause / continue / resume after an error,
-selecting and publishing the plans, the workspace state per plan tab) lives in the Qt widgets and
-the main window, not in `pyRadPlan.app`; it has to move there before a web frontend can use it.
+checks behind the stubs"), it needs protocol methods for the run. The run lifecycle (start,
+pause / continue / resume after an error, selecting and publishing the plans, the workspace state
+per plan tab, clearing a run) is in `pyRadPlan.app.AgenticRun`; the Qt panel keeps the worker
+thread, its signals and the rendering, and the main window the plan tabs.
 
 | Element | Qt | Web | Target | Methods |
 |---|---|---|---|---|
-| Agent tab: Workflow box (status, phase dots, Load File / Load Folder, Run / Abort agent, Pause, Clear run) | `agent/_agent_panel.py` | none (Qt only) | stub: `pydantic_ai` not installed in Pyodide; needs provider keys and network; run logic not in `pyRadPlan.app` (open) | – |
+| Agent tab: Workflow box (status, phase dots, Load File / Load Folder, Run / Abort agent, Pause, Clear run) | `agent/_agent_panel.py` | none (Qt only) | stub: `pydantic_ai` not installed in Pyodide; needs provider keys and network; no protocol methods for `AgenticRun` yet (open) | – |
 | Agent tab: tabs Plan (plan editor) / Agentic Plan (model, budgets, task, goals with constraint tables and import / export, tools) / Progress (goals per plan) / Agentic Result (report, usage, table of all optimizations with "Load plan") | `agent/_agentic_plan_widget.py`, `_progress_plot.py`, `_result_widget.py` | none (Qt only) | stub: as above (open) | – |
 | Agent log and the Continue / Redirect / Finish box (paused, finished or failed run) | `agent/_agent_panel.py` | none (Qt only) | stub: as above (open) | – |
 | Plan tabs with a workspace state each (selected plans, "Load plan"; locked while busy; dropped with a new patient) | `_main_win.py:235-330` | none (Qt only) | stub: as above (open) | – |

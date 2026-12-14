@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pyRadPlan.app._workspace import DEFAULT_RESULT_NAME, unique_result_name
+from pyRadPlan.app._agentic import AgenticRun, is_paused
 from pyRadPlan.core import ComputeCancelledError, ComputeControl, ProgressReport, StatusReport
 from pyRadPlan.gui.workspace import WorkspaceManager
 from pyRadPlan.optimization.objectives import Objective
@@ -131,11 +131,6 @@ def _usage_line(usage: Any) -> Optional[str]:
         if value:
             parts.append(f"{value} {label}")
     return "Usage so far: " + ", ".join(parts)
-
-
-def _is_resumable(exc: Any) -> bool:
-    """Whether *exc* carries the conversation of the failed run (``PlanningRunError``)."""
-    return callable(getattr(exc, "all_messages", None)) and hasattr(exc, "usage")
 
 
 class _DetachableCall:
@@ -247,14 +242,8 @@ class AgentPanel(WorkspaceWidget):
         self._call: Optional[_DetachableCall] = None
         self._state: Any = None
         self._ct: Any = None  # the CT the last run belongs to
-        self._result_before: Any = None  # the workspace's active result before the run
-        self._shown_result: Any = None  # the plan of the run that replaced the active result
-        self._last_state: Any = None  # PlanningState of the last run, for Load plan
-        self._picks: list = []  # PlanRecords of the last run's selected plans
-        self._agent_doses: dict = {}  # the picks as workspace results, by result name
+        self._run = AgenticRun(self._ws)
         self._summary = ""
-        # (PlanningState, last result or the error of a failed run) to continue
-        self._session: Optional[tuple] = None
         self._disabled_reason = ai_disabled_reason()
 
         tools: dict[str, str] = {}
@@ -344,14 +333,11 @@ class AgentPanel(WorkspaceWidget):
         return self._feedback_box
 
     def _update_feedback_box(self) -> None:
-        if self._session is None or self.is_busy:
+        if self._run.session is None or self.is_busy:
             self._feedback_box.hide()
             return
-        from pydantic_ai import DeferredToolRequests  # noqa: PLC0415
-
-        previous = self._session[1]
-        paused = isinstance(getattr(previous, "output", None), DeferredToolRequests)
-        failed = isinstance(previous, BaseException)
+        previous = self._run.session[1]
+        paused, failed = self._run.is_paused, self._run.has_failed
         if paused:
             text = (
                 "The agent waits for you. Continue (your text, if any, goes to the agent with "
@@ -501,29 +487,21 @@ class AgentPanel(WorkspaceWidget):
         if not panel.model:
             QMessageBox.warning(self, "Run agent", "Select or enter a model first.")
             return
+        # Pending plan edits first: a changed dose convention converts the goals
+        if self._before_run is not None and not self._before_run():
+            return
         try:
             protocol = panel.protocol()
         except ValueError as exc:
             QMessageBox.warning(self, "Run agent", str(exc))
             return
-        if self._before_run is not None and not self._before_run():
-            return
 
-        from pyRadPlan.ai.agents import (  # noqa: PLC0415
-            PlanningState,
-            pop_last_run_usage,
-            run_planning_agent,
-        )
+        from pyRadPlan.ai.agents import pop_last_run_usage, run_planning_agent  # noqa: PLC0415
         from pyRadPlan.ai.agents._planning._evaluation import DISTINCT_MIN_GAIN  # noqa: PLC0415
 
         self.run_started.emit()
         pop_last_run_usage()  # drop the usage of an earlier run
-        ws = self._ws
-        self._session = None
-        self._result_before, self._shown_result = ws.result, None
-        state = PlanningState(
-            ct=ws.ct, cst=ws.cst, pln=ws.pln.model_copy(deep=True), protocol=protocol
-        )
+        state = self._run.start(protocol)
         self._apply_limits(state)
         task = panel.task
         if panel.num_plans > 1:
@@ -534,7 +512,6 @@ class AgentPanel(WorkspaceWidget):
                 f"every other pick by at least {DISTINCT_MIN_GAIN:.0%} of a goal's limit on "
                 "some goal. Save each one with plan_versions."
             )
-        self._last_state, self._picks = None, []
         self.progress_plot.set_plans([])
         self._log.clear()
         self.result_widget.start_run(
@@ -607,17 +584,13 @@ class AgentPanel(WorkspaceWidget):
 
     def continue_agent(self, action: str = "continue") -> None:
         """Continue the paused or finished run: ``continue``, ``redirect`` or ``finish``."""
-        from pydantic_ai import DeferredToolRequests  # noqa: PLC0415
-
         from pyRadPlan.ai.agents import continue_planning_agent  # noqa: PLC0415
 
-        if self._session is None or self.is_busy:
+        if self._run.session is None or self.is_busy:
             return
-        state, previous = self._session
         text = self._txt_feedback.toPlainText().strip()
-        paused = isinstance(getattr(previous, "output", None), DeferredToolRequests)
-        failed = isinstance(previous, BaseException)  # resumes without an instruction
-        if not paused and not failed and not text:
+        paused = self._run.is_paused
+        if not paused and not self._run.has_failed and not text:
             QMessageBox.warning(self, "Continue", "Enter an instruction for the agent first.")
             return
         try:
@@ -627,7 +600,7 @@ class AgentPanel(WorkspaceWidget):
             return
         if not paused:  # the report's plan tabs and doses are replaced at the next report
             self.run_started.emit()
-            self._result_before, self._shown_result = self._ws.result, None
+        state, previous, protocol = self._run.resume(protocol)
         self._log_line(f"Planner: {action}" + (f": {_short(text)}" if text else ""), "#2980b9")
         self._txt_feedback.clear()
         self._apply_limits(state)
@@ -681,8 +654,7 @@ class AgentPanel(WorkspaceWidget):
             self._log_line(f"  {_plan_line(plan)}", "#27ae60")
             self.progress_plot.set_plans(self._state.plans)
             self.result_widget.add_plan(plan)
-            self._ws.result = plan.result
-            self._shown_result = self._ws.result
+            self._run.show_plan(plan)
         elif event == "pareto":
             self._log_line(f"  {_pareto_line(data['result'])}", "#8e44ad")
         elif event == "review":
@@ -719,21 +691,19 @@ class AgentPanel(WorkspaceWidget):
 
     def _on_run_done(self, result: Any, exc: Optional[BaseException]) -> None:
         self._cleanup_thread()
-        from pyRadPlan.ai.agents import pop_last_run_usage, select_distinct_plans  # noqa: PLC0415
-
-        from pydantic_ai import DeferredToolRequests  # noqa: PLC0415
+        from pyRadPlan.ai.agents import pop_last_run_usage  # noqa: PLC0415
 
         state, self._state = self._state, None
         report, status = None, ""
-        paused = result is not None and isinstance(result.output, DeferredToolRequests)
+        paused = is_paused(result)
         usage = pop_last_run_usage()
-        if result is not None:
-            self._session = (state, result)
-        elif _is_resumable(exc):  # it holds the conversation so far: the run can go on
-            self._session = (state, exc)
+        picks = self._run.finish(state, result, exc, num_plans=self.agentic_plan_widget.num_plans)
+        if self._run.has_failed:  # it holds the conversation so far: the run can go on
             usage = usage or _usage_line(exc.usage)
-        else:
-            self._session = None
+        goals = self._run.agent_goals()
+        if goals is not None:  # chosen by the agent: the planner edits them from here
+            self.agentic_plan_widget.set_goals(goals)
+            self._run.editor_goals = self.agentic_plan_widget.goals()
         if paused:
             reasons = {m.get("reason") for m in result.output.metadata.values()} - {None}
             status = "Waiting for the planner: " + ", ".join(
@@ -746,12 +716,10 @@ class AgentPanel(WorkspaceWidget):
             self._log_line(status, "#e67e22")
         else:
             # The error of a run that can go on names its cause itself
-            name = "" if self._session is not None else f"{type(exc).__name__}: "
+            name = "" if self._run.session is not None else f"{type(exc).__name__}: "
             status = f"Agent stopped: {name}{exc}"
             self._log_line(status, "#e74c3c")
 
-        picks = select_distinct_plans(state.plans, n=self.agentic_plan_widget.num_plans)
-        self._last_state, self._picks = state, picks
         self.progress_plot.set_plans(state.plans, picks)
         self.result_widget.mark_picks(picks)
         for dot in self._phases.values():
@@ -776,62 +744,23 @@ class AgentPanel(WorkspaceWidget):
             return
         self._lbl_status.setText(self._summary)
         self.settings_tabs.setCurrentWidget(self.result_widget)
-        self._publish_plans(state, picks)
+        self._publish_plans()
 
-    def _publish_plans(self, state: Any, picks: list[dict]) -> None:
-        """Add the picked doses to the workspace results and emit one workspace state per plan.
-
-        The active result is set back to the one before the run, and the picks of an
-        earlier run are replaced.
-        """
-        ws = self._ws
-        active = ws.active_result
-        results = {n: r for n, r in ws.results.items() if n not in self._agent_doses}
-        if self._result_before is None:
-            results.pop(active, None)
-        else:
-            results[active] = self._result_before
-        doses: dict = {}
-        for i, p in enumerate(picks, start=1):
-            name = unique_result_name(f"Plan_{i}", [*results, *doses])
-            doses[name] = p.result
-        self._agent_doses = doses
-        ws.set_many(results={**results, **doses}, active_result=active)
-        self._result_before = self._shown_result = None
-        self.plans_selected.emit(
-            [self._plan_tab(state, p, f"Plan {i}") for i, p in enumerate(picks, start=1)]
-        )
-
-    def _plan_tab(self, state: Any, plan: Any, label: str) -> dict:
-        """Return the plan tab (label, tooltip, workspace state) of one plan."""
-        from pyRadPlan.plan import validate_pln  # noqa: PLC0415
-
-        pln = state.pln.model_copy(deep=True)
-        pln.prop_stf = {**(pln.prop_stf or {}), **plan.beams}
-        return {
-            "key": plan.index,
-            "label": label,
-            "tooltip": _plan_line(plan),
-            "state": {
-                "cst": plan.cst,
-                "pln": validate_pln(pln),
-                "stf": None,
-                "dij": None,
-                "results": {DEFAULT_RESULT_NAME: plan.result, **self._agent_doses},
-                "active_result": DEFAULT_RESULT_NAME,
-            },
-        }
+    def _publish_plans(self) -> None:
+        """Publish the selected plans to the workspace and emit one plan tab per plan."""
+        tabs = self._run.publish()
+        for tab, plan in zip(tabs, self._run.picks):
+            tab["tooltip"] = _plan_line(plan)
+        self.plans_selected.emit(tabs)
 
     def _on_load_requested(self, index: int) -> None:
         """Open optimization *index* of the last run as a plan tab (or switch to it)."""
-        state = self._last_state
-        plan = next((p for p in state.plans if p.index == index), None) if state else None
-        if plan is None:
+        loaded = self._run.load_plan(index)
+        if loaded is None:
             return
-        number = next((n for n, p in enumerate(self._picks, 1) if p.index == index), None)
-        kind = "Blend" if plan.blend else "Opt"
-        label = f"Plan {number}" if number else f"{kind} {index}"
-        self.plan_requested.emit(self._plan_tab(state, plan, label))
+        plan, tab = loaded
+        tab["tooltip"] = _plan_line(plan)
+        self.plan_requested.emit(tab)
 
     # ------------------------------------------------------------------
     # Clear
@@ -873,28 +802,13 @@ class AgentPanel(WorkspaceWidget):
         self._log.clear()
         self.progress_plot.set_plans([])
         self.result_widget.clear()
-        self._last_state, self._picks, self._summary = None, [], ""
-        self._session = None
+        self._summary = ""
         self._feedback_box.hide()
         self._txt_feedback.clear()
         for dot in self._phases.values():
             dot.set_state("idle")
         self.run_cleared.emit()
-        doses, self._agent_doses = self._agent_doses, {}
-        before, self._result_before = self._result_before, None
-        shown, self._shown_result = self._shown_result, None
-        ws = self._ws
-        active = ws.active_result
-        current = ws.results
-        results = {n: r for n, r in current.items() if doses.get(n) is not r}
-        if shown is not None and results.get(active) is shown:
-            if before is None:
-                del results[active]
-            else:
-                results[active] = before
-            ws.set_many(results=results, active_result=active)
-        elif len(results) != len(current):
-            ws.set_many(results=results, active_result=active)
+        self._run.clear()
         self._lbl_status.setText(self._idle_status())
 
     def clear_everything(self) -> None:

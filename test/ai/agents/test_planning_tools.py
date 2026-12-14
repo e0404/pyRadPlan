@@ -45,6 +45,7 @@ from pyRadPlan.optimization.objectives import (
     MeanDose,
     MeanOverdosing,
     SquaredDeviation,
+    SquaredMimicking,
     SquaredOverdosing,
 )
 from pyRadPlan.plan import PhotonPlan
@@ -829,6 +830,28 @@ def test_optimize_refuses_exact_repeats(dosed):
     dosed.set_objectives("Core", [SquaredOverdosing(priority=11, d_max=0.7)])
     dosed.optimize(max_iter=300, min_improvement=0.5)
     assert dosed.num_optimizations == n_opt + 2
+
+
+def test_optimize_caps_a_top_level_max_iter_of_the_plan(dosed):
+    pln = dosed.pln
+    dosed.pln = pln.model_copy(update={"prop_opt": {**(pln.prop_opt or {}), "max_iter": 10000}})
+    try:
+        ev = dosed.optimize(max_iter=15, min_improvement=0)
+    finally:
+        dosed.pln = pln
+    assert 0 < ev["optimizer"]["iterations"] <= 15
+
+
+def test_contributions_of_an_image_reference_objective(dosed):
+    n_plans, n_opt = len(dosed.plans), dosed.num_optimizations
+    reference = sitk.Image(dosed.dose) * 0.9
+    dosed.set_objectives("Core", [SquaredMimicking(priority=10, d_ref=reference)])
+    dosed.optimize(max_iter=20)
+    assert len(dosed.plans) == n_plans + 1 and dosed.num_optimizations == n_opt + 1
+    report = dosed.optimizer_report()
+    assert "contributions_error" not in report
+    core = next(c for c in report["contributions"] if c["voi"] == "Core")
+    assert core["objective"] == "SquaredMimicking" and core["value"] > 0
 
 
 def _plan(score, rel, hard_ok=True):

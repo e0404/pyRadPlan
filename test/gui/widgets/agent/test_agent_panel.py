@@ -150,7 +150,7 @@ def test_run_completes_and_publishes_the_plan(agent):
     assert "Optimization 1: score 1" in panel._log.toPlainText()
     assert "Done." in panel.result_widget.report.toPlainText()
     assert list(ws.results) == ["Plan_1"] and ws.result is None
-    assert panel._session is not None and not panel._feedback_box.isHidden()
+    assert panel._run.session is not None and not panel._feedback_box.isHidden()
     assert panel._log.maximumBlockCount() > 0
 
 
@@ -165,7 +165,7 @@ def test_run_error_ends_the_run_without_a_session(agent):
 
     assert "Agent stopped: RuntimeError: boom" in panel._log.toPlainText()
     assert "RuntimeError: boom" in panel.result_widget.report.toPlainText()
-    assert panel._session is None and panel._feedback_box.isHidden()
+    assert panel._run.session is None and panel._feedback_box.isHidden()
     assert panel._btn_run.text() == "Run agent" and _agent_threads_ended()
 
 
@@ -184,7 +184,7 @@ def test_run_error_with_the_conversation_can_be_continued(agent):
     assert "Agent stopped: The planning run stopped early" in report
     assert "Usage so far: 40 request(s), 7 tool call(s), 1200 input tokens" in report
     assert list(ws.results) == ["Plan_1"]  # what the run reached is kept
-    assert panel._session[1] is error and not panel._feedback_box.isHidden()
+    assert panel._run.session[1] is error and not panel._feedback_box.isHidden()
     assert panel._btn_redirect.isHidden() and not panel._btn_finish.isHidden()
     assert "Requests" in panel._lbl_feedback.text()
 
@@ -197,7 +197,55 @@ def test_run_error_with_the_conversation_can_be_continued(agent):
     assert (kind, previous, text) == ("continue", error, "")
     assert kwargs["request_limit"] == 60 and kwargs["action"] == "continue"
     assert "Resumed." in panel.result_widget.report.toPlainText()
-    assert panel._session[1].output.summary == "Resumed."
+    assert panel._run.session[1].output.summary == "Resumed."
+
+
+def test_pending_plan_edits_apply_before_the_goals_are_read(agent):
+    from pyRadPlan.ai.agents import Goal
+    from pyRadPlan.plan import PhotonPlan
+
+    panel, ws = agent.panel, agent.ws
+    ws.pln = PhotonPlan(num_of_fractions=30, dose_convention="total")
+    panel.agentic_plan_widget.set_goals([Goal(voi="Core", metric="max", op="<=", value=57.0)])
+
+    def apply_pending_edits():  # the Plan tab's pending change of the dose convention
+        ws.pln = PhotonPlan(num_of_fractions=30, dose_convention="per_fraction")
+        return True
+
+    panel._before_run = apply_pending_edits
+    states = []
+    agent.run = lambda state: (states.append(state), _report())[1]
+    _run(agent)
+
+    assert states[0].pln.dose_convention == "per_fraction"
+    assert states[0].protocol.goals[0].value == pytest.approx(1.9)
+
+
+def test_continuing_keeps_the_goals_the_agent_chose(agent):
+    from pyRadPlan.ai.agents import Goal, Protocol
+
+    panel = agent.panel
+    chosen = [Goal(voi="Core", metric="max", op="<=", value=1.6, source="demo table")]
+
+    def run(state):
+        state.protocol = Protocol(goals=chosen)  # as get_site_constraints(apply=True) does
+        state.add_plan(agent.cst, agent.dose)
+        return _report()
+
+    agent.run, agent.resume = run, lambda state: _report("Resumed.")
+    _run(agent)
+    assert panel.agentic_plan_widget.goals() == chosen
+
+    panel._txt_feedback.setPlainText("Lower the core dose.")
+    panel.continue_agent()
+    _wait_until(lambda: not panel.is_busy)
+    assert agent.calls[-1][3]["protocol"] is None
+
+    panel.agentic_plan_widget.set_goals([Goal(voi="Core", metric="max", op="<=", value=1.5)])
+    panel._txt_feedback.setPlainText("Use my goal.")
+    panel.continue_agent()
+    _wait_until(lambda: not panel.is_busy)
+    assert [g.value for g in agent.calls[-1][3]["protocol"].goals] == [1.5]
 
 
 def test_abort_stops_the_run_at_the_next_step(agent):
@@ -216,7 +264,7 @@ def test_abort_stops_the_run_at_the_next_step(agent):
     _wait_until(lambda: not panel.is_busy)
 
     assert "Aborted on request." in panel._log.toPlainText()
-    assert panel._session is None and _agent_threads_ended()
+    assert panel._run.session is None and _agent_threads_ended()
 
 
 def test_clear_run_of_a_paused_run_restores_the_result_before(agent):
@@ -239,7 +287,7 @@ def test_clear_run_of_a_paused_run_restores_the_result_before(agent):
 
     panel.clear_run()
     assert ws.result is before and list(ws.results) == [ws.active_result]
-    assert panel._session is None and panel.result_widget.table.rowCount() == 0
+    assert panel._run.session is None and panel.result_widget.table.rowCount() == 0
 
 
 def test_clear_run_of_a_paused_run_without_a_result_before(agent):
@@ -265,18 +313,18 @@ def test_another_patient_ends_the_last_run(agent):
     panel, ws = agent.panel, agent.ws
     agent.run = lambda state: (state.add_plan(agent.cst, agent.dose), _report())[1]
     _run(agent)
-    assert panel._session is not None and list(ws.results) == ["Plan_1"]
+    assert panel._run.session is not None and list(ws.results) == ["Plan_1"]
 
     ws.refresh()  # the same patient
-    assert panel._session is not None and panel.result_widget.table.rowCount() == 1
+    assert panel._run.session is not None and panel.result_widget.table.rowCount() == 1
 
     cleared = []
     panel.run_cleared.connect(lambda: cleared.append(True))
     other = create_result({"physical_dose": agent.dose})
     ws.set_many(ct=ws.ct.model_copy(), cst=agent.cst, results={"Plan_1": other})
 
-    assert cleared and panel._session is None and panel._last_state is None
-    assert not panel._picks and not panel._agent_doses and not panel._log.toPlainText()
+    assert cleared and panel._run.session is None and panel._run.last_state is None
+    assert not panel._run.picks and not panel._run.agent_doses and not panel._log.toPlainText()
     assert panel.result_widget.table.rowCount() == 0 and panel._feedback_box.isHidden()
     assert ws.results["Plan_1"] is not None  # the new patient's result of the same name stays
     assert list(ws.results) == ["Plan_1"]
@@ -311,7 +359,7 @@ def test_shutdown_does_not_wait_for_a_blocked_request(agent):
             thread.join(10)
     QApplication.processEvents()
     assert not _agent_threads()
-    assert panel.result_widget.table.rowCount() == 0 and panel._session is None
+    assert panel.result_widget.table.rowCount() == 0 and panel._run.session is None
 
 
 def test_agentic_plan_widget_without_pydantic_ai(qapp, monkeypatch):
