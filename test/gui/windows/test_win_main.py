@@ -766,7 +766,7 @@ def _agent_plan(index, cst, dose, hard_ok=True):
 def test_agent_result_tab_loads_plans_and_clear_run(qapp, agentic, test_data_photons):
     from types import SimpleNamespace
 
-    from pyRadPlan.ai.agents import PlanningReport
+    from pyRadPlan.ai.agents import PlanningReport, Protocol
 
     ct, cst, result = test_data_photons
     ws = WorkspaceManager()
@@ -775,7 +775,9 @@ def test_agent_result_tab_loads_plans_and_clear_run(qapp, agentic, test_data_pho
     panel = win.agent_panel
     dose = result["physicalDose"]
     plans = [_agent_plan(1, cst, dose, hard_ok=False), _agent_plan(2, cst, dose)]
-    panel._state = SimpleNamespace(plans=plans, pln=ws.pln, num_optimizations=2)
+    panel._state = SimpleNamespace(
+        plans=plans, pln=ws.pln, num_optimizations=2, protocol=Protocol(goals=[])
+    )
     for plan in plans:
         panel._on_agent_event("plan", {"plan": plan})
     report = PlanningReport(all_hard_goals_met=True, summary="Done.", trade_offs=["Core vs PTV"])
@@ -957,7 +959,7 @@ def test_agent_pause_and_continue(qapp, agentic, test_data_photons, monkeypatch)
     from pydantic_ai import DeferredToolRequests
     from pydantic_ai.messages import ToolCallPart
 
-    from pyRadPlan.ai.agents import PlanningReport, continue_planning_agent
+    from pyRadPlan.ai.agents import PlanningReport, Protocol, continue_planning_agent
     from pyRadPlan.gui.widgets.agent import AgentPanel
 
     ct, cst, result = test_data_photons
@@ -971,7 +973,13 @@ def test_agent_pause_and_continue(qapp, agentic, test_data_photons, monkeypatch)
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: warnings.append(a[2]))
 
     # Pause asks the running agent to stop before its next optimization
-    state = SimpleNamespace(plans=[], pln=ws.pln, num_optimizations=2, pause_requested=False)
+    state = SimpleNamespace(
+        plans=[],
+        pln=ws.pln,
+        num_optimizations=2,
+        pause_requested=False,
+        protocol=Protocol(goals=[]),
+    )
     panel._state = state
     monkeypatch.setattr(AgentPanel, "is_busy", property(lambda self: True))
     panel.pause_agent()
@@ -993,7 +1001,7 @@ def test_agent_pause_and_continue(qapp, agentic, test_data_photons, monkeypatch)
     panel.continue_agent("redirect")
     ((args, kwargs),) = started
     assert args[:4] == (state, continue_planning_agent, paused, "Spare the parotids.")
-    assert kwargs["action"] == "redirect" and kwargs["protocol"].goals == []
+    assert kwargs["action"] == "redirect" and kwargs["protocol"] is None  # goals unchanged
     assert state.max_optimizations == 12 and state.review_every == 3
     assert "Planner: redirect: Spare the parotids." in panel._log.toPlainText()
     assert not panel._txt_feedback.toPlainText()
@@ -1010,7 +1018,7 @@ def test_agent_pause_and_continue(qapp, agentic, test_data_photons, monkeypatch)
     assert started[-1][0][3] == "Try seven beams." and started[-1][1]["action"] == "continue"
 
     panel.clear_run()
-    assert panel._session is None and panel._feedback_box.isHidden()
+    assert panel._run.session is None and panel._feedback_box.isHidden()
 
 
 def _plan_tab(key, label, ws, dose):
@@ -1071,7 +1079,7 @@ def test_published_plan_reuses_the_tab_loaded_during_a_pause(qapp, agentic, test
 def test_another_patient_drops_the_run_and_its_plan_tabs(qapp, agentic, test_data_photons):
     from types import SimpleNamespace
 
-    from pyRadPlan.ai.agents import PlanningReport
+    from pyRadPlan.ai.agents import PlanningReport, Protocol
 
     ct, cst, result = test_data_photons
     ws = WorkspaceManager()
@@ -1079,17 +1087,19 @@ def test_another_patient_drops_the_run_and_its_plan_tabs(qapp, agentic, test_dat
     ws.set_many(ct=ct, cst=cst)
     panel = win.agent_panel
     plans = [_agent_plan(1, cst, result["physicalDose"])]
-    panel._state = SimpleNamespace(plans=plans, pln=ws.pln, num_optimizations=1)
+    panel._state = SimpleNamespace(
+        plans=plans, pln=ws.pln, num_optimizations=1, protocol=Protocol(goals=[])
+    )
     panel._on_agent_event("plan", {"plan": plans[0]})
     report = PlanningReport(all_hard_goals_met=True, summary="Done.")
     panel._on_run_done(SimpleNamespace(output=report), None)
     win._agent_tabs.setCurrentIndex(1)  # the plan tab of the old patient is open
-    assert win._agent_tabs.count() == 2 and panel._session is not None
+    assert win._agent_tabs.count() == 2 and panel._run.session is not None
 
     ws.set_many(ct=ct.model_copy(), cst=cst, stf=None, dij=None, result=None)
 
     assert win._agent_tabs.count() == 1 and win._tab_states == [None]
-    assert panel._session is None and panel._last_state is None and not panel._picks
+    assert panel._run.session is None and panel._run.last_state is None and not panel._run.picks
     assert panel.result_widget.table.rowCount() == 0 and panel._feedback_box.isHidden()
     assert not ws.results
     panel._on_load_requested(1)  # nothing of the old patient can be loaded
