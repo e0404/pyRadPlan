@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PyodideAPI } from "pyodide";
 import { LocalFiles } from "../src/api/pyodide/localFiles";
-import { defaultVoxelplanFiles } from "../src/components/io/VoxelplanImportDialog";
+import { defaultVoxelplanFiles, planImportOptions } from "../src/components/io/VoxelplanImportDialog";
 import type { VoxelplanFiles } from "../src/api/protocol/io";
 
 describe("local Voxelplan files", () => {
@@ -39,5 +39,14 @@ describe("local Voxelplan files", () => {
       { index: 3, patient: "a", default: true, blocked: true },
     ];
     expect([...defaultVoxelplanFiles({ files } as VoxelplanFiles, "a")]).toEqual([0]);
+  });
+
+  it("imports plans with steering but no .pln, as Qt does", () => {
+    const dijOnly = { plan: "111", complete: false, has_steering: true, has_dij: true, doses: [] };
+    expect(planImportOptions(dijOnly, true, true)).toEqual({ canPlan: true, canDij: true, load_plan: true, load_dij: true });
+    expect(planImportOptions(dijOnly, false, true)).toMatchObject({ canDij: false, load_plan: false, load_dij: false });
+    const doseOnly = { plan: "112", complete: false, has_steering: false, has_dij: false, doses: ["dc"] };
+    expect(planImportOptions(doseOnly, true, true)).toMatchObject({ canPlan: false, load_plan: false, load_dij: false });
+    expect(planImportOptions(undefined, true, false).load_plan).toBe(false);
   });
 });

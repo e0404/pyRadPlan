@@ -1410,7 +1410,9 @@ def prepare_import_voxelplan(
                         ct=ct,
                         radiation_mode=sel.get("radiation_mode"),
                         machine=_voxelplan_machine(sel.get("machine")),
-                        energy_tolerance=float(sel.get("energy_tolerance") or 1.0),
+                        energy_tolerance=float(
+                            1.0 if sel.get("energy_tolerance") is None else sel["energy_tolerance"]
+                        ),
                         isocenter=sel.get("isocenter") or "auto",
                     )
                 except Exception as exc:  # noqa: BLE001 - the plan must not fail the import

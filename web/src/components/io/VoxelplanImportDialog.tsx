@@ -39,6 +39,15 @@ export function askVoxelplanFiles(catalog: VoxelplanFiles): Promise<number[] | n
   return showDialog(({ close }) => <FilesView catalog={catalog} close={close} />);
 }
 
+type PlanEntry = VoxelplanCatalog["patients"][number]["plans"][number];
+
+/** As Qt: a plan with steering files (also `.dij` only, without `.pln`) can be imported; its matrix only with it. */
+export function planImportOptions(entry: PlanEntry | undefined, loadPlan: boolean, dij: boolean) {
+  const canPlan = !!entry?.has_steering;
+  const canDij = canPlan && loadPlan && !!entry?.has_dij;
+  return { canPlan, canDij, load_plan: canPlan && loadPlan, load_dij: canDij && dij };
+}
+
 function ImportView({ catalog, budget, close }: { catalog: VoxelplanCatalog; budget: ImportMemoryBudget; close: (value: VoxelplanSelection | null) => void }) {
   // The preceding file dialog mounts only one patient.
   const patient = catalog.patients.find((p) => p.patient === catalog.patient) ?? catalog.patients[0]!;
@@ -50,9 +59,10 @@ function ImportView({ catalog, budget, close }: { catalog: VoxelplanCatalog; bud
   const [dij, setDij] = useState(false);
   const [doses, setDoses] = useState<string[]>([]);
   const entry = patient.plans.find((p) => p.plan === plan);
+  const options = planImportOptions(entry, loadPlan, dij);
   const accept = () => close({ patient: patient.patient, series: series || null, plan: plan || null,
-    structures: structures || null, constraints: constraints || null, load_plan: !!entry?.complete && loadPlan,
-    load_dij: !!entry?.has_dij && !!entry.complete && loadPlan && dij, doses, isocenter: "auto" });
+    structures: structures || null, constraints: constraints || null, load_plan: options.load_plan,
+    load_dij: options.load_dij, doses, isocenter: "auto" });
   return <Dialog title="Import Voxelplan / KonRad" testId="voxelplan-import-dialog" onClose={() => close(null)} buttons={<>
     <button className="btn primary" data-testid="voxelplan-import-ok" onClick={accept}>Import</button>
     <button className="btn" onClick={() => close(null)}>Cancel</button>
@@ -77,8 +87,8 @@ function ImportView({ catalog, budget, close }: { catalog: VoxelplanCatalog; bud
         <option value="">From plan, if available</option>{patient.constraints.map((s) => <option key={s.path} value={s.path}>{s.label}</option>)}
       </select>
     </div>
-    <label style={{ display: "block" }}><input type="checkbox" checked={!!entry?.complete && loadPlan} disabled={!entry?.complete} onChange={(e) => setLoadPlan(e.target.checked)} /> Import plan and steering</label>
-    <label style={{ display: "block" }}><input type="checkbox" data-testid="voxelplan-dij" checked={dij} disabled={!entry?.has_dij || !entry.complete || !loadPlan} onChange={(e) => setDij(e.target.checked)} /> Load full dose-influence matrix (can require substantial memory)</label>
+    <label style={{ display: "block" }}><input type="checkbox" checked={options.load_plan} disabled={!options.canPlan} onChange={(e) => setLoadPlan(e.target.checked)} /> Import plan and steering</label>
+    <label style={{ display: "block" }}><input type="checkbox" data-testid="voxelplan-dij" checked={dij} disabled={!options.canDij} onChange={(e) => setDij(e.target.checked)} /> Load full dose-influence matrix (can require substantial memory)</label>
     {entry?.doses.map((dose) => <label key={dose} style={{ display: "block" }}><input type="checkbox" checked={doses.includes(dose)} onChange={(e) => setDoses(e.target.checked ? [...doses, dose] : doses.filter((d) => d !== dose))} /> Import {dose} dose</label>)}
     <p data-testid="voxelplan-memory-budget">Doses and matrices start unchecked. Estimated import budget: {mib(budget.budget_bytes)}.
       {budget.basis === "fallback" ? " Runtime memory information is unavailable; a conservative fallback is in use." : " Based on current runtime use and browser capacity hints, with headroom reserved."}

@@ -273,6 +273,19 @@ class TestImport:
         )
         assert session.workspace.pln.radiation_mode == "protons"
 
+    @pytest.mark.parametrize("given, used", [(0.0, 0.0), (None, 1.0), (0.5, 0.5)])
+    def test_zero_energy_tolerance_is_kept(self, session, dataset, monkeypatch, given, used):
+        seen = []
+        load_plan = VoxelplanImporter.load_plan
+
+        def spy(self, *args, **kwargs):
+            seen.append(kwargs["energy_tolerance"])
+            return load_plan(self, *args, **kwargs)
+
+        monkeypatch.setattr(VoxelplanImporter, "load_plan", spy)
+        _import(session, dataset, plan="107", load_plan=True, energy_tolerance=given)
+        assert seen == [used]
+
     def test_new_import_replaces_the_patient(self, session, dataset):
         _import(session, dataset, plan="105", load_plan=True, doses=["dc"])
         _import(session, dataset, plan=None)

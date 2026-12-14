@@ -269,7 +269,7 @@ export interface VoxelplanCatalog {
   patients: {
     patient: string;
     series: { series: string; size: number[] | null }[];
-    plans: { plan: string; complete: boolean; has_dij: boolean; doses: string[] }[];
+    plans: { plan: string; complete: boolean; has_steering: boolean; has_dij: boolean; doses: string[] }[];
     structures: { path: string; label: string; kind: string }[];
     constraints: { path: string; label: string }[];
   }[];
