@@ -6,7 +6,7 @@
 import type { AppInfo, ExportObject, SessionState } from "../../api";
 import type { PhantomListing } from "../../store/ioStore";
 import { UI_MODES, UI_MODE_TIPS, type UiMode } from "../../store/uiMode";
-import { exportBlockedReason, feature } from "./capabilities";
+import { exportBlockedReason, feature, FOLDER_IMPORT_TIP, folderImport, LOAD_FILE_TIP } from "./capabilities";
 
 export interface MenuItem {
   kind: "item";
@@ -74,6 +74,9 @@ export const START_HINT_TIP = "Start here: open an example phantom, e.g. TG119";
 
 const sep = (id: string): MenuSeparator => ({ kind: "separator", id });
 
+/** Whether the backend serves *method* (a backend that lists no methods serves all). */
+const hasMethod = (info: AppInfo | null | undefined, method: string) => !info?.methods || info.methods.includes(method);
+
 const item = (
   id: string,
   label: string,
@@ -135,13 +138,8 @@ export function phantomEntries(info: AppInfo | null, listing: PhantomListing | n
 export function buildMenus(input: MenuInput): MenuDefinition[] {
   const { info, state, busy } = input;
   const idle = state !== null && busy === null;
-  const dicom = feature(info, "dicom_import");
+  const folder = folderImport(info);
   const imageIo = feature(info, "image_file_io");
-  const folderReason = !dicom.available
-    ? dicom.reason
-    : !imageIo.available
-      ? imageIo.reason
-      : "Folder import is not available in the web interface.";
   const openFolder = feature(info, "open_folder");
   const startHint = state !== null && !state.has.ct;
 
@@ -177,19 +175,24 @@ export function buildMenus(input: MenuInput): MenuDefinition[] {
     enabled: busy === null,
     highlight: startHint,
     entries: [
-      item("load_file", "Load File…", "loadFile", { enabled: idle }),
+      item("load_file", "Load File…", "loadFile", { enabled: idle, tooltip: LOAD_FILE_TIP }),
       item("load_folder", "Load Folder…", "loadFolder", {
-        enabled: false,
-        tooltip: withReason(
-          "Import a folder of DICOM data, or a folder of image files (CT + binary structure masks)",
-          folderReason,
-        ),
+        enabled: idle && folder.available,
+        tooltip: withReason(FOLDER_IMPORT_TIP, folder.reason),
       }),
       phantomMenu,
       sep("sep-save"),
       ...saveItems.slice(0, 4),
       sep("sep-workspace"),
       saveItems[4],
+      item("export_dicom", "Export DICOM…", "exportDicom", {
+        enabled: idle && Boolean(state?.has.ct) && hasMethod(info, "export.bundle"),
+        tooltip: "CT, structures, RT plan and doses as DICOM",
+      }),
+      item("export_binary", "Export Binary…", "exportBinary", {
+        enabled: idle && Boolean(state?.has.ct) && hasMethod(info, "export.bundle") && imageIo.available,
+        tooltip: withReason("CT, one mask per structure and doses as image files (NIfTI, NRRD, MetaImage)", imageIo.reason),
+      }),
       sep("sep-ui-mode"),
       {
         kind: "submenu",

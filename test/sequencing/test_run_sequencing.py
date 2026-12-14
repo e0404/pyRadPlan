@@ -169,3 +169,19 @@ def test_sequenced_result_keeps_its_segments_in_a_mat_file_without_stf(test_data
             np.testing.assert_allclose(
                 segment.start.mlc.leaf_positions, original_segment.start.mlc.leaf_positions
             )
+
+
+def test_sequencing_warns_for_a_uniform_fluence_dij(test_data_xia, caplog):
+    """A dij without the primary fluence has no machine weights to sequence."""
+    pln_mat, stf_mat, dij_mat, _ct_mat, _cst_mat, result_mat, _result_seq_mat = test_data_xia
+
+    dij_mat.primary_fluence = "weighted"
+    with caplog.at_level(logging.WARNING):
+        run_sequencing(result_mat, pln_mat, stf_mat, dij=dij_mat)
+    assert "uniform primary fluence" not in caplog.text
+
+    dij_mat.primary_fluence = "uniform"
+    with caplog.at_level(logging.WARNING):
+        result_seq = run_sequencing(result_mat, pln_mat, stf_mat, dij=dij_mat)
+    assert "uniform primary fluence" in caplog.text
+    assert result_seq.sequence is not None

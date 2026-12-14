@@ -9,6 +9,21 @@ import SimpleITK as sitk
 from pyRadPlan.app._io import EXPORT_FORMATS
 
 
+def test_load_path_keeps_decoder_precondition_with_warning_collection(monkeypatch, tmp_path):
+    from pyRadPlan import io as patient_io
+    from pyRadPlan.app import PreconditionError
+    from pyRadPlan.app._io import load_path_data
+    from pyRadPlan.io.dicom import DicomDecoderMissingError
+
+    def missing_decoder(path):
+        raise DicomDecoderMissingError("Install the dicom-codecs extra")
+
+    monkeypatch.setattr(patient_io, "load_data", missing_decoder)
+    with pytest.raises(PreconditionError, match="dicom-codecs") as caught:
+        load_path_data(tmp_path / "CT.dcm")
+    assert caught.value.code == "dicom_decoder_missing"
+
+
 def _save(client, params):
     response = client.ok("export.save", params)
     result = response["result"]
@@ -611,7 +626,7 @@ def test_imported_dose_leaves_the_active_result_and_its_staleness(image_files):
     assert list(session.workspace.results) == ["current", "current_2", "kept"]
 
 
-def test_image_imports_need_a_ct_and_sitk_file_io(image_files, monkeypatch):
+def test_image_imports_need_a_ct_and_sitk_file_io_dicom_only_pydicom(image_files, monkeypatch):
     from pyRadPlan.app import PreconditionError, Session
     from pyRadPlan.app import _io
 
@@ -623,11 +638,16 @@ def test_image_imports_need_a_ct_and_sitk_file_io(image_files, monkeypatch):
     for action, params in (
         ("import_image", {"path": image_files["ct"], "mode": "ct_new"}),
         ("import_binary", {"ct_file": image_files["ct"], "selections": []}),
-        ("scan_dicom", {"directory": "."}),
     ):
         with pytest.raises(PreconditionError) as error:
             session.prepare(action, **params)
         assert error.value.code == "not_available", action
+    # DICOM is read with pydicom alone: no SimpleITK file IO needed, but pydicom is.
+    assert _io.dicom_import_missing() is None
+    monkeypatch.setattr(_io, "module_missing", lambda *modules: "no pydicom here")
+    with pytest.raises(PreconditionError) as error:
+        session.prepare("scan_dicom", directory=".")
+    assert error.value.code == "not_available"
 
 
 def test_binary_folder_imports_the_ct_and_masks(image_files, tmp_path):

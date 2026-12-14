@@ -27,6 +27,16 @@ from ._helpers import find_dicom_files
 logger = logging.getLogger(__name__)
 
 
+def _existing_ct_info(ct: CT) -> dict:
+    """Return the CT series an unexported CT was imported from (empty if unknown)."""
+    info = getattr(ct, "dicom_info", None)
+    series = getattr(info, "series_instance_uid", None)
+    sop_uids = list(getattr(info, "sop_instance_uids", None) or [])
+    if not series or not sop_uids:
+        return {}
+    return {"series_uid": str(series), "sop_instance_uids": sop_uids}
+
+
 class DicomExporter(BaseExporter):
     """Exporter writing pyRadPlan objects as DICOM into a directory.
 
@@ -58,6 +68,12 @@ class DicomExporter(BaseExporter):
     export_plan : bool, default True
         With an ``stf`` (and spot weights for ions), also write the RT (Ion) Plan
         (``RTPLAN.dcm``) before the doses, which then reference it.
+    export_ct : bool, default True
+        Write the ``ct`` (or, without one, the reference CT of the ``cst``) as a CT series.
+        With ``False`` the CT is not written but still gives the other objects their
+        geometry and DICOM identifiers (patient, study, frame of reference); a structure set
+        then references the CT series of the CT's ``dicom_info`` (a CT imported from DICOM,
+        unless anonymized), or only its frame of reference.
     dvh : bool, default False
         Add the RT DVH module to the RTDOSE files: one cumulative DVH per exported ROI
         (1000 bins from zero to the maximum dose, volumes in cm3), computed on the dose grid
@@ -109,6 +125,7 @@ class DicomExporter(BaseExporter):
     roi_interpreted_types: Optional[dict[str, str]] = None
     per_beam_doses: bool = False
     export_plan: bool = True
+    export_ct: bool = True
     dvh: bool = False
     #: Plan referenced by the exported RTDOSE files; set by the RT plan export.
     _plan_ref: Optional[PlanReference] = None
@@ -124,9 +141,11 @@ class DicomExporter(BaseExporter):
         per_beam_doses: bool = False,
         export_plan: bool = True,
         dvh: bool = False,
+        export_ct: bool = True,
     ):
         super().__init__(path)
         self.export_plan = bool(export_plan)
+        self.export_ct = bool(export_ct)
         self.dvh = bool(dvh)
         self.per_beam_doses = bool(per_beam_doses)
         self.overwrite = bool(overwrite)
@@ -191,8 +210,10 @@ class DicomExporter(BaseExporter):
 
         ct_info = {}
         struct_ref = None
-        if ct is not None:
+        if ct is not None and self.export_ct:
             ct_info = export_ct(ct, directory, ctx)
+        elif ct is not None and not self.anonymize:
+            ct_info = _existing_ct_info(ct)
 
         if cst is not None:
             if self.structure_format == "seg":

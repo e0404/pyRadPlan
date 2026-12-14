@@ -1,15 +1,18 @@
-/* Qt (windows11 / Fusion-like) desktop look: dense panels, group boxes, small controls. */
+/* Dense desktop controls, with the brand colors of docs/_static/css/custom.css.
+ * Keep these tokens and theme.css aligned with pyRadPlan/gui/_theme.py. */
 :root {
-  --window: #f0f0f0;
-  --panel: #f7f7f7;
+  --window: #f4f6f8;
+  --panel: #f4f6f8;
   --base: #ffffff;
-  --text: #1b1b1b;
+  --text: #222222;
   --text-dim: #6b6b6b;
   --disabled: #a3a3a3;
   --border: #c9c9c9;
   --border-strong: #8a8a8a;
-  --accent: #005fb8;
-  --accent-soft: #cce4f7;
+  --accent: #0971b9;
+  --accent-text: #11528b;
+  --accent-soft: #dcecf7;
+  --accent-hover: #11528b;
   --ok: #27ae60;
   --stale: #e67e22;
   --missing: #888888;
@@ -411,6 +414,7 @@ textarea {
   padding: 0 4px;
   background: var(--window);
   font-weight: 600;
+  color: var(--accent-text);
   line-height: 15px;
 }
 
@@ -425,7 +429,7 @@ textarea {
   border: none;
   border-radius: 3px;
   margin: 0;
-  color: inherit;
+  color: var(--accent-text);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -478,7 +482,7 @@ textarea {
   padding: 10px 6px 4px;
   margin-top: 8px;
   position: relative;
-  background: var(--base);
+  background: var(--panel);
 }
 
 .subgroup > .sg-title {
@@ -488,6 +492,7 @@ textarea {
   padding: 0 4px;
   background: var(--panel);
   font-weight: 600;
+  color: var(--accent-text);
 }
 
 /* ---------------------------------------------------------------- controls */
@@ -523,19 +528,19 @@ textarea {
   outline-offset: 1px;
 }
 
-.btn.primary {
+.btn.primary:not(:disabled) {
   background: var(--accent);
-  border-color: #004c93;
+  border-color: var(--accent-hover);
   color: #fff;
 }
 
 .btn.primary:hover:not(:disabled) {
-  background: #0a6ac4;
+  background: var(--accent-hover);
 }
 
 .btn.checked {
   background: var(--accent-soft);
-  border-color: #6aa7dc;
+  border-color: var(--accent);
 }
 
 .btn.small {
@@ -751,7 +756,8 @@ table.qt {
 table.qt th {
   position: sticky;
   top: 0;
-  background: #f3f3f3;
+  background: var(--header);
+  color: var(--accent-text);
   font-weight: normal;
   text-align: left;
   border-right: 1px solid #e0e0e0;

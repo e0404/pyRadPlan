@@ -25,11 +25,15 @@ Per-format handlers (:class:`MatlabHandler`, :class:`DicomHandler`, :class:`NpzH
 
 The individual ``*Importer`` / ``*Exporter`` classes are available from the backend
 submodules (e.g. ``from pyRadPlan.io.dicom import DicomExporter``).
+
+Legacy DKFZ Voxelplan / KonRad folders (import only) are read by :class:`VoxelplanImporter`,
+also through :func:`load_patient` and :func:`load_data`.
 """
 
 from .base import BaseImporter, BaseExporter
 from .matlab import MatlabHandler, validate_matrad_patient
 from .dicom import DicomHandler
+from .voxelplan import VoxelplanImporter
 from .npz import NpzHandler
 from .pickle import PickleHandler
 from .hdf5 import Hdf5Handler
@@ -74,6 +78,7 @@ __all__ = [
     "BaseExporter",
     "MatlabHandler",
     "DicomHandler",
+    "VoxelplanImporter",
     "NpzHandler",
     "PickleHandler",
     "Hdf5Handler",

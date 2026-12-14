@@ -72,7 +72,9 @@
 }
 
 .tab.active {
-  background: var(--panel, #f7f7f7);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-top-color: var(--accent);
   font-weight: 600;
 }
 

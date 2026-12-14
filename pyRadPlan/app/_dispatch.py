@@ -90,7 +90,9 @@ class SessionManager:
 
     def close(self, session_id: str) -> None:
         """Close and forget a session."""
-        self.get(session_id).close()
+        session = self.get(session_id)
+        _io.discard_dicom_upload(session)
+        session.close()
         del self._sessions[session_id]
 
     def close_all(self) -> None:
@@ -329,6 +331,129 @@ def _session_log_level(session: Session, level: str) -> dict:
 def _load_dij(session: Session, filename: str, data: Any) -> dict:
     _io.load_dij(session, filename, data)
     return session.state()
+
+
+@method("data.scan_dicom")
+def _scan_dicom(session: Session, files: list) -> dict:
+    return session.execute(_io.prepare_scan_dicom_upload(session, files))
+
+
+@method("data.voxelplan_files")
+def _voxelplan_files(session: Session, files: list) -> dict:
+    from ._voxelplan_browser import browser_files  # noqa: PLC0415
+
+    return browser_files(files)
+
+
+@method("data.scan_voxelplan")
+def _scan_voxelplan(session: Session, directory: str) -> dict:
+    from ._voxelplan_browser import check_scan  # noqa: PLC0415
+
+    session._browser_voxelplan = None
+    check_scan(directory)
+    scanned = session.execute(_io.prepare_scan_voxelplan(session, directory))
+    session._browser_voxelplan = scanned
+    return scanned["catalog"]
+
+
+@method("data.import_voxelplan")
+def _import_voxelplan(
+    session: Session, selection: dict, memory_context: Optional[dict] = None
+) -> dict:
+    from ._voxelplan_browser import check_memory  # noqa: PLC0415
+
+    # Browser imports never implicitly load structures, doses or a full matrix.
+    selection = {
+        "structures": None,
+        "load_plan": False,
+        "load_dij": False,
+        "doses": [],
+        **selection,
+    }
+    scanned = getattr(session, "_browser_voxelplan", None)
+    if scanned is None:
+        raise ValueError("Choose and scan a Voxelplan folder first.")
+    patient = next(
+        (p for p in scanned["catalog"]["patients"] if p["patient"] == selection.get("patient")),
+        None,
+    )
+    if patient is None:
+        raise ValueError("Choose a patient from the scanned folder.")
+    for key, entries, field in (
+        ("series", patient["series"], "series"),
+        ("plan", patient["plans"], "plan"),
+        ("structures", patient["structures"], "path"),
+        ("constraints", patient["constraints"], "path"),
+    ):
+        value = selection.get(key)
+        if value is not None and not (key in ("structures", "constraints") and value == "auto"):
+            if value not in [e[field] for e in entries]:
+                raise ValueError(f"Unknown {key} in the scanned folder")
+    check_memory(scanned["importer"].path, selection, session, memory_context)
+    session.execute(_io.prepare_import_voxelplan(session, scanned["importer"], selection))
+    return session.state()
+
+
+@method("data.discard_voxelplan")
+def _discard_voxelplan(session: Session) -> dict:
+    session._browser_voxelplan = None
+    return {}
+
+
+@method("data.voxelplan_memory")
+def _voxelplan_memory(session: Session, memory_context: Optional[dict] = None) -> dict:
+    from ._voxelplan_browser import import_memory_budget  # noqa: PLC0415
+
+    return import_memory_budget(memory_context)
+
+
+@method("data.import_dicom")
+def _import_dicom(
+    session: Session,
+    series_uid: Optional[str] = None,
+    struct_file: Optional[str] = None,
+    load_dose: bool = True,
+    dose_file: Optional[str] = None,
+) -> dict:
+    selection = {
+        "series_uid": series_uid,
+        "struct_file": struct_file,
+        "load_dose": load_dose,
+        "dose_file": dose_file,
+    }
+    try:
+        session.execute(_io.prepare_import_dicom_upload(session, selection))
+    finally:
+        _io.discard_dicom_upload(session)
+    return session.state()
+
+
+@method("data.discard_dicom")
+def _discard_dicom(session: Session) -> dict:
+    _io.discard_dicom_upload(session)
+    return {}
+
+
+@method("export.options")
+def _export_options(session: Session) -> dict:
+    from ._export import export_options  # noqa: PLC0415
+
+    return export_options(session)
+
+
+@method("export.bundle")
+def _export_bundle(
+    session: Session,
+    kind: str,
+    parts: Optional[list] = None,
+    doses: Optional[list] = None,
+    options: Optional[dict] = None,
+    basename: Optional[str] = None,
+) -> dict:
+    from ._export import export_bundle  # noqa: PLC0415
+
+    selection = {"kind": kind, "parts": parts or [], "doses": doses, "options": options or {}}
+    return export_bundle(session, selection, basename)
 
 
 @method("export.save")

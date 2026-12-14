@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import sys
 from typing import Optional
 
-from PySide6.QtWidgets import QApplication, QMainWindow, QWidget
+from PySide6.QtWidgets import QMainWindow, QWidget
+
+from pyRadPlan.gui.apps import _get_application
 
 from pyRadPlan.result import Sequence
 from pyRadPlan.stf import SteeringInformation, validate_stf
@@ -87,7 +88,7 @@ def _launch_sequence_window(sequence: Sequence, stf: Optional[SteeringInformatio
     if not isinstance(sequence, Sequence) or not sequence.beams:
         raise ValueError("No sequencing data to visualize.")
 
-    app = QApplication.instance() or QApplication(sys.argv)
+    app = _get_application()
 
     if stf is not None:
         stf = validate_stf(stf)

@@ -128,6 +128,22 @@ def test_dicom_import_warns_without_ct_series(qapp, monkeypatch):
     assert warned
 
 
+def test_dicom_import_warns_about_a_missing_decoder(qapp, monkeypatch):
+    """Compressed DICOM without the 'dicom-codecs' extra: a warning saying what to install."""
+    from pyRadPlan.app import PreconditionError
+    from pyRadPlan.gui.widgets.workflow import _workflow_widget as wf
+
+    w = WorkflowWidget(WorkspaceManager())
+    warned = []
+    monkeypatch.setattr(wf.QMessageBox, "warning", lambda *a: warned.append(a))
+
+    message = "Install the decoder of pyRadPlan's 'dicom-codecs' extra (pip install \"pyRadPlan[dicom-codecs]\")"
+    assert w._explain_dicom_error(PreconditionError(message, "dicom_decoder_missing"))
+    assert warned and warned[0][2] == message
+    assert not w._explain_dicom_error(RuntimeError("other"))
+    assert not w._explain_dicom_error(PreconditionError("busy", "busy"))
+
+
 # --------------------------------------------------------------------------
 # Routing / merge helpers
 # --------------------------------------------------------------------------

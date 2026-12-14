@@ -47,6 +47,30 @@ for one structure yields their union. Note that an inner contour is therefore *a
 than punched out: ring-shaped structures defined by an outer plus an inner contour are not
 currently hollowed.
 
+Exporting a patient from the GUI
+--------------------------------
+
+Both GUIs (the desktop application and the web version) export the loaded patient with
+**Export…** in the last column of the workflow panel. It asks what to export, then which parts:
+
+* **DICOM**: the CT series, the structure set (RTSTRUCT contours or SEG masks), the RT (Ion)
+  Plan of the active result and the doses (RTDOSE, physical and RBE-weighted), written together
+  so that they reference each other. Doses of another result go to a subfolder of their own.
+  Options add DVHs to the RTDOSE files and anonymize the patient. The RT plan of an ion
+  plan needs the spot weights of an optimized result. Left out, the CT is not written but
+  still gives the other files its geometry and DICOM identifiers (patient, study, frame of
+  reference), so that they match a CT exported before; a structure set then references the
+  CT series the CT was imported from.
+* **Binary images**: ``ct.<ext>``, one binary mask per structure in ``masks/`` and one image
+  per dose in ``doses/``, as NIfTI, NRRD or MetaImage. Import Binary Patient reads such a
+  folder back. Not available in the web version, which cannot write image files.
+* **Workspace**: the chosen pyRadPlan objects (CT, structures and objectives, plan, steering
+  information and dose influence, results) in one HDF5 or pickle file.
+
+File > Export DICOM… and File > Export Binary… open the second step directly, and File > Save
+Workspace… saves the whole workspace without asking. The desktop application writes into a
+folder or file you choose; the web version downloads one zip archive (a file for a workspace).
+
 The CT object
 -------------
 
