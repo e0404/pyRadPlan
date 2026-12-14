@@ -221,7 +221,7 @@ type FieldDescriptor = {
   name: string;            // key in `values`; dot path inside groups ("setup.sd")
   label: string;           // AlgorithmParameterMetadata.label, else name.replace("_"," ").capitalize()
   type: "bool" | "int" | "float" | "str" | "choice" | "number_list" | "json" | "group"
-      | "color" | "image_ref";
+      | "color" | "image_ref" | "voi_ref";
   default?: unknown;       // JSON value of the model default
   nullable?: boolean;      // Optional[...]: null allowed ("None" / indeterminate checkbox)
   editable?: boolean;      // default true
@@ -499,12 +499,12 @@ advanced), `dose_convention` (choice, advanced), `bixel_width` (0.1..100 mm),
 | `tissue.schema` | read, may load base data | `{bio_model?, machine?, engine?}` (default: the plan's) | `{models: [{label: "Generic" \| "LEM" \| "MKM" \| "mMKM", fields: FieldDescriptor[]}], reference_radiations: Choice[], picks: [{id, kind: "base_data" \| "preset", label, group, exact: boolean, model, values, description}], option_label}` |
 | `tissue.evaluate` | read, may load base data | `{rows: [{structure, tissue: TissueDraft}], op?: "none" \| "derive" \| "match" \| "relabel" \| "apply_pick", pick?: string, targets?: string[], edited?: {structure, field}}` | `{rows: [{structure, tissue: TissueDraft, issues: Issue[], comparison: {closest_class, matched, provenance_fix, parameters: [{name, declared, value, matches}]} \| null, pick: string \| null, sources: Record<string, "explicit" \| "published" \| "estimated" \| "base_data" \| "default" \| "derived">}], notes: string[], can_match: boolean, can_relabel: string[], can_derive: boolean}`; nothing is written; `edited` triggers the live re-derivation of α_x / β_x for MKM rows ; `pick` is the id of the `tissue.schema` pick the row's tissue corresponds to (null if none), see amendment 24 |
 | `tissue.apply` | write | `{rows: [{structure: string \| number, tissue}], apply_anyway?: boolean}` | `{state}`; same error gate as `cst.update_structure` |
-| `objectives.catalog` | read | – | `{objectives: [{name, scenario_aware, parameters: FieldDescriptor[], robustness: Choice[]}], quantities: Choice[], robustness: Choice[], default_by_type: {TARGET: "Squared Deviation", "*": "Squared Overdosing"}, reference_images: Choice[]}`; parameter descriptors carry bounds, `unit` ("%" for relative volumes) or `unit_from: "quantity"` for dose references, `f_diff` as a choice, `d_ref` of Squared Mimicking as `image_ref`; `reference_images` are the full quantities of all results by their component keys; objectives that are created in code (`Objective.selectable` false, e.g. the outcome objectives) are not listed, and a frontend shows such an objective of a structure with its type locked |
+| `objectives.catalog` | read | – | `{objectives: [{name, scenario_aware, parameters: FieldDescriptor[], robustness: Choice[], quantities: string[]}], quantities: Choice[], robustness: Choice[], default_by_type: {TARGET: "Squared Deviation", "*": "Squared Overdosing"}, reference_images: Choice[]}`; parameter descriptors carry bounds, `unit` ("%" for relative volumes) or `unit_from: "quantity"` for dose references, `f_diff` as a choice, `d_ref` of Squared Mimicking as `image_ref`, a parameter naming a structure (`risk_voi_name` of the POLO objectives) as `voi_ref`: its value is the name, and it has no choices, since a frontend lists the structures it shows; `reference_images` are the full quantities of all results by their component keys; objectives that are created in code (`Objective.selectable` false, e.g. the outcome objectives) are not listed, and a frontend shows such an objective of a structure with its type locked |
 | `objectives.add` | write | `{structure: string \| number}` | `{state, structure: StructureDetail}`; default type by VOI type, quantity shared by the existing objectives if they agree |
 | `objectives.update` | write | `{structure: string \| number, index, changes: {priority?, quantity?, robustness?, parameters?: Record<string, unknown>}}` | `{state, structure}` |
 | `objectives.change_type` | write | `{structure: string \| number, index, name}` | `{state, structure}`; keeps priority and an allowed robustness, resets quantity and parameters (Qt rule); a `ValidationError` on `name` if the objective or the new type is created in code |
 | `objectives.remove` | write | `{structure: string \| number, index}` | `{state, structure}` |
-| `objectives.set_quantity_all` | write | `{quantity}` | `{state}` |
+| `objectives.set_quantity_all` | write | `{quantity}` | `{state}`; objectives that do not accept the quantity keep theirs; a `ValueError` if none accepts it |
 
 ```ts
 type TissueDraft = {model: "Generic" | "LEM" | "MKM" | "mMKM";
@@ -940,3 +940,11 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
 
     In the browser the binary kind is unavailable (no SimpleITK `WriteImage`); DICOM and
     workspace exports work.
+34. 2026-12-10 (objective quantities): **added** `objectives.catalog` objective entries carry
+    `quantities`, the identifiers of the quantities the objective accepts
+    (`Objective.compatible_quantities`): the POLO objectives only their POLO quantity, the other
+    objectives every quantity except `polo` and `linear_polo`, which need a risk structure only
+    the POLO objectives provide. A frontend offers only these in the objective's quantity combo
+    (plus its current quantity); without the field, every quantity. `objectives.update` rejects
+    an incompatible quantity with a `ValidationError` on `quantity`, and
+    `objectives.set_quantity_all` leaves objectives that do not accept the quantity unchanged.

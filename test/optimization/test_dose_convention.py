@@ -144,7 +144,9 @@ def test_total_normalization_follows_quantity_fraction_scaling(proton_case, quan
     assert cst.vois[0].objectives[0].d_max == pytest.approx(6.0)
 
 
-@pytest.mark.parametrize("identifier", sorted(QUANTITIES))
+@pytest.mark.parametrize(
+    "identifier", sorted(q for q in QUANTITIES if SquaredOverdosing.accepts_quantity(q))
+)
 def test_normalization_inverts_result_scaling(identifier):
     """A total-course reference normalized to one fraction reports back as itself."""
     obj = SquaredOverdosing(d_max=6.0, quantity=identifier).normalize_to_fraction_num(30)

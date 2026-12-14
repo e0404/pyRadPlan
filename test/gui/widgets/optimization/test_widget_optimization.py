@@ -231,6 +231,36 @@ def test_change_quantity_writes_through(qapp, tg119):
     assert _objectives(ws.cst.vois[voi_idx])[0].quantity == new_quantity
 
 
+def test_quantity_combo_offers_only_compatible_quantities(qapp, tg119):
+    from pyRadPlan.optimization.objectives import NTCPPOLO
+
+    ct, cst = tg119
+    ws = WorkspaceManager()
+    widget = OptimizationWidget(workspace=ws)
+    ws.set_many(ct=ct, cst=cst)
+
+    voi_idx = next(i for i, v in enumerate(ws.cst.vois) if _objectives(v))
+    generic = _objectives(ws.cst.vois[voi_idx])[0]
+    cst2 = ws.cst
+    cst2.vois[voi_idx].objectives = [generic, NTCPPOLO(risk_voi_name="Core")]
+    ws.cst = cst2
+
+    rows = [
+        (v, o)
+        for v, voi in enumerate(widget._ws.cst.vois)
+        for o in range(len(widget._iter_objectives(voi)))
+    ]
+
+    def offered(obj_idx):
+        row = rows.index((voi_idx, obj_idx))
+        cmb = widget._table.cellWidget(row, OptimizationWidget._COL_QUANTITY)
+        return [cmb.itemData(i) for i in range(cmb.count())]
+
+    assert "physical_dose" in offered(0)
+    assert not {"polo", "linear_polo"} & set(offered(0))
+    assert offered(1) == ["polo"]
+
+
 def _robustness_combo(widget, voi_idx, obj_idx=0):
     """Robustness combo box of the *obj_idx*-th objective row of VOI *voi_idx*."""
     rows = [
@@ -400,7 +430,7 @@ def test_new_objectives_follow_the_shared_quantity(qapp, tg119):
 
 
 def _image_reference_combos(widget):
-    """All image-reference dropdowns in the parameters column."""
+    """All dropdowns in the parameters column (image and VOI references)."""
     combos = []
     for row in range(widget._table.rowCount()):
         cell = widget._table.cellWidget(row, OptimizationWidget._COL_PARAMS)
@@ -472,6 +502,28 @@ def test_image_reference_accepts_imported_dose(mimicking_workspace):
     d_ref = _objectives(ws.cst.vois[voi_idx])[-1].d_ref
     assert d_ref is ws.results["measured"].quantities["physical_dose"].values
     assert d_ref.GetSize() == (8, 8, 8)
+
+
+def test_voi_reference_param_selects_structure(qapp, tg119):
+    ct, cst = tg119
+    ws = WorkspaceManager()
+    widget = OptimizationWidget(workspace=ws)
+
+    voi_idx = next(i for i, v in enumerate(cst.vois) if v.name == "BODY")
+    cst.vois[voi_idx].objectives = [get_objective("NTCP POLO")]
+    ws.set_many(ct=ct, cst=cst)
+
+    # the default risk structure is not part of TG119, so it is shown as missing
+    cmb = _image_reference_combos(widget)[0]
+    assert cmb.itemText(0) == "Ventricles_4mm (not in structures)"
+    assert cmb.findText("Core") > 0
+
+    cmb.setCurrentIndex(cmb.findText("Core"))
+    assert _objectives(ws.cst.vois[voi_idx])[0].risk_voi_name == "Core"
+
+    cmb = _image_reference_combos(widget)[0]
+    assert cmb.currentText() == "Core"
+    assert cmb.findText("Ventricles_4mm (not in structures)") < 0
 
 
 def _tg119_dose_image(ct):

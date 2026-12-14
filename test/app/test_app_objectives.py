@@ -60,6 +60,34 @@ def test_add_update_change_type_remove(loaded):
     assert loaded.call("objectives.remove", {"structure": "Core", "index": 99})["error"]
 
 
+def test_voi_reference_parameter(loaded):
+    catalog = loaded.ok("objectives.catalog")["result"]
+    by_name = {o["name"]: o for o in catalog["objectives"]}
+    for name in ("NTCP POLO", "Hellinger POLO", "LogSumExp ConvPOLO", "Hellinger ConvPOLO"):
+        risk = {p["name"]: p for p in by_name[name]["parameters"]}["risk_voi_name"]
+        assert risk["type"] == "voi_ref" and risk["default"] == "Ventricles_4mm"
+        assert "choices" not in risk
+
+    index = loaded.ok("objectives.add", {"structure": "BODY"})["result"]["structure"][
+        "objectives"
+    ][-1]["index"]
+    polo = loaded.ok(
+        "objectives.change_type", {"structure": "BODY", "index": index, "name": "NTCP POLO"}
+    )["result"]["structure"]["objectives"][index]
+    assert polo["parameters"]["risk_voi_name"] == "Ventricles_4mm"
+
+    changes = {"parameters": {"risk_voi_name": "Core"}}
+    updated = loaded.ok(
+        "objectives.update", {"structure": "BODY", "index": index, "changes": changes}
+    )["result"]["structure"]["objectives"][index]
+    assert updated["parameters"]["risk_voi_name"] == "Core"
+
+    bad = {"structure": "BODY", "index": index, "changes": {"parameters": {"risk_voi_name": 3}}}
+    error = loaded.call("objectives.update", bad)["error"]
+    assert error["type"] == "ValidationError"
+    assert _objectives(loaded, "BODY")[index]["parameters"]["risk_voi_name"] == "Core"
+
+
 def test_set_quantity_all(loaded):
     loaded.ok("objectives.set_quantity_all", {"quantity": "rbe_x_dose"})
     structures = loaded.ok("cst.get")["result"]["structures"]
@@ -67,6 +95,62 @@ def test_set_quantity_all(loaded):
     assert loaded.call("objectives.set_quantity_all", {"quantity": "nope"})["error"]
     structures = loaded.ok("cst.get")["result"]["structures"]
     assert {o["quantity"] for s in structures for o in s["objectives"]} == {"rbe_x_dose"}
+
+
+def _add_ntcp_polo(client, structure):
+    index = client.ok("objectives.add", {"structure": structure})["result"]["structure"][
+        "objectives"
+    ][-1]["index"]
+    client.ok(
+        "objectives.change_type", {"structure": structure, "index": index, "name": "NTCP POLO"}
+    )
+    return index
+
+
+def test_catalog_lists_the_quantities_each_objective_accepts(loaded):
+    catalog = loaded.ok("objectives.catalog")["result"]
+    by_name = {o["name"]: o["quantities"] for o in catalog["objectives"]}
+    assert by_name["NTCP POLO"] == ["polo"] and by_name["Hellinger POLO"] == ["polo"]
+    assert by_name["LogSumExp ConvPOLO"] == ["linear_polo"]
+    assert by_name["Hellinger ConvPOLO"] == ["linear_polo"]
+    generic = by_name["Squared Deviation"]
+    assert "rbe_x_dose" in generic and not {"polo", "linear_polo"} & set(generic)
+
+
+def test_an_incompatible_quantity_is_rejected(loaded):
+    index = _objectives(loaded, "Core")[0]["index"]
+    bad = {"structure": "Core", "index": index, "changes": {"quantity": "polo"}}
+    error = loaded.call("objectives.update", bad)["error"]
+    assert error["type"] == "ValidationError" and error["details"][0]["field"].endswith("quantity")
+    assert _objectives(loaded, "Core")[index]["quantity"] == "physical_dose"
+
+
+def test_set_quantity_all_keeps_the_quantity_of_objectives_that_cannot_use_it(loaded):
+    polo = _add_ntcp_polo(loaded, "BODY")
+    loaded.ok("objectives.set_quantity_all", {"quantity": "rbe_x_dose"})
+    structures = loaded.ok("cst.get")["result"]["structures"]
+    quantities = {
+        (s["name"], o["index"]): o["quantity"] for s in structures for o in s["objectives"]
+    }
+    assert quantities.pop(("BODY", polo)) == "polo"
+    assert set(quantities.values()) == {"rbe_x_dose"}
+
+    error = loaded.call("objectives.set_quantity_all", {"quantity": "linear_polo"})["error"]
+    assert "None of the objectives" in error["message"]
+
+
+def test_add_does_not_take_over_a_shared_quantity_it_cannot_use(loaded):
+    for structure in loaded.ok("cst.get")["result"]["structures"]:
+        for objective in structure["objectives"]:
+            request = {
+                "structure": structure["name"],
+                "index": objective["index"],
+                "name": "NTCP POLO",
+            }
+            loaded.ok("objectives.change_type", request)
+    added = loaded.ok("objectives.add", {"structure": "Core"})["result"]["structure"]
+    new = added["objectives"][-1]
+    assert new["name"] == "Squared Overdosing" and new["quantity"] == "physical_dose"
 
 
 def _twin_session():
