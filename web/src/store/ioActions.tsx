@@ -9,6 +9,7 @@ import type { BaseDataKind, BaseDataAddResult, ExportKind, ExportKindSpec, Expor
 import { exportFormats, feature, isImageFile, loadAccept, structureFormatOf, unavailableImport } from "../components/io/capabilities";
 import { describeDownload, downloadFile } from "../components/io/download";
 import { askImportDicom, askLocalFolder } from "../components/io/DicomImportDialog";
+import { askImportVoxelplan, askVoxelplanFiles } from "../components/io/VoxelplanImportDialog";
 import { askExportKind, askExportParts } from "../components/io/ExportDialogs";
 import { askImportImage } from "../components/io/ImportImageDialog";
 import { canSave } from "../components/io/menuModel";
@@ -19,8 +20,15 @@ import { log, storeInternals, useApp, type LogEntry } from "./appStore";
 import { bumpBaseData, useIo, type LogThreshold } from "./ioStore";
 import { resolvePendingChanges } from "./pendingChanges";
 import { setUiMode, type UiMode } from "./uiMode";
+import { useMemory } from "./memoryStore";
 
 const { call, reportError } = storeInternals;
+
+/** These are capacity hints; the worker supplies fresh allocator use at import time. */
+function importMemoryHints() {
+  const device = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  return { probe_bytes: useMemory.getState().probeBytes, device_bytes: device ? device * 1024 ** 3 : null };
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -83,6 +91,10 @@ export async function loadFile(file: File): Promise<boolean> {
   const { info, state } = useApp.getState();
   let kind: LoadKind | undefined;
   let name: string | undefined;
+  if (/\.(pln|hed)$/i.test(file.name)) {
+    await showInfo("Voxelplan / KonRad", "Use Load Folder to select this file together with its CT, structure and plan files.");
+    return false;
+  }
   if (/\.dcm$/i.test(file.name)) {
     await showWarning("Load", "DICOM data is imported as a folder: use Load Folder and choose the folder with the CT slices.", "dicom-file-warning");
     return false;
@@ -214,12 +226,56 @@ export async function loadDicomFolder(files: File[]): Promise<boolean> {
   });
 }
 
+/** Local Voxelplan files bypass the byte-array upload path entirely. */
+export async function loadVoxelplanFolder(files: File[]): Promise<boolean | null> {
+  const { backend, info } = useApp.getState();
+  if (!backend?.mountFiles || !backend.unmountFiles || !info?.methods?.includes("data.voxelplan_files")) return null;
+  const classified = await runIo("Checking folder file types", () => call("data.voxelplan_files", {
+    files: files.map((f) => ({ name: f.webkitRelativePath || f.name, size: f.size })),
+  }));
+  if (!classified.ok) return false;
+  if (!classified.value.files.length) return null;
+  const selected = await askVoxelplanFiles(classified.value);
+  if (!selected) return false;
+  let directory: string | null = null;
+  try {
+    const scan = await runIo("Scanning Voxelplan headers", async () => {
+      directory = await backend.mountFiles!(selected.map((index) => files[index]!));
+      return call("data.scan_voxelplan", { directory });
+    });
+    if (!scan.ok) return false;
+    if (!scan.value.patients.length) {
+      await showWarning("Voxelplan / KonRad", "No patient found in the selected files.");
+      return false;
+    }
+    const budget = await call("data.voxelplan_memory", { memory_context: importMemoryHints() });
+    const selection = await askImportVoxelplan(scan.value, budget);
+    if (!selection) return false;
+    return await storeInternals.run("Importing Voxelplan", "data.import_voxelplan", { selection, memory_context: importMemoryHints() }, "data");
+  } finally {
+    try { await call("data.discard_voxelplan", {}); }
+    finally { if (directory) await backend.unmountFiles(directory); }
+  }
+}
+
 let localFolderNoticeShown = false;
 
 /**
- * The File menu / Load Folder button: folder chooser, then {@link loadDicomFolder}. The first time
- * in a tab, a note says that the files stay in the browser before the browser asks to "upload"
- * them (its own wording for letting the page read a folder).
+ * Whether a chosen folder holds DICOM, as the desktop's `folder_kind` decides: a `.dcm` file or
+ * a file with the DICOM preamble. Only the first 132 bytes of each file are read.
+ */
+export async function folderHasDicom(files: File[]): Promise<boolean> {
+  const visible = files.filter((f) => !f.name.startsWith("."));
+  if (visible.some((f) => /\.dcm$/i.test(f.name))) return true;
+  for (const file of visible) {
+    if (isDicomBytes(new Uint8Array(await file.slice(0, 132).arrayBuffer()))) return true;
+  }
+  return false;
+}
+
+/**
+ * Explain local access before the first picker, then import the folder by the desktop's priority:
+ * DICOM, else Voxelplan / KonRad (classified by file names before any bytes are read).
  */
 export async function chooseAndLoadFolder(): Promise<boolean> {
   let files: File[];
@@ -231,7 +287,14 @@ export async function chooseAndLoadFolder(): Promise<boolean> {
     localFolderNoticeShown = true;
     files = await picked.files;
   }
-  return files.length ? loadDicomFolder(files) : false;
+  if (!files.length) return false;
+  try {
+    if (await folderHasDicom(files)) return await loadDicomFolder(files);
+    return (await loadVoxelplanFolder(files)) ?? (await loadDicomFolder(files));
+  } catch (error) {
+    reportError("Load Folder", error);
+    return false;
+  }
 }
 
 /** Qt `_on_load_dij` after the file dialog. */

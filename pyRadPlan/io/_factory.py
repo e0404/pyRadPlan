@@ -22,6 +22,10 @@ EXPORTERS: dict[str, Type[BaseExporter]] = {}
 #: Map of file extensions (lower case, with dot) to format keys, built on registration.
 _EXTENSION_MAP: dict[str, str] = {}
 
+#: Formats a directory is tried for first, in this order, by :func:`detect_format`; further
+#: formats follow in the order of their registration.
+DIRECTORY_PRIORITY: tuple[str, ...] = ("dcm", "voxelplan")
+
 #: Default format used by :func:`save_data` when none can be inferred.
 #: Change this single constant to switch the default export format.
 DEFAULT_SAVE_FORMAT = "mat"
@@ -129,7 +133,9 @@ def detect_format(path: os.PathLike) -> str:
     path = os.fspath(path)
 
     if os.path.isdir(path):
-        for fmt, importer_cls in IMPORTERS.items():
+        rank = {fmt: i for i, fmt in enumerate(DIRECTORY_PRIORITY)}
+        ordered = sorted(IMPORTERS.items(), key=lambda item: rank.get(item[0], len(rank)))
+        for fmt, importer_cls in ordered:
             if importer_cls.handles_directory(path):
                 return fmt
         raise ValueError(f"Could not detect a supported format in directory: {path}")

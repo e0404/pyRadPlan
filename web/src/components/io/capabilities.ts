@@ -55,7 +55,7 @@ export function structureFormatOf(format: ExportFormat): "rtstruct" | "seg" | "l
   return /\bseg\b/i.test(format.label) ? "seg" : "rtstruct";
 }
 
-export const FOLDER_IMPORT_TIP = "Import a folder of DICOM data (CT series, structure set and dose). The files are read locally in this browser; nothing is sent to a server.";
+export const FOLDER_IMPORT_TIP = "Import a DICOM or Voxelplan / KonRad folder. The files are read locally in this browser; nothing is sent to a server.";
 
 export const LOAD_FILE_TIP = "Load a patient file (.mat, .npz, .h5). It is read locally in this browser; nothing is sent to a server.";
 

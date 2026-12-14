@@ -97,7 +97,7 @@ export const LOCAL_READ_NOTE = "The files were read locally in this browser tab.
 function LocalFolderView(props: { pick: () => Promise<File[]>; close: (value: PickedFolder | null) => void; isTop: () => boolean }) {
   return (
     <Dialog
-      title="Load DICOM Folder"
+      title="Load Folder"
       testId="local-folder-notice"
       onClose={() => props.isTop() && props.close(null)}
       buttons={
@@ -113,7 +113,7 @@ function LocalFolderView(props: { pick: () => Promise<File[]>; close: (value: Pi
       }
     >
       <p>
-        The DICOM files are loaded <b>locally into this browser tab</b>. They stay on your computer: nothing is sent to a server.
+        Imported files and folders are read <b>locally in this browser tab</b>. They stay on your computer: nothing is sent to a server or uploaded to a remote location.
       </p>
       <p className="dim">
         Your browser will next ask whether to &ldquo;upload&rdquo; the folder to this site. That is the browser&rsquo;s wording for letting this page read

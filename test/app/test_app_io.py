@@ -9,6 +9,21 @@ import SimpleITK as sitk
 from pyRadPlan.app._io import EXPORT_FORMATS
 
 
+def test_load_path_keeps_decoder_precondition_with_warning_collection(monkeypatch, tmp_path):
+    from pyRadPlan import io as patient_io
+    from pyRadPlan.app import PreconditionError
+    from pyRadPlan.app._io import load_path_data
+    from pyRadPlan.io.dicom import DicomDecoderMissingError
+
+    def missing_decoder(path):
+        raise DicomDecoderMissingError("Install the dicom-codecs extra")
+
+    monkeypatch.setattr(patient_io, "load_data", missing_decoder)
+    with pytest.raises(PreconditionError, match="dicom-codecs") as caught:
+        load_path_data(tmp_path / "CT.dcm")
+    assert caught.value.code == "dicom_decoder_missing"
+
+
 def _save(client, params):
     response = client.ok("export.save", params)
     result = response["result"]

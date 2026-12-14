@@ -141,8 +141,8 @@ class FileMenu(QMenu):
 
         self._act_load_folder = self.addAction("Load Folder…")
         self._act_load_folder.setToolTip(
-            "Import a folder of DICOM data, or a folder of image files "
-            "(CT + binary structure masks)"
+            "Import a folder of DICOM data, of Voxelplan / KonRad data, or of image files "
+            "(CT + binary structure masks); DICOM is tried first, then Voxelplan"
         )
         self._act_load_folder.triggered.connect(self._wf.load_folder)
 

@@ -940,3 +940,27 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
 
     In the browser the binary kind is unavailable (no SimpleITK `WriteImage`); DICOM and
     workspace exports work.
+
+34. 2026-12-11 (Voxelplan browser prototype): added local-folder methods using the shared
+    importer and allocation policy in `pyRadPlan.app._voxelplan_browser`.
+
+    | Method | Params | Result |
+    |---|---|---|
+    | `data.voxelplan_files` | `{files: [{name, size}]}` (metadata only) | `{files: [{index, name, size, kind, patient, default, blocked}], ignored, large_bytes}` |
+    | `data.scan_voxelplan` | `{directory}` (worker-local mount) | Shared Voxelplan catalog; keeps the importer on the session |
+    | `data.voxelplan_memory` | `{memory_context?}` | `{budget_bytes, basis: "allocator" / "heap" / "fallback", used_bytes, capacity_bytes, reserve_bytes}`; displays estimated additional import headroom |
+    | `data.import_voxelplan` | `{selection, memory_context?}` (selection: patient, series, plan, structures, constraints, load_plan, load_dij, doses, isocenter) | Updated session state; checks catalog selections and estimated memory before loading |
+    | `data.discard_voxelplan` | `{}` | `{}`; drops session references |
+
+    Pyodide's optional `Backend.mountFiles` / `unmountFiles` use worker-local `browser.mount`
+    and `browser.unmount` requests. File objects travel by structured clone, outside the
+    JSON/NDArray codec, and WORKERFS exposes them read-only. These are transport operations,
+    not Python protocol methods. The frontend owns the mount for the scan/dialog/import
+    lifetime and unmounts in `finally`, including cancellation and failures.
+
+    `memory_context` carries browser hints `probe_bytes` and `device_bytes` (nullable).
+    Immediately before memory checks or import, the worker overwrites `heap_used_bytes`,
+    `heap_limit_bytes` and `allocator_measured` with fresh runtime counters. The Python policy
+    reserves 15% of estimated capacity (at least 256 MiB) and avoids charging existing session
+    arrays twice. Capacity hints are not measurements of free physical RAM; runtime counters
+    unavailable to a non-browser caller trigger a conservative 1 GiB fallback.

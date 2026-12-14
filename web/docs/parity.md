@@ -48,6 +48,38 @@ carries for them stay in the plan. What is still Qt-only logic is listed in
 `docs/development/app_layer.md` ("Known gaps"): mainly the per-field dirty snapshot of the plan
 form, which the web ports in `planModel.ts`.
 
+Voxelplan / KonRad folder import is available as a browser prototype through Load Folder
+with the Pyodide backend. As in Qt, DICOM takes priority: a folder with a `.dcm` file or a file
+with the DICOM preamble is imported as DICOM. A file checklist uses the shared filename classifier and offers
+only formats used by this import flow (reports, backups and nested folders are ignored).
+Files at least 128 MiB and all `.dij` / `.dij.info` files start unchecked. Selected files are
+mounted read-only through WORKERFS; their contents are read on demand, not uploaded or copied
+wholesale into MEMFS. CT, structures, plan/steering and optional doses/full matrices use the
+same app-layer importer as Qt. Doses, structures and full matrices require explicit selection.
+Mounted files are released after cancellation, success or failure.
+
+The prototype refuses oversized text metadata and estimates decoded array/structure memory
+before import, counting only the chosen CT, structure source, plan and doses. The worker samples
+allocator usage immediately before import. The budget is the wasm32 heap ceiling constrained
+by the startup allocation probe and half the rounded device RAM (where reported), minus current
+allocator use and a reserve of 15% (at least 256 MiB). This credits reusable allocator space
+instead of treating the grown heap as entirely occupied. If the allocator API is unavailable,
+the heap size is used conservatively; missing runtime counters use a 1 GiB fallback.
+The dialog displays the current budget and the import refreshes it. Headers and their image
+payloads describe one allocation; unused available files
+do not contribute. Byte labelmaps are scanned in bounded chunks to count actual organ labels.
+Rejection messages show the contributing components. This is not a measurement of free tab memory
+or a guarantee against exhaustion. Large HDF5 datasets and gzip image dimensions are checked
+without materializing their payloads. An explicitly checked `.dij` can provide steering and
+isocenter samples without loading the complete matrix. With it unchecked, plan import may
+fall back to the plan target or lack steering. The prototype exposes fewer plan settings than
+Qt (no machine, radiation-mode or isocenter override); the mock backend does not mount files.
+Qt also routes a selected `.hed`/`.pln` to its folder; the browser directs these to Load Folder.
+
+Real worker regression: build the Pyodide wheels, then run `node e2e/voxelplan.mjs` in `web/`
+(set `PYTHON` to the native test interpreter). It checks defaults, cancellation/unmount,
+CT/contours, HDF5 dose, plan metadata reads and explicitly enabled full matrix import.
+
 ## Runtime checks behind the stubs
 
 What was checked, natively with the Pyodide SimpleITK shim on `sys.path`

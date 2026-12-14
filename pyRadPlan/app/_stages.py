@@ -279,6 +279,11 @@ def status_text(present: Iterable[str], tracker: StageTracker) -> str:
     return "Optimization result available"
 
 
+#: Key of the loaded data holding the user-facing notes of a load (warnings of the importer);
+#: the session reports them next to those of :func:`merge_loaded_data`.
+LOAD_NOTES_KEY = "load_notes"
+
+
 def merge_loaded_data(
     data: Mapping[str, Any],
     has_ct: bool,
