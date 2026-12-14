@@ -28,6 +28,7 @@ from ._profiles import running_in_pyodide
 from ._sequence_view import has_sequence, sequence_view
 from ._session_editors import SessionEditorsMixin
 from ._stages import (
+    LOAD_NOTES_KEY,
     StageTracker,
     available_actions,
     merge_loaded_data,
@@ -657,6 +658,7 @@ class Session(SessionEditorsMixin):
         payload, warnings = merge_loaded_data(
             data, ws.has("ct"), WORKSPACE_KEYS, ws.results, ws.active_result
         )
+        warnings = [*(data.get(LOAD_NOTES_KEY) or ()), *warnings]
         for message in warnings:
             self._warn(message)
         after = {**ws.snapshot(), **payload}
@@ -737,6 +739,16 @@ class Session(SessionEditorsMixin):
         from ._io import prepare_import_dicom  # noqa: PLC0415
 
         return prepare_import_dicom(self, **params)
+
+    def _prepare_scan_voxelplan(self, **params: Any) -> Operation:
+        from ._io import prepare_scan_voxelplan  # noqa: PLC0415
+
+        return prepare_scan_voxelplan(self, **params)
+
+    def _prepare_import_voxelplan(self, **params: Any) -> Operation:
+        from ._io import prepare_import_voxelplan  # noqa: PLC0415
+
+        return prepare_import_voxelplan(self, **params)
 
     def _prepare_load_phantom(self, name: str) -> Operation:
         from pyRadPlan.io import phantom_path  # noqa: PLC0415

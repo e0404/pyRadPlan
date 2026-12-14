@@ -8,9 +8,11 @@
  * stream back while a request runs.
  */
 import type { PyodideAPI } from "pyodide";
-import type { BackendEvent, WireRequest, WireResponse } from "../protocol";
+import type { BackendEvent, WireResponse } from "../protocol";
 import type { BootStatus } from "../backend";
-import type { MainToWorker, WorkerConfig, WorkerToMain } from "./messages";
+import type { MainToWorker, WorkerConfig, WorkerToMain, LocalFileRequest } from "./messages";
+import { LocalFiles } from "./localFiles";
+import { heapMemory } from "./heapMemory";
 import glueSource from "./glue.py?raw";
 import { OOM_FAILED_MESSAGE, isLibraryLoadFailure, isOutOfMemory } from "./outOfMemory";
 
@@ -57,6 +59,7 @@ let dispatchFn: ((req: string, buffers: Uint8Array[], emit: (json: string) => vo
 let interrupt: Int32Array | null = null;
 /** The loaded runtime (wasm memory size requests). */
 let runtime: PyodideAPI | null = null;
+const localFiles = new LocalFiles();
 
 interface PyodideModule {
   HEAPU8?: Uint8Array;
@@ -91,7 +94,7 @@ let booting: Promise<void> | null = null;
  * warning; the import that needs it fails later with an unrelated-looking error.
  */
 let sawOutOfMemory = false;
-const queue: WireRequest[] = [];
+const queue: LocalFileRequest[] = [];
 let running = false;
 
 function post(message: WorkerToMain, transfer: Transferable[] = []): void {
@@ -168,11 +171,31 @@ function errorResponse(id: number, err: unknown): WireResponse {
   return { id, ok: false, error: { type: e.name || "Error", message: e.message, traceback: e.stack } };
 }
 
-async function handle(request: WireRequest): Promise<void> {
+async function handle(request: LocalFileRequest): Promise<void> {
   try {
     if (booting) await booting;
     if (!dispatchFn) throw new Error("pyRadPlan is not loaded");
+    if (request.method === "browser.mount") {
+      const directory = localFiles.mount(runtime!, request.localFiles ?? []);
+      post({ type: "response", response: { id: request.id, ok: true, result: directory } });
+      return;
+    }
+    if (request.method === "browser.unmount") {
+      localFiles.unmount(runtime!, (request.params as { directory: string }).directory);
+      post({ type: "response", response: { id: request.id, ok: true, result: {} } });
+      return;
+    }
     if (interrupt) Atomics.store(interrupt, 0, 0);
+    if (["data.voxelplan_memory", "data.import_voxelplan"].includes(request.method)) {
+      const params = request.params as Record<string, unknown>;
+      const memory = heapMemory((runtime as unknown as { _module: PyodideModule })._module);
+      request = { ...request, params: { ...params, memory_context: {
+        ...(params.memory_context as object ?? {}),
+        heap_used_bytes: memory.heapUsedBytes,
+        heap_limit_bytes: memory.heapLimitBytes,
+        allocator_measured: memory.allocatorMeasured,
+      } } };
+    }
     const { buffers = [], ...rest } = request;
     const emit = (json: string) => post({ type: "event", event: JSON.parse(json) as BackendEvent });
     const proxy = (await dispatchFn(
@@ -223,8 +246,7 @@ ${e.stack ?? ""}`;
   } else if (msg.type === "memory") {
     // Size of the wasm heap; it only grows, so this is the peak so far.
     const module = (runtime as unknown as { _module?: PyodideModule } | null)?._module;
-    const heap = module?.HEAPU8;
-    post({ type: "memory", wasmBytes: heap ? heap.buffer.byteLength : null, libraries: module ? nativeLibraries(module) : null });
+    post({ type: "memory", ...heapMemory(module ?? null), libraries: module ? nativeLibraries(module) : null });
   } else if (msg.type === "request") {
     queue.push(msg.request);
     void pump();

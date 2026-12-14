@@ -286,7 +286,9 @@ def loaded_results(data: Mapping[str, Any]) -> tuple[dict[str, Any], Optional[st
 
     A session file brings its named results. Any other plan result becomes the active one
     (named :data:`DEFAULT_RESULT_NAME`); a dose without a plan result is kept as the result
-    :data:`IMPORTED_RESULT_NAME`. A session saved up to version 0.9, which holds snapshots
+    :data:`IMPORTED_RESULT_NAME`, next to a plan result as a result of its own. A ``doses``
+    mapping (name to image) adds one result per dose, and the first becomes the active one
+    if there is no plan result. A session saved up to version 0.9, which holds snapshots
     and imported doses inside one result, is split into separate results.
     """
     from pyRadPlan.result import validate_result  # noqa: PLC0415
@@ -295,10 +297,15 @@ def loaded_results(data: Mapping[str, Any]) -> tuple[dict[str, Any], Optional[st
     if isinstance(results, Mapping) and results:
         return dict(results), data.get("active_result")
     result = data.get("result")
+    if result is not None and is_legacy_result(data):
+        return _split_legacy_result(result, data.get(_LEGACY_TAGS_KEY) or ()), None
+    loaded: dict[str, Any] = {}
     if result is not None:
-        if is_legacy_result(data):
-            return _split_legacy_result(result, data.get(_LEGACY_TAGS_KEY) or ()), None
-        return {DEFAULT_RESULT_NAME: validate_result(result)}, None
+        loaded[DEFAULT_RESULT_NAME] = validate_result(result)
+    for name, image in (data.get("doses") or {}).items():
+        loaded[unique_result_name(name, loaded)] = {"physical_dose": image}
+    first_dose = next(iter(loaded)) if result is None and loaded else None
     if data.get("dose") is not None:
-        return {IMPORTED_RESULT_NAME: {"physical_dose": data["dose"]}}, None
-    return {}, None
+        name = unique_result_name(IMPORTED_RESULT_NAME, loaded)
+        loaded[name] = {"physical_dose": data["dose"]}
+    return loaded, first_dose

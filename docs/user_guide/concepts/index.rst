@@ -15,6 +15,7 @@ in :ref:`quickstart`.
     biological_models
     biological_base_data
     patient_data
+    voxelplan
     steering
     dose_calculation
     uncertainty

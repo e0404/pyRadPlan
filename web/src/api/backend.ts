@@ -34,6 +34,9 @@ export interface Backend {
   /** Ask the running computation to stop (best effort). */
   cancel(): boolean;
   readonly canCancel: boolean;
+  /** Read-only local files, mounted without materializing their contents (Pyodide only). */
+  mountFiles?(files: File[]): Promise<string>;
+  unmountFiles?(directory: string): Promise<void>;
   dispose(): void;
 }
 

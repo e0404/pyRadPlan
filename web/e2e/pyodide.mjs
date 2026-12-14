@@ -851,7 +851,7 @@ try {
       await tid("btn-load-folder").click();
       await tid("local-folder-notice").waitFor();
       const note = (await tid("local-folder-notice").textContent()) ?? "";
-      expect(/locally into this browser tab/.test(note) && /nothing is sent to a server/.test(note), "Load Folder first explains that the files stay in the browser");
+      expect(/locally in this browser tab/.test(note) && /nothing is sent to a server/.test(note), "Load Folder first explains that the files stay in the browser");
       await shot("local-folder-notice", tid("local-folder-notice"));
       await tid("local-folder-choose").click();
     }, dir);

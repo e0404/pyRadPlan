@@ -16,14 +16,20 @@ export interface WorkerConfig {
 
 export interface WorkerMemory {
   wasmBytes: number | null;
+  heapUsedBytes?: number | null;
+  heapLimitBytes?: number;
+  allocatorMeasured?: boolean;
   /** Native libraries loaded so far and the size of their WebAssembly (compiled code follows it). */
   libraries: { count: number; bytes: number } | null;
 }
 
 export type MainToWorker =
   | { type: "init"; config: WorkerConfig }
-  | { type: "request"; request: WireRequest }
+  | { type: "request"; request: LocalFileRequest }
   | { type: "memory" };
+
+/** File objects use structured clone, never the JSON/array codec. */
+export type LocalFileRequest = WireRequest & { localFiles?: File[] };
 
 export type WorkerToMain =
   | { type: "boot"; status: BootStatus }
