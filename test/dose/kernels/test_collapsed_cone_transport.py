@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from pyRadPlan.core.xp_utils import cupy_available, to_numpy
+from pyRadPlan.dose.engines.kernels import _collapsed_cone_transport
 from pyRadPlan.dose.engines.kernels._collapsed_cone_transport import transport
 
 
@@ -52,6 +53,20 @@ def _reference_transport(terma, rho, voxel_size, dirs, weights, att, origin=(0, 
             dose, terma, rho, voxel_size, origin, dirs[:, d], weights[:, d], att[:, d]
         )
     return dose
+
+
+def _one_minus_g(x):
+    """``1 - (1 - exp(-x)) / x``, from its alternating series where the difference cancels."""
+    x = np.asarray(x, dtype=np.float64)
+    small = x < 0.5
+    x_small = np.where(small, x, 0.0)
+    term = x_small / 2
+    series = np.zeros_like(x_small)
+    for k in range(2, 30):
+        series += term
+        term = -term * x_small / (k + 1)
+    x_large = np.where(small, 1.0, x)
+    return np.where(small, series, 1 + np.expm1(-x_large) / x_large)
 
 
 def _transport_direction(dose, terma, rho, s, origin, direction, weights, att):
@@ -124,15 +139,11 @@ def _transport_direction(dose, terma, rho, s, origin, direction, weights, att):
             # Ahnesjo's recursion: energy entering the voxel along the line (flow) and
             # released in it (source), deposited and attenuated over the step
             x = att[c] * dt
-            pos = x > 0
-            one_minus_e = np.zeros_like(x)
-            g = np.ones_like(x)
-            one_minus_e[pos] = -np.expm1(-x[pos])
-            g[pos] = one_minus_e[pos] / x[pos]
+            one_minus_g = _one_minus_g(x)
             source = t * weights[c]
             p = flow[valid, c]
-            deposit += p * g + source * (1 - g)
-            flow[valid, c] = p * (1 - one_minus_e) + source * one_minus_e
+            deposit += p * (1 - one_minus_g) + source * one_minus_g
+            flow[valid, c] = p * np.exp(-x) + source * -np.expm1(-x)
         flat_dose[ix] += deposit
 
 
@@ -232,6 +243,25 @@ def test_transport_heterogeneous_matches_reference(xp, device, heterogeneous_inp
     ref = _reference_transport(terma, rho, *kernel, origin=origin)
     dose = transport(
         xp.asarray(terma, device=device), xp.asarray(rho, device=device), *kernel, origin=origin
+    )
+    np.testing.assert_allclose(to_numpy(dose), ref, rtol=0, atol=1e-12 * ref.max())
+
+
+@pytest.mark.parametrize("chunk_elements", [1, 3000, 1 << 30])
+def test_transport_chunking_does_not_change_dose(
+    xp, device, heterogeneous_input, monkeypatch, chunk_elements
+):
+    """Computing the recursion coefficients for a few planes at a time gives the same dose."""
+    for name in ("_CHUNK_ELEMENTS_HOST", "_CHUNK_ELEMENTS_DEVICE"):
+        monkeypatch.setattr(_collapsed_cone_transport, name, chunk_elements)
+    terma, rho, *kernel = heterogeneous_input
+    terma = np.where(terma > 0.5 * terma.max(), terma, 0.0)
+    ref = _reference_transport(terma, rho, *kernel, origin=(5, -3, 7))
+    dose = transport(
+        xp.asarray(terma, device=device),
+        xp.asarray(rho, device=device),
+        *kernel,
+        origin=(5, -3, 7),
     )
     np.testing.assert_allclose(to_numpy(dose), ref, rtol=0, atol=1e-12 * ref.max())
 
@@ -338,3 +368,146 @@ def test_transport_axis_mirror_symmetry(axis):
     fwd = transport(terma, np.ones_like(terma), *args, direction, *kernel)
     bwd = transport(terma, np.ones_like(terma), *args, -direction, *kernel)
     np.testing.assert_allclose(bwd, np.flip(fwd, axis), rtol=0, atol=1e-15)
+
+
+@pytest.mark.parametrize(("precision", "rtol"), [("float64", 1e-12), ("float32", 2e-6)])
+@pytest.mark.parametrize("x", [1e-12, 1e-8, 1e-4, 5e-3, 5e-2])
+def test_transport_small_optical_depth_accuracy(xp, device, precision, rtol, x):
+    """A weakly attenuated source line keeps its relative accuracy at small optical depth."""
+    dtype = getattr(xp, precision)
+    terma = np.zeros((6, 2, 2))
+    terma[0, 0, 0] = 1
+    dose = transport(
+        xp.astype(xp.asarray(terma, device=device), dtype),
+        xp.astype(xp.asarray(np.ones_like(terma), device=device), dtype),
+        [1, 1, 1],
+        [[1.0], [0.0], [0.0]],
+        [[1.0]],
+        [[x]],
+    )
+    assert dose.dtype == dtype
+    # The source voxel deposits the fraction 1 - g of its source, the following voxels the
+    # fraction g of the flow, which is attenuated from voxel to voxel
+    one_minus_g = _one_minus_g(x)
+    flow = -np.expm1(-x) * np.exp(-x * np.arange(5))
+    expected = np.concatenate([[one_minus_g], flow * (1 - one_minus_g)])
+    dose = to_numpy(dose).astype(np.float64)
+    np.testing.assert_allclose(dose[:, 0, 0], expected, rtol=rtol, atol=0)
+    dose[:, 0, 0] = 0
+    assert not np.any(dose)
+
+
+@pytest.mark.parametrize(("precision", "rtol"), [("float64", 1e-11), ("float32", 1e-5)])
+def test_transport_low_density_relative_accuracy(xp, device, precision, rtol):
+    """The dose at very low density is accurate in every voxel, not only to the maximum dose."""
+    terma, rho, voxel_size, dirs, weights, att, origin = _case("low_density")
+    ref = _reference_transport(terma, rho, voxel_size, dirs, weights, att, origin)
+    dtype = getattr(xp, precision)
+    dose = transport(
+        xp.astype(xp.asarray(terma, device=device), dtype),
+        xp.astype(xp.asarray(rho, device=device), dtype),
+        voxel_size,
+        dirs,
+        weights,
+        att,
+        origin,
+    )
+    np.testing.assert_allclose(to_numpy(dose).astype(np.float64), ref, rtol=rtol, atol=0)
+
+
+def test_transport_analytic_line_with_void(xp, device):
+    """One source voxel and one direction along an axis follow the recursion along one line."""
+    dims = (20, 3, 3)
+    terma = np.zeros(dims)
+    terma[3, 1, 1] = 2
+    rho = np.ones(dims)
+    rho[9:] = 0.5
+    rho[14] = 0
+    step = 2.0
+    weights = [0.3, 0.1]
+    att = [0.4, 0.05]
+    dose = to_numpy(
+        transport(
+            xp.asarray(terma, device=device),
+            xp.asarray(rho, device=device),
+            [step, 1, 1],
+            [[1.0], [0.0], [0.0]],
+            [[w] for w in weights],
+            [[a] for a in att],
+        )
+    )
+
+    expected = np.zeros(dims[0])
+    for weight, a in zip(weights, att):
+        x = a * step * rho[:, 1, 1]
+        one_minus_g = _one_minus_g(x)
+        flow = 0.0
+        for i in range(3, dims[0]):
+            source = terma[i, 1, 1] * weight
+            expected[i] += flow * (1 - one_minus_g[i]) + source * one_minus_g[i]
+            flow = flow * np.exp(-x[i]) + source * -np.expm1(-x[i])
+    np.testing.assert_allclose(dose[:, 1, 1], expected, rtol=0, atol=1e-14 * expected.max())
+    dose[:, 1, 1] = 0
+    assert not np.any(dose)
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize("zero_attenuation", [False, True])
+def test_transport_vacuum_and_zero_attenuation_give_zero_dose(
+    xp, device, heterogeneous_input, precision, zero_attenuation
+):
+    """Without density or without attenuation nothing is deposited, and nothing is NaN."""
+    terma, rho, voxel_size, dirs, weights, att = heterogeneous_input
+    dtype = getattr(xp, precision)
+    if zero_attenuation:
+        att = np.zeros_like(att)
+    else:
+        rho = np.zeros_like(rho)
+    dose = transport(
+        xp.astype(xp.asarray(terma, device=device), dtype),
+        xp.astype(xp.asarray(rho, device=device), dtype),
+        voxel_size,
+        dirs,
+        weights,
+        att,
+    )
+    assert dose.dtype == dtype
+    assert not bool(xp.any(dose != 0))
+
+
+def test_transport_zero_attenuation_components_deposit_nothing(xp, device, heterogeneous_input):
+    """Components without attenuation pass their flow on and give a finite dose of zero."""
+    terma, rho, voxel_size, dirs, weights, att = heterogeneous_input
+    att = att.copy()
+    att[1] = 0
+    att[0, ::2] = 0
+    # Components with zero weight are left out of the transport altogether
+    weights_dropped = np.where(att == 0, 0, weights)
+    args = (xp.asarray(terma, device=device), xp.asarray(rho, device=device), voxel_size, dirs)
+    dose = to_numpy(transport(*args, weights, att))
+    expected = to_numpy(transport(*args, weights_dropped, att))
+    assert np.all(np.isfinite(dose))
+    assert np.any(dose > 0)
+    np.testing.assert_allclose(dose, expected, rtol=0, atol=1e-14 * expected.max())
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+def test_transport_nan_and_negative_density_is_void(xp, device, heterogeneous_input, precision):
+    """Voxels with NaN or negative density give the dose of voxels without density."""
+    terma, rho, *kernel = heterogeneous_input
+    dtype = getattr(xp, precision)
+    void = rho.copy()
+    void[2:5, 3:6, 2:5] = 0
+    invalid = rho.copy()
+    invalid[2:3, 3:6, 2:5] = np.nan
+    invalid[3:5, 3:6, 2:5] = -0.5
+    terma = xp.astype(xp.asarray(terma, device=device), dtype)
+
+    dose_void = to_numpy(
+        transport(terma, xp.astype(xp.asarray(void, device=device), dtype), *kernel)
+    )
+    dose_invalid = to_numpy(
+        transport(terma, xp.astype(xp.asarray(invalid, device=device), dtype), *kernel)
+    )
+    assert np.all(np.isfinite(dose_invalid))
+    np.testing.assert_array_equal(dose_invalid, dose_void)
