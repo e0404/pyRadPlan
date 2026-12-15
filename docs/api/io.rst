@@ -38,6 +38,15 @@ Format handlers
    MetaImageHandler
 
 
+Spectrum files
+--------------
+
+.. autosummary::
+   :toctree: generated/io/
+
+   read_egsnrc_spectrum
+
+
 Legacy formats (import only)
 ----------------------------
 

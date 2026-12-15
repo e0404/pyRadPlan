@@ -62,7 +62,7 @@ def test_locked_fields_are_rejected():
 def test_plan_options_list_the_registries(web_client):
     options = web_client.ok("plan.options")["result"]
     assert options["radiation_mode"] == "photons"
-    assert [c["value"] for c in options["engines"]] == ["SVDPB"]
+    assert [c["value"] for c in options["engines"]] == ["SVDPB", "CCC"]
     assert "Generic" in [c["value"] for c in options["machines"]]
     assert json.loads(options["default_bio_model"])["model"] == "none"
     assert {"nomScen", "wcScen"} <= {c["value"] for c in options["scenario_models"]}
@@ -139,6 +139,37 @@ def test_plan_set_validation_details(web_client):
     assert error["details"][0]["field"] == "problem.p_norm"
     error = web_client.call("plan.set", {"num_of_fractions": 0})["error"]
     assert error["type"] == "ValidationError" and error["details"]
+
+
+def test_ccc_kernel_settings_form_and_round_trip(web_client):
+    form = web_client.ok("plan.form", {"kind": "engine", "name": "CCC"})["result"]
+    fields = {f["name"]: f for f in form["fields"]}
+    assert not {"num_polar_angles", "kernel_file", "kernel_tilt"} & set(fields)
+    group = fields["kernel_settings"]
+    assert group["type"] == "group"
+    assert {f["name"]: f["default"] for f in group["fields"]} == {
+        "kernel_settings.database": None,
+        "kernel_settings.num_polar_angles": 12,
+        "kernel_settings.num_azimuthal_angles": 8,
+        "kernel_settings.num_scatter_exponentials": 1,
+        "kernel_settings.scatter_fit_radius": 200.0,
+        "kernel_settings.tilt": "beam",
+    }
+    assert fields["energy_spectrum"]["type"] == "json"
+
+    values = {
+        "kernel_settings": {"num_polar_angles": 6, "tilt": "ray"},
+        "energy_spectrum": {"energy": [1.0, 2.0], "fluence": [1.0, 0.5]},
+    }
+    web_client.ok("plan.set", {"engine": "CCC", "engine_config": {"values": values}})
+    detail = web_client.ok("plan.get", {"detail": True})["result"]
+    assert detail["engine_config"] == {"name": "CCC", "values": values}
+
+    error = web_client.call(
+        "plan.set", {"engine_config": {"values": {"kernel_settings": {"tilt": "bogus"}}}}
+    )["error"]
+    assert error["code"] == "invalid"
+    assert error["details"][0]["field"].endswith("kernel_settings.tilt")
 
 
 def test_plan_set_rejects_an_engine_of_another_mode(web_client):

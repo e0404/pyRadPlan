@@ -39,7 +39,7 @@ describe("mock backend, package A methods", () => {
     expect(v0).not.toHaveProperty("dose_convention");
 
     const photons = await req("plan.options", {});
-    expect(photons.engines.map((e) => e.value)).toEqual(["SVDPB"]);
+    expect(photons.engines.map((e) => e.value)).toEqual(["SVDPB", "CCC"]);
     expect(photons.solvers.find((s) => s.value === "ipopt")).toMatchObject({ enabled: false });
     expect(photons.fields.find((f) => f.name === "num_of_fractions")).toMatchObject({ min: 1, max: 1000, advanced: true });
     const carbon = await req("plan.options", { radiation_mode: "carbon", machine: "Generic", engine: "HongPB" });
