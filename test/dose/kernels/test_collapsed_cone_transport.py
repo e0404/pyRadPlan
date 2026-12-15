@@ -11,7 +11,8 @@ from pyRadPlan.dose.engines.kernels._collapsed_cone_transport import transport
 
 def _skip_unavailable(name):
     """Skip the test if the backend (or its GPU) is not available."""
-    module = pytest.importorskip("torch" if name.startswith("torch") else name)
+    modules = {"torch_cuda": "torch", "jax": "jax.numpy"}
+    module = pytest.importorskip(modules.get(name, name))
     if name == "cupy" and not cupy_available():
         pytest.skip("no CuPy with a CUDA device")
     if name == "torch_cuda" and not module.cuda.is_available():
@@ -19,10 +20,17 @@ def _skip_unavailable(name):
     return module
 
 
-@pytest.fixture(params=["numpy", "array_api_strict", "torch", "cupy", "torch_cuda"])
+@pytest.fixture(params=["numpy", "array_api_strict", "torch", "jax", "cupy", "torch_cuda"])
 def backend_name(request):
     _skip_unavailable(request.param)
-    return request.param
+    if request.param == "jax":
+        config = pytest.importorskip("jax").config
+        previous = config.jax_enable_x64
+        config.update("jax_enable_x64", True)
+        yield request.param
+        config.update("jax_enable_x64", previous)
+    else:
+        yield request.param
 
 
 @pytest.fixture
@@ -447,8 +455,9 @@ def test_transport_analytic_line_with_void(xp, device):
             expected[i] += flow * (1 - one_minus_g[i]) + source * one_minus_g[i]
             flow = flow * np.exp(-x[i]) + source * -np.expm1(-x[i])
     np.testing.assert_allclose(dose[:, 1, 1], expected, rtol=0, atol=1e-14 * expected.max())
-    dose[:, 1, 1] = 0
-    assert not np.any(dose)
+    off_line = np.array(dose)  # a copy, as the view of a JAX array is read-only
+    off_line[:, 1, 1] = 0
+    assert not np.any(off_line)
 
 
 @pytest.mark.parametrize("precision", ["float32", "float64"])

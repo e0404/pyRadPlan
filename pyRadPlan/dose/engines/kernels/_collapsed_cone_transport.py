@@ -2,7 +2,8 @@
 Collapsed cone convolution transport with Array API operations only.
 
 Port of the plane-sweep formulation of matRad's ``matRad_collapsedConeTransportBatched``; it
-runs unchanged on NumPy, CuPy, PyTorch and array-api-strict.
+runs unchanged on NumPy, CuPy, PyTorch and array-api-strict. JAX arrays are transported with
+NumPy on the host.
 
 References
 ----------
@@ -63,7 +64,9 @@ def transport(
     of the array operations of a sweep. The arrays may belong to any
     Array API namespace (NumPy, CuPy, PyTorch, array-api-strict); the dose is computed in
     the namespace and on the device of ``terma``, in its floating point precision
-    (double for other dtypes).
+    (double for other dtypes). JAX arrays are the exception: they are immutable and every new
+    slice shape is compiled, so they are transported with NumPy on the host and the dose is
+    returned on their device.
 
     Parameters
     ----------
@@ -93,6 +96,11 @@ def transport(
     xp = array_api_compat.array_namespace(terma, rho)
     if terma.ndim != 3 or tuple(terma.shape) != tuple(rho.shape):
         raise ValueError("TERMA and density must be 3D arrays of the same shape.")
+    if array_api_compat.is_jax_array(terma):
+        dose = transport(
+            to_numpy(terma), to_numpy(rho), voxel_size, dirs, weights, att, origin=origin
+        )
+        return xp.asarray(dose, device=array_api_compat.device(terma))
     dirs = np.asarray(dirs, dtype=np.float64).reshape(3, -1)
     weights = np.atleast_2d(np.asarray(weights, dtype=np.float64))
     att = np.atleast_2d(np.asarray(att, dtype=np.float64))

@@ -39,7 +39,8 @@ from pyRadPlan.scenarios import CTPhaseUncertainty, RangeUncertainty, ScenarioSe
 
 def _skip_unavailable(name):
     """Skip the test if the backend (or its GPU) is not available."""
-    module = pytest.importorskip("torch" if name.startswith("torch") else name)
+    modules = {"torch_cuda": "torch", "jax": "jax.numpy"}
+    module = pytest.importorskip(modules.get(name, name))
     if name == "cupy" and not cupy_available():
         pytest.skip("no CuPy with a CUDA device")
     if name == "torch_cuda" and not module.cuda.is_available():
@@ -47,10 +48,17 @@ def _skip_unavailable(name):
     return module
 
 
-@pytest.fixture(params=["numpy", "array_api_strict", "torch", "cupy", "torch_cuda"])
+@pytest.fixture(params=["numpy", "array_api_strict", "torch", "jax", "cupy", "torch_cuda"])
 def backend_name(request):
     _skip_unavailable(request.param)
-    return request.param
+    if request.param == "jax":
+        config = pytest.importorskip("jax").config
+        previous = config.jax_enable_x64
+        config.update("jax_enable_x64", True)
+        yield request.param
+        config.update("jax_enable_x64", previous)
+    else:
+        yield request.param
 
 
 @pytest.fixture

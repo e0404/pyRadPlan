@@ -5,6 +5,8 @@ import logging
 import os
 import time
 
+import array_api_compat
+import array_api_compat.numpy as host_np
 import numpy as np
 import SimpleITK as sitk
 from pydantic import BeforeValidator, Field, field_validator, model_validator
@@ -148,7 +150,8 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
     Field shape beamlets (e.g. of sequenced plans) are supported: the lateral fluence of a
     field ray is its mask convolved with the Gaussian penumbra instead of the bixel square.
     TERMA and transport use Array API operations only and run in the engine's array
-    namespace and device (NumPy, CuPy, PyTorch), see ``settings.xp``.
+    namespace and device (NumPy, CuPy, PyTorch), see ``settings.xp``;
+    with JAX, TERMA and transport run in NumPy on the host.
 
     Parameters
     ----------
@@ -690,7 +693,8 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
             # pencil beam engine
             grid = masks[0][0]
             mask = np.prod([m[1] for m in masks], axis=0)
-            ray["ccc_field"] = field_fluence(mask, grid, params["sigma"], self.xp, self.device)
+            xp, device = (host_np, None) if self._terma_on_host else (self.xp, self.device)
+            ray["ccc_field"] = field_fluence(mask, grid, params["sigma"], xp, device)
         return ray
 
     def _apply_scenario_to_ray(self, ray: dict, scenario: Scenario) -> dict:
@@ -719,22 +723,29 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
         xp = self.xp
         return xp.astype(a, xp.float64 if dtype is None else dtype, copy=False)
 
+    @property
+    def _terma_on_host(self) -> bool:
+        """Whether the TERMA is computed with NumPy: JAX would compile it for every ray size."""
+        return array_api_compat.is_jax_namespace(self.xp)
+
     def _ray_terma(self, ray: dict) -> Array:
         """TERMA per unit bixel weight on the voxels ``ray["ix"]`` of a (scenario) ray."""
         params = ray["ccc"]
-        return calc_terma(
+        voxel_data = [self._as_xp(ray[k]) for k in ("rad_depths", "geo_depths", "iso_lat_dists")]
+        if self._terma_on_host:
+            voxel_data = [to_numpy(a) for a in voxel_data]
+        terma = calc_terma(
             float(ray["sad"]),
             params["mu0"],
             params["sigma"],
             float(ray["bixel_width"]),
             params["primary_fluence"],
             np.asarray(to_numpy(ray["ray_pos_bev"]), dtype=np.float64),
-            self._as_xp(ray["rad_depths"]),
-            self._as_xp(ray["geo_depths"]),
-            self._as_xp(ray["iso_lat_dists"]),
+            *voxel_data,
             params["beta"],
             *ray.get("ccc_field", (None, None)),
         )
+        return self.xp.asarray(terma, device=self.device) if self._terma_on_host else terma
 
     def _subscripts(self, ix: Array) -> tuple[Array, Array, Array]:
         """Array subscripts (z, y, x) of linear C order dose grid indices."""
