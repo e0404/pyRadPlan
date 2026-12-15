@@ -29,6 +29,7 @@ from ._view import _palette_dark
 _UI_MODE_TIPS = {
     "default": "Show every control",
     "educational": "Reduce the widgets to the basic operations (e.g. beam angles) for teaching",
+    "agentic": "Let the planning agent create plans from clinical goals",
 }
 
 #: While nothing is loaded, File > Open Example Phantom > TG119 is highlighted as the place to
