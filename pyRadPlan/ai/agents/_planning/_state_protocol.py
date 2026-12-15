@@ -79,6 +79,9 @@ class ProtocolMixin:
         return evaluation
 
     def _implicit_goals(self) -> list[Goal]:
+        # A NormalTissue goal of the protocol replaces the implicit one
+        if any(goal.voi == NORMAL_TISSUE for goal in self.protocol.goals):
+            return []
         rx = self._fractionation()
         rx = (
             rx["prescribed_total_gy"]

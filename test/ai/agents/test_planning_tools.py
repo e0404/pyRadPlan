@@ -304,6 +304,28 @@ def test_normal_tissue_level_follows_target_floors(state):
     assert "5 mm outside the targets" in goal.source
 
 
+def test_outcome_histories_keep_the_iterates_only():
+    from pyRadPlan.ai.agents._planning._state_optimize import outcome_histories
+
+    opt_info = {
+        "result_info": {"iterate_evaluations": [0, 2, 3]},
+        "objective_info": [
+            {"objective": "Outcome Model", "voi": "NTCP_CNN", "history": [0.3, 0.9, 0.25, 0.2]},
+            {"objective": "Squared Deviation", "voi": "PTV"},
+        ],
+    }
+    assert outcome_histories(opt_info) == {"NTCP_CNN/Outcome Model": [0.3, 0.25, 0.2]}
+    del opt_info["result_info"]
+    assert outcome_histories(opt_info) == {"NTCP_CNN/Outcome Model": [0.3, 0.9, 0.25, 0.2]}
+
+
+def test_protocol_normal_tissue_goal_replaces_the_implicit_one(state):
+    hard = Goal(voi="NormalTissue", metric="max", op="<=", value=2.0, hard=True)
+    state.protocol = Protocol(goals=[hard])
+    assert state._implicit_goals() == []
+    assert state._full_protocol().goals == [hard]
+
+
 # ---- helper structures -----------------------------------------------------------------
 
 
@@ -804,6 +826,22 @@ def test_optimize_stops_once_the_objective_stalls(dosed):
     assert ev["optimizer"]["converged"] and ev["optimizer"]["iterations"] < 400
     ev = dosed.optimize(max_iter=60, min_improvement=0)
     assert not ev["optimizer"]["converged"]
+
+
+def test_optimizer_report_gives_the_objective_of_the_returned_solution(dosed):
+    opt_info = {"obj_history": [5.0, 1.0, 9.0], "result_info": {"objective": 1.0}}
+    assert dosed._optimizer_summary(opt_info, 10, True)["objective_final"] == 1.0
+    del opt_info["result_info"]
+    assert dosed._optimizer_summary(opt_info, 10, True)["objective_final"] == 9.0
+
+
+def test_fixed_iterations_override_max_iter_and_the_stall_criterion(dosed):
+    dosed.fixed_iterations = 70
+    try:
+        ev = dosed.optimize(max_iter=400, min_improvement=0.5)
+    finally:
+        dosed.fixed_iterations = None
+    assert ev["optimizer"]["max_iter"] == 70 and not ev["optimizer"]["converged"]
 
 
 def test_optimize_records_plans_with_score(dosed):
