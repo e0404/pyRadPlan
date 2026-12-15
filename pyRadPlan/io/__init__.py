@@ -28,6 +28,9 @@ submodules (e.g. ``from pyRadPlan.io.dicom import DicomExporter``).
 
 Legacy DKFZ Voxelplan / KonRad folders (import only) are read by :class:`VoxelplanImporter`,
 also through :func:`load_patient` and :func:`load_data`.
+
+:func:`read_egsnrc_spectrum` reads a binned photon energy spectrum in the EGSnrc spectrum file
+format.
 """
 
 from .base import BaseImporter, BaseExporter
@@ -45,6 +48,7 @@ from .sitk_based import (
     list_image_files,
 )
 from .mc import TopasExporter, FredExporter
+from .egsnrc import read_egsnrc_spectrum
 from ._bundle import ExportBundle
 from ._factory import (
     register_importer,
@@ -87,6 +91,7 @@ __all__ = [
     "MetaImageHandler",
     "TopasExporter",
     "FredExporter",
+    "read_egsnrc_spectrum",
     "validate_matrad_patient",
     "register_importer",
     "register_exporter",

@@ -2,7 +2,7 @@
 
 from ._base import DoseEngineBase
 from ._svdpb import PhotonPencilBeamSVDEngine
-from ._ccc import PhotonCollapsedConeEngine
+from ._ccc import CollapsedConeKernelSettings, PhotonCollapsedConeEngine
 from ._hongpb import ParticleHongPencilBeamEngine
 from ._fredmc import ParticleFredMCEngine
 from ._topasmc import ParticleTOPASMCEngine
@@ -20,6 +20,7 @@ __all__ = [
     "DoseEngineBase",
     "PhotonPencilBeamSVDEngine",
     "PhotonCollapsedConeEngine",
+    "CollapsedConeKernelSettings",
     "ParticleHongPencilBeamEngine",
     "ParticleFredMCEngine",
     "ParticleTOPASMCEngine",

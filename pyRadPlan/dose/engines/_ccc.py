@@ -1,21 +1,33 @@
+from collections.abc import Mapping
 from contextlib import nullcontext
 from typing import Annotated, Any, ClassVar, Literal, Optional, TypedDict, Union, cast
 import logging
+import os
 import time
 
 import numpy as np
 import SimpleITK as sitk
-from pydantic import Field
+from pydantic import BeforeValidator, Field, field_validator, model_validator
 from tqdm.contrib.logging import logging_redirect_tqdm
 
-from pyRadPlan.core import resample_image
+from pyRadPlan.core import PyRadPlanBaseModel, resample_image
 from pyRadPlan.core.xp_utils import free_gpu_memory, scatter, to_namespace, to_numpy
 from pyRadPlan.core.xp_utils.typing import Array
 from pyRadPlan.ct import CT
 from pyRadPlan.cst import StructureSet
-from pyRadPlan.machines import PhotonCollapsedConeKernel, PhotonLINAC, PhotonSVDKernel
-from pyRadPlan.machines.photons import load_collapsed_cone_kernel
-from pyRadPlan.machines.photons._collapsed_cone_fit import load_kernel
+from pyRadPlan.machines import (
+    PhotonCollapsedConeKernel,
+    PhotonEnergySpectrum,
+    PhotonLINAC,
+    PhotonSVDKernel,
+)
+from pyRadPlan.machines.photons import (
+    CollapsedConeFitSettings,
+    KernelSpectrumInfo,
+    get_collapsed_cone_kernel,
+    load_kernel_database,
+)
+from pyRadPlan.machines.photons._collapsed_cone_fit import drop_unknown_fields
 from pyRadPlan.plan import PhotonPlan
 from pyRadPlan.scenarios import Scenario
 from pyRadPlan.stf import FieldShape, SteeringInformation
@@ -38,13 +50,83 @@ logger = logging.getLogger(__name__)
 
 
 class CollapsedConeEnergyParams(TypedDict):
-    """TERMA parameters and absolute normalization of a beam energy."""
+    """Kernel, TERMA parameters and absolute normalization of a beam energy."""
 
     mu0: float
     beta: float
     normalization: float
     sigma: float
     primary_fluence: np.ndarray
+    kernel: PhotonCollapsedConeKernel
+    spectrum_info: KernelSpectrumInfo
+    local_directions: np.ndarray
+    direction_weights: np.ndarray
+    direction_att: np.ndarray
+
+
+def _path_as_str(value: Any) -> Any:
+    return os.fspath(value) if isinstance(value, os.PathLike) else value
+
+
+def _spectrum_entry(value: Any) -> Any:
+    """Plan entry of an energy spectrum: a path as text, a spectrum model as a dictionary."""
+    if isinstance(value, PhotonEnergySpectrum):
+        return {"energy": value.energy, "fluence": value.fluence}
+    return _path_as_str(value)
+
+
+class CollapsedConeKernelSettings(PyRadPlanBaseModel):
+    """
+    Kernel and cone settings of the collapsed cone engine.
+
+    Fields that are not given keep their default; unknown fields of a mapping are ignored
+    with a warning.
+
+    Attributes
+    ----------
+    database : str, optional
+        Database of monoenergetic energy deposition kernels (matRad file with the variable
+        ``edkDatabase``). Default: the water kernels computed with EGSnrc/EDKnrc that ship with
+        pyRadPlan.
+    num_polar_angles : int
+        Number of polar cone bins, must divide the 48 cones of the kernel data.
+    num_azimuthal_angles : int
+        Number of azimuthal cones per polar bin.
+    num_scatter_exponentials : {1, 2}
+        Number of exponential terms of the scatter kernel.
+    scatter_fit_radius : float
+        Largest radius [mm] included in the fit of the scatter kernel.
+    tilt : {"beam", "ray"}
+        Polar axis of the cones: the beam axis (same transport lattice for all bixels of a
+        beam) or the ray of each bixel (which causes lattice aliasing in the summed dose).
+    """
+
+    database: Optional[str] = Field(
+        default=None, description="Kernel database file, default: water kernels"
+    )
+    num_polar_angles: int = Field(default=12, gt=0, description="Number of polar cone bins")
+    num_azimuthal_angles: int = Field(
+        default=8, gt=0, description="Number of azimuthal cones per polar bin"
+    )
+    num_scatter_exponentials: Literal[1, 2] = Field(
+        default=1, description="Number of exponential terms of the scatter kernel"
+    )
+    scatter_fit_radius: float = Field(
+        default=200.0, gt=0.0, description="Largest radius of the scatter kernel fit [mm]"
+    )
+    tilt: Literal["beam", "ray"] = Field(
+        default="beam", description="Polar axis of the cones: beam axis or ray"
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_unknown(cls, data: Any) -> Any:
+        return drop_unknown_fields(cls, data, "kernel_settings fields")
+
+    @field_validator("database", mode="before")
+    @classmethod
+    def _database_path(cls, v: Any) -> Any:
+        return _path_as_str(v)
 
 
 class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
@@ -56,6 +138,12 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
     of collapsed cones [1]_ of a polyenergetic energy deposition kernel, whose polar axis is
     tilted along the beam axis or the bixel's ray. The absolute dose is normalized to the
     analytical SVD pencil beam depth dose [2]_ of the machine at a reference depth in water.
+
+    The polyenergetic kernel is built per beam energy from a database of monoenergetic
+    kernels and the photon energy spectrum of the machine (``energy_spectra``) or of the plan
+    (``energy_spectrum``), TERMA weighted, and fitted per polar bin with the smallest fitted
+    radius at half the smallest dose grid voxel size. The fit is cached
+    (:func:`~pyRadPlan.machines.photons.get_collapsed_cone_kernel`).
 
     Field shape beamlets (e.g. of sequenced plans) are supported: the lateral fluence of a
     field ray is its mask convolved with the Gaussian penumbra instead of the bixel square.
@@ -69,31 +157,27 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
 
     Attributes
     ----------
-    num_polar_angles : int
-        Number of polar cone bins, must divide the 48 cones of the kernel data.
-    num_azimuthal_angles : int
-        Number of azimuthal cones per polar bin.
+    kernel_settings : CollapsedConeKernelSettings
+        Kernel and cone settings: the kernel database, the number of polar and azimuthal
+        cones, the number of scatter exponentials, the scatter fit radius and the cone tilt.
+        Entries of a partial dictionary that are not given keep their default.
+    energy_spectrum : dict or str, optional
+        Photon energy spectrum that is combined with the kernel database: a dictionary (or a
+        :class:`~pyRadPlan.machines.PhotonEnergySpectrum`) with the bin energies ``energy``
+        [MeV] and the relative ``fluence``, or the path of an EGSnrc spectrum file. Default:
+        the spectrum of the machine for the beam energy (``PhotonLINAC.energy_spectra``).
     scatter_cutoff : float
         Lateral margin [mm] of the transport sub-volume around the TERMA of each bixel. Dose
         is stored within ``max(geometric_lateral_cutoff, scatter_cutoff)`` around each ray.
     normalization_depth : float
         Depth [mm] of the absolute dose normalization to the machine depth dose.
-    kernel_file : str, optional
-        Kernel data file (matRad format). Default: 6 MV water kernel.
     hardening_correction : bool
         Use the depth dependent effective attenuation ``mu0 / (1 + beta d)`` of the TERMA,
         with ``mu0`` and ``beta`` fitted so that the broad field depth dose matches the
         machine data.
-    num_scatter_exponentials : int
-        Number of exponential terms of the scatter kernel (1 or 2); the stored kernel is
-        refitted if it differs.
-    kernel_tilt : str
-        Polar axis of the cones: ``"beam"`` (beam axis, same transport lattice for all
-        bixels of a beam) or ``"ray"`` (ray of each bixel, which causes lattice aliasing in
-        the summed dose).
     beam_forward : bool
         Forward dose with a single transport of the weighted TERMA of all bixels of a beam
-        (only with ``kernel_tilt="beam"``). Without the cut-offs this equals the dose
+        (only with ``kernel_settings.tilt="beam"``). Without the cut-offs this equals the dose
         influence matrix times the weights.
     enable_dij_sampling : bool
         Enable the lateral sampling of the dose influence matrix.
@@ -122,28 +206,23 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
     # Voxels of a ray outside the transport sub-volume get a dose of exactly zero
     _dij_guarantee_nonzero: ClassVar[bool] = False
 
-    num_polar_angles: Annotated[int, Field(gt=0, description="Number of polar cone bins")] = 12
-    num_azimuthal_angles: Annotated[
-        int, Field(gt=0, description="Number of azimuthal cones per polar bin")
-    ] = 8
+    kernel_settings: Annotated[
+        CollapsedConeKernelSettings, Field(description="Kernel database and cone settings")
+    ] = CollapsedConeKernelSettings()
+    energy_spectrum: Annotated[
+        Optional[Union[str, dict[str, Any]]],
+        Field(description="Photon energy spectrum or EGSnrc spectrum file, default: machine"),
+        BeforeValidator(_spectrum_entry),
+    ] = None
     scatter_cutoff: Annotated[
         float, Field(gt=0.0, description="Lateral transport margin around the TERMA [mm]")
     ] = 150.0
     normalization_depth: Annotated[
         float, Field(gt=0.0, description="Depth of the absolute dose normalization [mm]")
     ] = 100.0
-    kernel_file: Annotated[
-        Optional[str], Field(description="Kernel data file, default: 6 MV water kernel")
-    ] = None
     hardening_correction: Annotated[
         bool, Field(description="Fit a depth dependent effective attenuation of the TERMA")
     ] = True
-    num_scatter_exponentials: Annotated[
-        Literal[1, 2], Field(description="Number of exponential terms of the scatter kernel")
-    ] = 1
-    kernel_tilt: Annotated[
-        Literal["beam", "ray"], Field(description="Polar axis of the cones: beam axis or ray")
-    ] = "beam"
     beam_forward: Annotated[
         bool, Field(description="Forward dose with one transport per beam")
     ] = True
@@ -157,10 +236,9 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
     _sample_dij = PhotonPencilBeamSVDEngine._sample_dij
 
     def __init__(self, pln: PhotonPlan = None):
-        self._kernel: Optional[PhotonCollapsedConeKernel] = None  # fitted kernel
-        self._local_directions: Optional[np.ndarray] = None  # cone directions, polar axis z
-        self._direction_weights: Optional[np.ndarray] = None  # kernel weights per direction
-        self._direction_att: Optional[np.ndarray] = None  # attenuation per direction
+        self._kernel_cfg = CollapsedConeKernelSettings()  # validated kernel_settings
+        self._database = None  # kernel database
+        self._plan_spectrum: Optional[PhotonEnergySpectrum] = None  # energy_spectrum of the plan
         self._density_cubes: list[Array] = []  # electron density on the dose grid per phase
         self._energy_params: dict[float, CollapsedConeEnergyParams] = {}
         self._dose_dims: Optional[tuple[int, ...]] = None  # dose grid shape (z, y, x)
@@ -169,52 +247,107 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
         self._rng = np.random.default_rng(self.random_seed)
 
     @staticmethod
+    def _plan_option(pln: Any, name: str) -> Any:
+        """Entry of the plan's ``prop_dose_calc`` by its name or camelCase alias."""
+        prop_dose_calc = getattr(pln, "prop_dose_calc", None)
+        if not isinstance(prop_dose_calc, Mapping):
+            return None
+        camel = "".join(word.capitalize() if i else word for i, word in enumerate(name.split("_")))
+        return prop_dose_calc.get(name, prop_dose_calc.get(camel))
+
+    @staticmethod
+    def _resolve_spectrum(spectrum: Any) -> Optional[PhotonEnergySpectrum]:
+        """
+        Photon energy spectrum given in the plan.
+
+        Parameters
+        ----------
+        spectrum : PhotonEnergySpectrum, dict, str or PathLike, optional
+            The spectrum, a dictionary with its ``energy`` [MeV] and ``fluence``, or the path
+            of an EGSnrc spectrum file. ``None`` and empty entries mean no spectrum.
+
+        Returns
+        -------
+        PhotonEnergySpectrum or None
+            The validated spectrum.
+
+        Raises
+        ------
+        FileNotFoundError
+            If a spectrum file does not exist.
+        ValueError
+            If the spectrum is invalid.
+        """
+        if spectrum is None or (isinstance(spectrum, (str, Mapping)) and len(spectrum) == 0):
+            return None
+        if isinstance(spectrum, PhotonEnergySpectrum):
+            return spectrum
+        if isinstance(spectrum, (str, os.PathLike)):
+            if not os.path.isfile(spectrum):
+                raise FileNotFoundError(f"Energy spectrum file {spectrum} not found!")
+            from pyRadPlan.io import read_egsnrc_spectrum  # noqa: PLC0415 - avoids an import cycle
+
+            return read_egsnrc_spectrum(spectrum)
+        return PhotonEnergySpectrum.model_validate(spectrum)
+
+    @staticmethod
     def is_available(pln: Union[PhotonPlan, str, None], machine: Any = None) -> tuple[bool, str]:
         """
         Check whether the engine can compute the plan (with the machine, if given).
 
-        The engine factory calls this with ``machine=None`` and a plan or a radiation mode; the
-        kernel file is then checked, the energies of the machine only when a machine is given.
+        The engine factory calls this with ``machine=None`` and a plan or a radiation mode;
+        the kernel database and an energy spectrum given in the plan are then checked, the
+        spectra of the machine only when a machine is given.
 
         Parameters
         ----------
         pln : PhotonPlan or str, optional
-            The plan, whose ``prop_dose_calc["kernel_file"]`` selects the kernel, or a
-            radiation mode.
+            The plan, whose ``prop_dose_calc`` can select the kernel database
+            (``kernel_settings["database"]``) and give an ``energy_spectrum``, or a radiation
+            mode.
         machine : Any, optional
-            The machine.
+            The machine, which needs a photon energy spectrum for the plan energy
+            (``pln.prop_stf["energy"]``, matched to the closest machine energy; at least one
+            spectrum without a plan energy) unless the plan gives a spectrum.
 
         Returns
         -------
         tuple[bool, str]
-            Availability and a message with the reason or the warnings.
+            Availability and a message with the reason.
         """
-        kernel_file = None
-        prop_dose_calc = getattr(pln, "prop_dose_calc", None)
-        if isinstance(prop_dose_calc, dict):
-            kernel_file = prop_dose_calc.get("kernel_file")
+        settings = PhotonCollapsedConeEngine._plan_option(pln, "kernel_settings")
+        if isinstance(settings, Mapping):
+            database = settings.get("database")
+        else:
+            database = getattr(settings, "database", None)
         try:
-            stored = load_collapsed_cone_kernel(kernel_file)
+            load_kernel_database(_path_as_str(database) or None)
+            plan_spectrum = PhotonCollapsedConeEngine._resolve_spectrum(
+                PhotonCollapsedConeEngine._plan_option(pln, "energy_spectrum")
+            )
         except (FileNotFoundError, ValueError) as err:
             return False, str(err)
         if machine is None:
             return True, ""
         if not isinstance(machine, PhotonLINAC) or not machine.pb_kernels:
             return False, "Machine has no photon pencil beam data."
+        if plan_spectrum is not None:
+            return True, ""
 
-        # The kernel is computed for one nominal energy. Only the machine energy the plan asks
-        # for (the closest one, as the steering generators pick it) has to match; without a
-        # plan energy, one matching machine energy suffices
-        energies = [float(kernel.energy) for kernel in machine.pb_kernels.values()]
+        # The spectrum is needed for the machine energy the plan asks for (the closest one, as
+        # the steering generators pick it); without a plan energy, one spectrum suffices
+        energies = [float(energy) for energy in machine.energies]
         prop_stf = getattr(pln, "prop_stf", None)
-        plan_energy = prop_stf.get("energy") if isinstance(prop_stf, dict) else None
+        plan_energy = prop_stf.get("energy") if isinstance(prop_stf, Mapping) else None
         if plan_energy is not None:
             energies = [energies[int(np.argmin(np.abs(np.asarray(energies) - plan_energy)))]]
-        checks = [stored.check_energy(energy) for energy in energies]
-        matching = [msg for ok, msg in checks if ok]
-        if not matching:
-            return False, checks[0][1]
-        return True, " ".join(dict.fromkeys(msg for msg in matching if msg))
+        if any(machine.get_energy_spectrum(energy) is not None for energy in energies):
+            return True, ""
+        return False, (
+            "No photon energy spectrum given for "
+            + ", ".join(f"{energy:g} MV" for energy in energies)
+            + " in the machine (energy_spectra) or in the plan (energy_spectrum)!"
+        )
 
     @staticmethod
     def _is_field_beam(beam: Any) -> bool:
@@ -227,8 +360,9 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
         """
         Initialize the dose calculation.
 
-        Loads (and if needed refits) the kernel, sets up the cone directions and
-        interpolates the relative electron densities of all CT phases on the dose grid.
+        Validates the kernel settings, loads the kernel database and the energy spectrum of
+        the plan and interpolates the relative electron densities of all CT phases on the
+        dose grid. The kernel itself is fitted per beam energy when the beam is initialized.
 
         Parameters
         ----------
@@ -255,15 +389,8 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
                 self.scatter_cutoff,
             )
 
-        # Kernel and cone directions in the local frame (polar axis along z)
-        self._kernel = load_kernel(
-            self.kernel_file, self.num_polar_angles, self.num_scatter_exponentials
-        )
-        (
-            self._local_directions,
-            self._direction_weights,
-            self._direction_att,
-        ) = cone_directions(self._kernel, self.num_azimuthal_angles)
+        self._database = load_kernel_database(self._validated_kernel_settings().database)
+        self._plan_spectrum = self._resolve_spectrum(self.energy_spectrum)
 
         # Relative electron density of every CT phase on the full dose grid, since the
         # transport also crosses voxels outside the structures
@@ -284,7 +411,8 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
         res = self.dose_grid.resolution
         self._dose_res = np.array([res["z"], res["y"], res["x"]], dtype=np.float64)
 
-        # Hardening and normalization are fitted per beam energy when the beam is initialized
+        # Kernel, hardening and normalization are fitted per beam energy when the beam is
+        # initialized
         self._energy_params = {}
 
         # Initialize random number generator for the dij sampling
@@ -292,14 +420,64 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
 
         return dij
 
+    def _validated_kernel_settings(self) -> CollapsedConeKernelSettings:
+        """Validate ``kernel_settings`` (a model or a partial dictionary) and keep the result."""
+        self._kernel_cfg = CollapsedConeKernelSettings.model_validate(self.kernel_settings)
+        return self._kernel_cfg
+
+    def _spectrum_for_energy(self, energy: float) -> PhotonEnergySpectrum:
+        """Photon energy spectrum of a beam energy: the plan's, else the machine's."""
+        if self._plan_spectrum is not None:
+            return self._plan_spectrum
+        spectrum = cast(PhotonLINAC, self._machine).get_energy_spectrum(energy)
+        if spectrum is None:
+            raise ValueError(
+                f"No photon energy spectrum given for {energy:g} MV in the machine "
+                "(energy_spectra) or in the plan (energy_spectrum)!"
+            )
+        return spectrum
+
+    def _fit_kernel(self, energy: float) -> tuple[PhotonCollapsedConeKernel, KernelSpectrumInfo]:
+        """
+        Fitted polyenergetic kernel of a beam energy.
+
+        The monoenergetic kernels of the database are combined with the TERMA weights of the
+        energy spectrum and fitted per polar bin, starting at half the smallest voxel size of
+        the dose grid, since energy deposited closer to the interaction point stays in the
+        source voxel.
+        """
+        settings = self._kernel_cfg
+        kernel, info = get_collapsed_cone_kernel(
+            self._database,
+            self._spectrum_for_energy(energy),
+            CollapsedConeFitSettings(
+                num_polar_angles=settings.num_polar_angles,
+                min_radius=0.5 * float(np.min(self._dose_res)),
+                num_scatter_exponentials=settings.num_scatter_exponentials,
+                scatter_fit_radius=settings.scatter_fit_radius,
+            ),
+        )
+        if info.terma_below_range > 0.01 or info.terma_above_range > 0.01:
+            logger.warning(
+                "%.1f %% / %.1f %% of the TERMA of the energy spectrum lie below / above the "
+                "energy range of the kernel database (%g to %g MeV) and use the kernel of the "
+                "closest energy.",
+                100 * info.terma_below_range,
+                100 * info.terma_above_range,
+                info.kernel_energies[0],
+                info.kernel_energies[-1],
+            )
+        return kernel, info
+
     def _get_energy_params(self, kernel: PhotonSVDKernel) -> CollapsedConeEnergyParams:
         """
-        Get the TERMA parameters and the absolute normalization of a beam energy.
+        Get the kernel, TERMA parameters and absolute normalization of a beam energy.
 
-        The effective attenuation is fitted so that the collapsed cone broad field depth dose
-        matches the analytical SVD pencil beam depth dose of the machine, which also
-        normalizes the absolute dose at ``normalization_depth``. The parameters are cached
-        per energy.
+        The polyenergetic kernel is fitted for the energy spectrum of the beam energy
+        (``_fit_kernel``). The effective attenuation is fitted so that the collapsed cone
+        broad field depth dose matches the analytical SVD pencil beam depth dose of the
+        machine, which also normalizes the absolute dose at ``normalization_depth``. The
+        parameters are cached per energy.
 
         Parameters
         ----------
@@ -309,19 +487,21 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
         Returns
         -------
         dict
-            ``mu0`` and ``beta`` of the effective attenuation [1/mm], the normalization
-            factor ``normalization``, the penumbra ``sigma`` [mm] and the radial
-            ``primary_fluence``.
+            The fitted ``kernel``, the TERMA weighting of its spectrum ``spectrum_info``, its
+            cone directions (``local_directions``, polar axis along z, and the kernel weights
+            and attenuation coefficients per direction ``direction_weights`` and
+            ``direction_att``), ``mu0`` and ``beta`` of the effective attenuation [1/mm],
+            the normalization factor ``normalization``, the penumbra ``sigma`` [mm] and the
+            radial ``primary_fluence``.
         """
         energy = float(kernel.energy)
         if energy in self._energy_params:
             return self._energy_params[energy]
 
-        ok, msg = self._kernel.check_energy(energy)
-        if not ok:
-            raise ValueError(msg)
-        if msg:
-            logger.warning(msg)
+        cc_kernel, spectrum_info = self._fit_kernel(energy)
+        local_directions, direction_weights, direction_att = cone_directions(
+            cc_kernel, self._kernel_cfg.num_azimuthal_angles
+        )
 
         # Reference depth dose from the kernels at the SSD closest to the SAD
         sad = float(self._machine.sad)
@@ -340,7 +520,7 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
         mu0, beta = float(kernel.m), 0.0
         if self.hardening_correction:
             mu0, beta = fit_hardening(
-                self._kernel, reference, float(kernel.m), dz, self.normalization_depth
+                cc_kernel, reference, float(kernel.m), dz, self.normalization_depth
             )
             logger.info(
                 "Collapsed cone effective attenuation mu0 = %g 1/mm, beta = %g 1/mm.", mu0, beta
@@ -349,7 +529,7 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
         # Absolute dose normalization to the machine depth dose
         depth = np.array([self.normalization_depth])
         dd_svd = reference(depth)[0]
-        dd_ccc = broad_field_depth_dose(self._kernel, mu0, depth, dz, beta)[0]
+        dd_ccc = broad_field_depth_dose(cc_kernel, mu0, depth, dz, beta)[0]
         normalization = dd_svd / dd_ccc
         logger.info(
             "Collapsed cone normalization factor %g at %g mm depth.",
@@ -363,6 +543,11 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
             "normalization": float(normalization),
             "sigma": float(kernel.penumbra) / np.sqrt(8 * np.log(2)),
             "primary_fluence": np.asarray(kernel.primary_fluence, dtype=np.float64),
+            "kernel": cc_kernel,
+            "spectrum_info": spectrum_info,
+            "local_directions": local_directions,
+            "direction_weights": direction_weights,
+            "direction_att": direction_att,
         }
         self._energy_params[energy] = params
         return params
@@ -372,12 +557,14 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
         index_dirs = np.asarray(self.dose_grid.direction, dtype=np.float64).T @ dirs_world
         return index_dirs[::-1, :]
 
-    def _tilted_directions(self, rot_mat_t: np.ndarray, axis_bev: np.ndarray) -> np.ndarray:
+    def _tilted_directions(
+        self, local_directions: np.ndarray, rot_mat_t: np.ndarray, axis_bev: np.ndarray
+    ) -> np.ndarray:
         """Cone directions along the numpy axes with the polar axis along ``axis_bev``."""
         # BEV coordinates are world coordinates times rot_mat_t, so world = bev @ rot_mat_t.T
         axis_world = np.asarray(axis_bev, dtype=np.float64) @ rot_mat_t.T
         lateral_world = np.array([1.0, 0.0, 0.0]) @ rot_mat_t.T
-        dirs_world = tilt_directions(self._local_directions, axis_world, lateral_world)
+        dirs_world = tilt_directions(local_directions, axis_world, lateral_world)
         return self._world_to_array_dirs(dirs_world)
 
     def _init_beam(
@@ -435,10 +622,13 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
         kernel = cast(PhotonLINAC, self._machine).get_kernel_by_energy(energies[0])
 
         rot_mat_t = np.asarray(to_numpy(beam_info["rot_mat_system_T"]), dtype=np.float64)
+        params = self._get_energy_params(kernel)
         beam_info["ccc"] = {
-            **self._get_energy_params(kernel),
+            **params,
             "rot_mat_t": rot_mat_t,
-            "beam_dirs": self._tilted_directions(rot_mat_t, np.array([0.0, 1.0, 0.0])),
+            "beam_dirs": self._tilted_directions(
+                params["local_directions"], rot_mat_t, np.array([0.0, 1.0, 0.0])
+            ),
             "field_extent": extent if field_shapes else None,
             "field_masks": self._common_field_masks(field_shapes, extent),
         }
@@ -480,16 +670,18 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
         -------
         dict
             The initialized ray, with ``ccc`` and the cone directions ``ccc_dirs`` (along
-            the beam axis, or along the ray for ``kernel_tilt="ray"``).
+            the beam axis, or along the ray for ``kernel_settings.tilt="ray"``).
         """
         ray = super()._init_ray(beam_info, j)
         params = beam_info["ccc"]
         ray["ccc"] = params
-        if self.kernel_tilt == "beam":
+        if self._kernel_cfg.tilt == "beam":
             ray["ccc_dirs"] = params["beam_dirs"]
         else:
             ray_dir = to_numpy(ray["target_point_bev"]) - to_numpy(ray["source_point_bev"])
-            ray["ccc_dirs"] = self._tilted_directions(params["rot_mat_t"], ray_dir)
+            ray["ccc_dirs"] = self._tilted_directions(
+                params["local_directions"], params["rot_mat_t"], ray_dir
+            )
 
         masks = [params["field_masks"].get((j, k)) for k in range(len(ray["beamlets"]))]
         masks = [m for m in masks if m is not None]
@@ -582,7 +774,7 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
         ct_phase: int,
         dirs: np.ndarray,
         out_ix: Array,
-        normalization: float,
+        params: CollapsedConeEnergyParams,
     ) -> Array:
         """Transport TERMA within a sub-volume; absolute dose on ``out_ix``, 0 outside it."""
         xp = self.xp
@@ -603,14 +795,14 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
             rho_box,
             self._dose_res,
             dirs,
-            self._direction_weights,
-            self._direction_att,
+            params["direction_weights"],
+            params["direction_att"],
             origin=box_lo,
         )
 
         inside, local = self._box_local(out_ix, box_lo, box_hi)
         dose = xp.take(xp.reshape(dose_box, (-1,)), local)
-        dose = normalization * xp.where(inside, dose, 0.0)
+        dose = params["normalization"] * xp.where(inside, dose, 0.0)
         return dose
 
     def _bixel_dose(self, ray: dict) -> Array:
@@ -629,7 +821,7 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
             ray["ct_phase"],
             ray["ccc_dirs"],
             ix,
-            ray["ccc"]["normalization"],
+            ray["ccc"],
         )
 
     def _compute_bixel(self, curr_ray: dict, k: int) -> dict[str, Any]:
@@ -695,7 +887,8 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
         dict
             The dose influence matrix dictionary.
         """
-        if not (self._calc_dose_direct and self.beam_forward and self.kernel_tilt == "beam"):
+        tilt = self._validated_kernel_settings().tilt
+        if not (self._calc_dose_direct and self.beam_forward and tilt == "beam"):
             return super()._calc_dose(ct, cst, stf)
 
         # Initialize
@@ -800,8 +993,9 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
                     acc[s]["box_hi"] = np.maximum(acc[s]["box_hi"], hi)
 
         # One transport per scenario on the union of the sub-volumes
-        dirs = curr_beam["ccc"]["beam_dirs"]
-        normalization = curr_beam["ccc"]["normalization"]
+        params = curr_beam["ccc"]
+        dirs = params["beam_dirs"]
+        normalization = params["normalization"]
         for s, a in acc.items():
             if a["box_lo"] is None:
                 continue
@@ -811,8 +1005,8 @@ class PhotonCollapsedConeEngine(PencilBeamEngineAbstract):
                 self._density_cubes[a["ct_phase"]][box],
                 self._dose_res,
                 dirs,
-                self._direction_weights,
-                self._direction_att,
+                params["direction_weights"],
+                params["direction_att"],
                 origin=a["box_lo"],
             )
             dose = np.zeros(self._dose_dims, dtype=np.float32)

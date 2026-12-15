@@ -84,8 +84,7 @@ def _pln(sequence, gantry_angle=0.0, **dose_calc):
     pln.prop_dose_calc = {
         "engine": "CCC",
         "dose_grid": {"resolution": {"x": 6.0, "y": 6.0, "z": 6.0}},
-        "num_polar_angles": 4,
-        "num_azimuthal_angles": 4,
+        "kernel_settings": {"num_polar_angles": 4, "num_azimuthal_angles": 4},
         "scatter_cutoff": 50.0,
         "enable_dij_sampling": False,
         **dose_calc,

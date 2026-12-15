@@ -14,6 +14,15 @@ dose.engines
     AIBeamletEngine
 
 
+Engine Settings
+---------------
+
+.. autosummary::
+    :toctree: generated/dose/engines/
+
+    CollapsedConeKernelSettings
+
+
 Base Classes
 ------------
 

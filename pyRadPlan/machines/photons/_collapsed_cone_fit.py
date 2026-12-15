@@ -1,64 +1,128 @@
-"""Refit of collapsed cone kernels into polar bins (port of ``matRad_fitCollapsedConeKernel``)."""
+"""Fit of collapsed cone kernels into polar bins (ports of matRad's collapsed cone kernel code).
+
+``fit_collapsed_cone_kernel`` is the port of ``matRad_fitCollapsedConeKernel`` and
+``get_collapsed_cone_kernel`` that of ``matRad_getCollapsedConeKernel``, which combines a kernel
+database for an energy spectrum and fits (and caches) the result.
+"""
 
 import os
-from typing import Union
+import threading
+import warnings
+from collections import OrderedDict
+from collections.abc import Mapping
+from typing import Any, Literal, Union
 
 import numpy as np
+from pydantic import BaseModel, Field, model_validator
 from scipy.optimize import minimize, minimize_scalar
+from typing_extensions import Self
 
-from ._collapsed_cone_kernel import PhotonCollapsedConeKernel, load_collapsed_cone_kernel
+from pyRadPlan.core import PyRadPlanBaseModel
+
+from ._collapsed_cone_database import (
+    KernelSpectrumInfo,
+    PhotonConicalKernel,
+    PhotonKernelDatabase,
+    combine_collapsed_cone_kernels,
+    load_kernel_database,
+)
+from ._collapsed_cone_kernel import PhotonCollapsedConeKernel
+from ._energy_spectrum import PhotonEnergySpectrum
+
+#: Number of fitted kernels kept by :func:`get_collapsed_cone_kernel`.
+MAX_CACHE_ENTRIES = 10
+
+_KERNEL_CACHE: OrderedDict[tuple, tuple[PhotonCollapsedConeKernel, KernelSpectrumInfo]] = (
+    OrderedDict()
+)
+_CACHE_LOCK = threading.Lock()
 
 
-def load_kernel(
-    filename: Union[str, os.PathLike, None],
-    num_polar_angles: int,
-    num_scatter_exponentials: int = 1,
-) -> PhotonCollapsedConeKernel:
+def drop_unknown_fields(model: type[BaseModel], data: Any, label: str) -> Any:
     """
-    Load a kernel and refit it if another number of polar bins or scatter terms is requested.
+    Remove the entries of a mapping that are no field of a model, with a warning.
+
+    Entries are known by field name or alias. Entries that are ``None`` are removed as well,
+    so the field keeps its default.
 
     Parameters
     ----------
-    filename : str or PathLike or None
-        Kernel file, None for the default 6 MV kernel.
-    num_polar_angles : int
-        Number of polar bins.
-    num_scatter_exponentials : int
-        Number of exponential terms of the scatter component (1 or 2).
+    model : type[BaseModel]
+        The model the mapping is validated with.
+    data : Any
+        The input of the model; anything but a mapping is returned unchanged.
+    label : str
+        Name of the settings for the warning.
 
     Returns
     -------
-    PhotonCollapsedConeKernel
-        The kernel, with the nominal energy and the conical data of the file.
+    Any
+        The input without the unknown and empty entries.
     """
-    stored = load_collapsed_cone_kernel(filename)
-    if (
-        stored.num_polar_angles == num_polar_angles
-        and stored.num_scatter_exponentials == num_scatter_exponentials
-    ):
-        return stored
-    if stored.cones is None:
-        raise ValueError(
-            f"Kernel file {filename} cannot be refitted, it contains no conical kernel data."
-        )
-    kernel = fit_collapsed_cone_kernel(
-        stored.cones,
-        num_polar_angles,
-        stored.min_radius,
-        num_scatter_exponentials,
-        stored.scatter_max_radius,
-    )
-    return kernel.model_copy(
-        update={"nominal_energy": stored.nominal_energy, "cones": stored.cones}
+    if not isinstance(data, Mapping):
+        return data
+    known = set(model.model_fields)
+    known.update(info.alias for info in model.model_fields.values() if info.alias)
+    unknown = [key for key in data if key not in known]
+    if unknown:
+        warnings.warn(f"Ignoring unknown {label}: {', '.join(str(key) for key in unknown)}.")
+    return {key: value for key, value in data.items() if key in known and value is not None}
+
+
+class CollapsedConeFitSettings(PyRadPlanBaseModel):
+    """
+    Settings of the fit of a conical kernel into polar bins.
+
+    Port of the settings struct of matRad's ``matRad_fitCollapsedConeKernel``. Unknown entries
+    of a mapping are ignored with a warning, empty entries take their default.
+
+    Attributes
+    ----------
+    num_polar_angles : int
+        Number of polar bins, which must divide the number of cones of the kernel.
+    min_radius : float
+        Smallest radius [mm] included in the fit and in the residuals.
+    num_scatter_exponentials : {1, 2}
+        Number of exponential terms of the scatter component.
+    scatter_fit_radius : float
+        Largest radius [mm] included in the fit of the scatter component, not smaller than
+        ``min_radius``.
+    """
+
+    num_polar_angles: int = Field(gt=0, description="Number of polar bins")
+    min_radius: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    num_scatter_exponentials: Literal[1, 2] = 1
+    scatter_fit_radius: float = Field(default=np.inf, ge=0.0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_unknown(cls, data: Any) -> Any:
+        return drop_unknown_fields(cls, data, "collapsed cone fit settings")
+
+    @model_validator(mode="after")
+    def _check_radii(self) -> Self:
+        if self.scatter_fit_radius < self.min_radius:
+            raise ValueError(
+                f"scatter_fit_radius must not be smaller than min_radius ({self.min_radius:g} mm)."
+            )
+        return self
+
+
+def _cones(edk: Union[PhotonConicalKernel, Mapping]) -> tuple[np.ndarray, ...]:
+    """Angle edges, radius edges, primary and scatter data of a conical kernel."""
+    if isinstance(edk, PhotonConicalKernel):
+        return edk.angle_edges, edk.radius_edges, edk.primary, edk.scatter
+    return (
+        np.asarray(edk["angleEdges"], dtype=np.float64).ravel(),
+        np.asarray(edk["radiusEdges"], dtype=np.float64).ravel(),
+        np.atleast_2d(np.asarray(edk["primary"], dtype=np.float64)),
+        np.atleast_2d(np.asarray(edk["scatter"], dtype=np.float64)),
     )
 
 
 def fit_collapsed_cone_kernel(
-    edk: dict,
-    num_polar_angles: int,
-    min_radius: float = 0.0,
-    num_scatter_exponentials: int = 1,
-    scatter_max_radius: float = np.inf,
+    edk: Union[PhotonConicalKernel, Mapping],
+    settings: Union[CollapsedConeFitSettings, Mapping],
 ) -> PhotonCollapsedConeKernel:
     """
     Collapse a conical energy deposition kernel into polar bins and fit exponentials.
@@ -66,21 +130,19 @@ def fit_collapsed_cone_kernel(
     For each polar bin the primary and scatter energy fractions are taken from the Monte
     Carlo data (no renormalization) and the attenuation coefficients (and for two scatter
     terms the split of the scatter energy) are fitted to the normalized cumulative radial
-    energy distribution of each component.
+    energy distribution of each component. The fit range of each component has to contain at
+    least as many kernel shells (by their outer radius) as the fit has free parameters: one
+    for a single exponential and three for two exponentials.
 
     Parameters
     ----------
-    edk : dict
-        Conical kernel with ``angleEdges`` [deg], ``radiusEdges`` [mm], ``primary`` and
-        ``scatter`` (``n_cones x n_shells``).
-    num_polar_angles : int
-        Number of polar bins, must divide the number of cones.
-    min_radius : float
-        Smallest radius [mm] included in the fit and in the residuals.
-    num_scatter_exponentials : int
-        Number of exponential terms of the scatter component (1 or 2).
-    scatter_max_radius : float
-        Largest radius [mm] included in the fit of the scatter component.
+    edk : PhotonConicalKernel or dict
+        Conical kernel, or a dictionary with ``angleEdges`` [deg], ``radiusEdges`` [mm],
+        ``primary`` and ``scatter`` (``n_cones x n_shells``).
+    settings : CollapsedConeFitSettings or dict
+        The fit settings: the number of polar bins (which must divide the number of cones),
+        the smallest fitted radius, the number of scatter exponentials and the largest
+        radius of the scatter fit.
 
     Returns
     -------
@@ -89,38 +151,57 @@ def fit_collapsed_cone_kernel(
         normalized cumulative energy for r >= min_radius (``primaryCum``, ``scatterCum``),
         r <= 10 mm (``...CumNear``) and r >= 100 mm (``...CumFar``), and the negative
         fraction of the modeled energy beyond the kernel range (``...Energy``).
-    """
-    if num_scatter_exponentials not in (1, 2):
-        raise ValueError("Only one or two scatter exponentials are supported.")
 
-    # Polar bins of cones_per_bin cones, with the solid angle bisectors as polar angles
-    primary = np.atleast_2d(edk["primary"])
+    Raises
+    ------
+    ValueError
+        If the settings are invalid for the kernel: the polar bins do not divide the cones or
+        the fit range holds too few shells.
+    """
+    settings = CollapsedConeFitSettings.model_validate(settings)
+    num_polar_angles = settings.num_polar_angles
+    min_radius = settings.min_radius
+    num_scatter_exponentials = settings.num_scatter_exponentials
+    scatter_fit_radius = settings.scatter_fit_radius
+
+    angle_edges, radius_edges, primary, scatter = _cones(edk)
     n_cones = primary.shape[0]
     if n_cones % num_polar_angles != 0:
         raise ValueError(
-            f"Number of polar angles ({num_polar_angles}) must divide the number of kernel "
-            f"cones ({n_cones})."
+            f"num_polar_angles must be a positive integer that divides the {n_cones} kernel "
+            f"cones, got {num_polar_angles}."
         )
     cones_per_bin = n_cones // num_polar_angles
 
-    angle_edges = np.asarray(edk["angleEdges"], dtype=np.float64).ravel()
+    r_outer = radius_edges[1:]
+    for comp, num_terms, max_radius in (
+        ("primary", 1, np.inf),
+        ("scatter", num_scatter_exponentials, scatter_fit_radius),
+    ):
+        num_shells = int(np.count_nonzero((r_outer >= min_radius) & (r_outer <= max_radius)))
+        num_params = 2 * num_terms - 1
+        if num_shells < num_params:
+            raise ValueError(
+                f"The {comp} fit needs at least {num_params} kernel shells between "
+                f"{min_radius:g} and {max_radius:g} mm, but there are {num_shells}."
+            )
+
+    # Polar bins of cones_per_bin cones, with the solid angle bisectors as polar angles
     polar_edges = angle_edges[::cones_per_bin]
     cos_edges = np.cos(np.deg2rad(polar_edges))
     polar_angles = np.rad2deg(np.arccos(0.5 * (cos_edges[:-1] + cos_edges[1:])))
 
     # Residual masks: whole fit range, near (r <= 10 mm) and far (r >= 100 mm)
-    r_outer = np.asarray(edk["radiusEdges"], dtype=np.float64).ravel()[1:]
     in_fit = r_outer >= min_radius
     masks = (in_fit, in_fit & (r_outer <= 10), in_fit & (r_outer >= 100))
     suffix = ("Cum", "CumNear", "CumFar")
 
     results = {}
     residual = {}
-    for comp, num_terms, max_radius in (
-        ("primary", 1, np.inf),
-        ("scatter", num_scatter_exponentials, scatter_max_radius),
+    for comp, val, num_terms, max_radius in (
+        ("primary", primary, 1, np.inf),
+        ("scatter", scatter, num_scatter_exponentials, scatter_fit_radius),
     ):
-        val = np.atleast_2d(edk[comp])
         weight = np.zeros((num_terms, num_polar_angles))
         att = np.ones((num_terms, num_polar_angles))
         err = np.zeros((3, num_polar_angles))
@@ -154,9 +235,76 @@ def fit_collapsed_cone_kernel(
         B=results["scatter"][0],
         b=results["scatter"][1],
         min_radius=float(min_radius),
-        scatter_max_radius=float(scatter_max_radius),
+        scatter_fit_radius=float(scatter_fit_radius),
         residual=residual,
     )
+
+
+def get_collapsed_cone_kernel(
+    database: Union[PhotonKernelDatabase, str, os.PathLike, None],
+    spectrum: Union[PhotonEnergySpectrum, Mapping],
+    fit_settings: Union[CollapsedConeFitSettings, Mapping],
+) -> tuple[PhotonCollapsedConeKernel, KernelSpectrumInfo]:
+    """
+    Fitted collapsed cone kernel for a photon energy spectrum from a kernel database.
+
+    Port of matRad's ``matRad_getCollapsedConeKernel``. The monoenergetic kernels are combined
+    with the TERMA weights of the spectrum (:func:`combine_collapsed_cone_kernels`) and fitted
+    per polar bin (:func:`fit_collapsed_cone_kernel`). The fit is derived data: it is cached
+    for the identical database (by its content), spectrum and fit settings, so that repeated
+    dose calculations do not repeat it. The cache holds the last
+    :data:`MAX_CACHE_ENTRIES` kernels and is emptied by
+    :func:`clear_collapsed_cone_kernel_cache`.
+
+    Parameters
+    ----------
+    database : PhotonKernelDatabase or str or PathLike or None
+        The kernel database or its file; ``None`` selects the water kernels shipped with
+        pyRadPlan (see :func:`load_kernel_database`).
+    spectrum : PhotonEnergySpectrum or dict
+        The spectrum, or its ``energy`` [MeV] and ``fluence``.
+    fit_settings : CollapsedConeFitSettings or dict
+        The fit settings.
+
+    Returns
+    -------
+    PhotonCollapsedConeKernel
+        The fitted kernel.
+    KernelSpectrumInfo
+        The TERMA weighting of the spectrum.
+    """
+    if not isinstance(database, PhotonKernelDatabase):
+        database = load_kernel_database(database)
+    if not isinstance(spectrum, PhotonEnergySpectrum):
+        spectrum = PhotonEnergySpectrum.model_validate(spectrum)
+    fit_settings = CollapsedConeFitSettings.model_validate(fit_settings)
+
+    key = (
+        database.digest,
+        spectrum.energy.tobytes(),
+        spectrum.fluence.tobytes(),
+        tuple(fit_settings.model_dump().items()),
+    )
+    with _CACHE_LOCK:
+        cached = _KERNEL_CACHE.get(key)
+        if cached is not None:
+            _KERNEL_CACHE.move_to_end(key)
+            return cached[0].model_copy(deep=True), cached[1].model_copy(deep=True)
+
+    poly, info = combine_collapsed_cone_kernels(database, spectrum)
+    kernel = fit_collapsed_cone_kernel(poly, fit_settings)
+
+    with _CACHE_LOCK:
+        _KERNEL_CACHE[key] = (kernel, info)
+        while len(_KERNEL_CACHE) > MAX_CACHE_ENTRIES:
+            _KERNEL_CACHE.popitem(last=False)
+    return kernel.model_copy(deep=True), info.model_copy(deep=True)
+
+
+def clear_collapsed_cone_kernel_cache() -> None:
+    """Empty the cache of :func:`get_collapsed_cone_kernel`."""
+    with _CACHE_LOCK:
+        _KERNEL_CACHE.clear()
 
 
 def _fminbnd(fun, lo: float, hi: float, xatol: float) -> tuple[float, float]:
