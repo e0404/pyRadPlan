@@ -33,7 +33,7 @@ import numpy as np
 from ._profiles import running_in_pyodide
 from ._session import Operation, PreconditionError, dij_payload
 from ._results import full_quantities, result_components
-from ._stages import LOAD_NOTES_KEY
+from ._stages import ADDED_RESULT_KEY, LOAD_NOTES_KEY
 from ._workspace import DEFAULT_RESULT_NAME, unique_result_name
 
 MIME_MAT = "application/x-matlab-data"
@@ -1270,7 +1270,33 @@ def _plan_entry(number: str, files: Mapping[str, Any], has_dose: bool) -> dict[s
     }
 
 
-def _series_entry(number: str, files: Mapping[str, Any]) -> dict[str, Any]:
+def _series_grid(importer: Any, series: Optional[Mapping[str, Any]] = None) -> Optional[dict]:
+    """Grid of a series of *importer* (its selected one by default), ``None`` if not readable."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            return importer.ct_grid(series)
+        except Exception:  # noqa: BLE001 - an unreadable header only means no match
+            return None
+
+
+def voxelplan_series_matches(grid: Optional[Mapping[str, Any]], ct: Any) -> bool:
+    """Whether the grid of a Voxelplan series (``VoxelplanImporter.ct_grid``) is that of *ct*.
+
+    Size and direction agree and spacing and origin differ by at most 1e-3 mm. ``False``
+    without a grid or a CT, or if the CT is not a single 3D image.
+    """
+    from pyRadPlan.io.voxelplan._geometry import grid_matches  # noqa: PLC0415
+
+    image = getattr(ct, "cube_hu", None)
+    if grid is None or image is None:
+        return False
+    return grid_matches(grid, image)
+
+
+def _series_entry(
+    number: str, files: Mapping[str, Any], importer: Any = None, ct: Any = None
+) -> dict[str, Any]:
     from pyRadPlan.io.voxelplan._readers import read_hed  # noqa: PLC0415
 
     entry: dict[str, Any] = {
@@ -1278,12 +1304,15 @@ def _series_entry(number: str, files: Mapping[str, Any]) -> dict[str, Any]:
         "has_cst": bool(files.get("cst")),
         "has_vdx": bool(files.get("vdx")),
         "size": None,
+        "matches_ct": False,
     }
     try:
         hed = read_hed(files["hed"])
         entry["size"] = [int(hed[key]) for key in ("dimx", "dimy", "dimz")]
     except Exception:  # noqa: BLE001 - the header is only described
         pass
+    if importer is not None and ct is not None:
+        entry["matches_ct"] = voxelplan_series_matches(_series_grid(importer, files), ct)
     return entry
 
 
@@ -1322,13 +1351,20 @@ def _constraint_files(patient: Mapping[str, Any]) -> list[dict[str, str]]:
     ]
 
 
-def voxelplan_catalog(importer: Any, patient: Optional[str] = None) -> dict[str, Any]:
+def voxelplan_catalog(
+    importer: Any, patient: Optional[str] = None, ct: Any = None
+) -> dict[str, Any]:
     """Describe the patients of a Voxelplan folder (from file names and headers only).
 
     Returns ``patients`` (one entry per patient with its CT ``series``, its ``plans``, the
     ``structures`` files, the ``constraints`` (.cst) files and the ``doses`` it offers) and
     ``patient``, the name of the one to preselect (*patient* if the folder has it, else the
     first).
+
+    A series is ``{series, has_cst, has_vdx, size, matches_ct}``; ``matches_ct`` tells
+    whether its CT grid (from the header, no voxels are read) equals that of *ct*, the CT of
+    the workspace: only then can structures, plan and dose influence of the folder, which
+    belong to that grid, be imported onto *ct*. It is ``False`` without a *ct*.
 
     A dose is ``{path, label, kind, plan, name, primary}``: a dose cube (``kind`` ``"dc"``,
     ``"bc_dc"`` or ``"wc_dc"``) or a ``.dos`` file (``"dos"``) with a header that does not
@@ -1351,7 +1387,7 @@ def voxelplan_catalog(importer: Any, patient: Optional[str] = None) -> dict[str,
             {
                 "patient": found["patient"],
                 "series": [
-                    _series_entry(number, files)
+                    _series_entry(number, files, importer, ct)
                     for number, files in sorted(found["series"].items())
                     if files.get("hed") and files.get("ctx")
                 ],
@@ -1427,19 +1463,17 @@ def voxelplan_file_choice(path: Any, catalog: Optional[dict] = None) -> dict[str
 
 
 def is_voxelplan_file(path: Any) -> bool:
-    """Whether *path* is a file the Voxelplan import reads, which Load File routes.
+    """Whether Load File routes *path* to the Voxelplan import dialog.
 
-    A file with a patient and number in its name, or a ``.dos`` with a header of any name.
+    Any existing file with an extension of the Voxelplan format (``.pln``, ``.hed``, ``.dos``,
+    in any case; ``format_for_path`` decides, no other format claims them), whatever its name:
+    a backup like ``synth105.2009Dec22_141328.pln`` opens the dialog on its folder, with the
+    default patient (see :func:`voxelplan_file_choice`).
     """
     from pyRadPlan.io._factory import format_for_path  # noqa: PLC0415
-    from pyRadPlan.io.voxelplan._scan import dose_header  # noqa: PLC0415
 
     path = os.fspath(path)
-    if format_for_path(path) != "voxelplan":
-        return False
-    if voxelplan_file_choice(path)["patient"] is not None:
-        return True
-    return path.lower().endswith(".dos") and dose_header(path) is not None
+    return os.path.isfile(path) and format_for_path(path) == "voxelplan"
 
 
 def _require_voxelplan() -> None:
@@ -1454,16 +1488,18 @@ def prepare_scan_voxelplan(
     """Scan a Voxelplan folder; the commit returns ``{"importer": ..., "catalog": ...}``.
 
     The importer goes with the user's choice to :func:`prepare_import_voxelplan`;
-    *patient* is the one the catalog preselects (see :func:`voxelplan_catalog`).
+    *patient* is the one the catalog preselects. The CT series are compared with the CT of
+    the workspace (their ``matches_ct``, see :func:`voxelplan_catalog`).
     """
     from pyRadPlan.io.voxelplan import VoxelplanImporter  # noqa: PLC0415
 
     _require_voxelplan()
     importer = VoxelplanImporter(os.fspath(directory))
+    ct = session.workspace.ct
     return Operation(
         "scan_voxelplan",
         "Scanning Voxelplan folder",
-        lambda: voxelplan_catalog(importer, patient),
+        lambda: voxelplan_catalog(importer, patient, ct),
         lambda catalog: {"importer": importer, "catalog": catalog},
     )
 
@@ -1487,6 +1523,7 @@ def _import_voxelplan_plan(  # noqa: PLR0913 - the import context
     data: dict[str, Any],
     notes: list[str],
     step: Any,
+    keep_ct: bool = False,
 ) -> None:
     plan = sel["plan"]
     try:
@@ -1504,10 +1541,12 @@ def _import_voxelplan_plan(  # noqa: PLR0913 - the import context
         notes.append(f"The plan {plan} was not imported: {exc}")
     else:
         data["stf"], data["pln"] = imported["stf"], imported["pln"]
-        if imported["result"] is not None:
-            data["result"] = imported["result"]
-        else:
+        if imported["result"] is None:
             notes.append(f"Plan {plan} has no weights matching its steering files.")
+        elif keep_ct:
+            data[ADDED_RESULT_KEY] = (reader.plan_name(plan), imported["result"])
+        else:
+            data["result"] = imported["result"]
     step.advance()
     if with_dij:
         if "stf" in data:
@@ -1551,12 +1590,21 @@ def prepare_import_voxelplan(
     ``VoxelplanImporter.load_plan``), ``load_dij`` (also the dose influence matrix of the plan, with
     ``load_plan``; large) and ``doses`` (paths of dose files: dose cubes of the catalog's
     ``doses`` or any ``.dos`` with its header, independent of the plan). Each dose becomes a
-    result of its own, named by its file name (suffixed if taken in this import). With
-    ``keep_ct`` only the doses are imported, onto the CT of the workspace, which they are
-    added to as further results (no CT, structures, plan or dose influence; the CT series
-    only places a ``.dos``); it raises :class:`PreconditionError` ``"no_ct"`` if the workspace
-    has no CT. A plan or dose that cannot be imported is reported and does not fail the rest.
-    Merged as a load is.
+    result of its own, named by its file name (suffixed if taken in this import). A plan or
+    dose that cannot be imported is reported and does not fail the rest. Merged as a load is.
+
+    With ``keep_ct`` the CT of the workspace stays: no CT is imported, ``series`` only places
+    the files of the folder in its frame (``.dos``) and defines the grid that the structures,
+    plan and dose influence belong to, and ``structures`` is ``None`` (keep those of the
+    workspace) unless given. The doses are added as results, and so are the weights of the
+    plan: they become a result named after the plan (``<patient><number>``, suffixed if taken)
+    and the active result, while the existing results are kept; the dose influence matrix of
+    the workspace, which belongs to the previous steering information, is removed with a
+    new plan (see :func:`~pyRadPlan.app._stages.merge_loaded_data`). It raises
+    :class:`PreconditionError` ``"no_ct"`` if the workspace has no CT, and ``"grid_mismatch"``
+    if structures or a plan are selected and the CT grid of the series differs from the CT of
+    the workspace (size, direction, spacing or origin; see :func:`voxelplan_catalog`), as the
+    files of the folder belong to the grid of its CT. Importing only doses works for any CT.
     """
     from pyRadPlan.io.voxelplan import VoxelplanImporter  # noqa: PLC0415
 
@@ -1566,45 +1614,56 @@ def prepare_import_voxelplan(
     keep_ct = bool(sel.get("keep_ct"))
     kept = session.workspace.ct if keep_ct else None
     if keep_ct and kept is None:
-        raise PreconditionError("Importing only the doses needs a CT in the workspace", "no_ct")
-    plan = None if keep_ct else sel.get("plan")
-    structures = None if keep_ct else sel.get("structures", "auto")
+        raise PreconditionError(
+            "Importing onto the current CT needs a CT in the workspace", "no_ct"
+        )
+    plan = sel.get("plan")
+    structures = sel.get("structures") if keep_ct else sel.get("structures", "auto")
     constraints = sel.get("constraints")
     constraints = None if constraints == "auto" else constraints
     dose_paths = list(dict.fromkeys(os.fspath(p) for p in sel.get("doses") or []))
     with_plan = plan is not None and bool(sel.get("load_plan"))
     with_dij = with_plan and bool(sel.get("load_dij"))
+    reader = VoxelplanImporter(path, patient=sel.get("patient"), series=sel.get("series"))
+    if keep_ct and (structures is not None or with_plan):
+        grid = reader.ct_grid()
+        if not voxelplan_series_matches(grid, kept):
+            reason = (
+                "The CT grid of the Voxelplan series differs from the CT in the workspace"
+                if grid is not None
+                else "The folder has no CT image series to compare with the CT in the workspace"
+            )
+            raise PreconditionError(
+                f"{reason}, so its structures and plan cannot be imported onto it; "
+                "only doses can.",
+                "grid_mismatch",
+            )
 
     def compute() -> dict:
         notes: list[str] = []
         data: dict[str, Any] = {LOAD_NOTES_KEY: notes}
-        reader = VoxelplanImporter(path, patient=sel.get("patient"), series=sel.get("series"))
-        if keep_ct and not dose_paths:
-            notes.append("No dose was selected.")
+        steps = (structures is not None) + with_plan + with_dij + len(dose_paths)
+        if keep_ct and not steps:
+            notes.append("Nothing was selected to import.")
             return data
-        steps = (
-            len(dose_paths)
-            if keep_ct
-            else 1 + (structures is not None) + with_plan + with_dij + len(dose_paths)
-        )
-        with reader.progress("Importing Voxelplan", total=steps) as step:
+        with reader.progress("Importing Voxelplan", total=steps if keep_ct else steps + 1) as step:
             ct = kept
             if not keep_ct:
                 ct = reader.load_ct()
                 data["ct"] = ct
                 step.advance()
-                if structures is not None:
-                    cst = reader.load_cst(
-                        ct,
-                        plan=plan,
-                        structures=None if structures == "auto" else structures,
-                        constraints=constraints,
-                    )
-                    if cst is not None:
-                        data["cst"] = cst
-                    step.advance()
-                if with_plan:
-                    _import_voxelplan_plan(reader, sel, ct, with_dij, data, notes, step)
+            if structures is not None:
+                cst = reader.load_cst(
+                    ct,
+                    plan=plan,
+                    structures=None if structures == "auto" else structures,
+                    constraints=constraints,
+                )
+                if cst is not None:
+                    data["cst"] = cst
+                step.advance()
+            if with_plan:
+                _import_voxelplan_plan(reader, sel, ct, with_dij, data, notes, step, keep_ct)
             doses = _import_voxelplan_doses(reader, dose_paths, ct, notes, step)
             if doses:
                 data["doses"] = doses

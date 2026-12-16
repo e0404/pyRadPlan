@@ -35,6 +35,13 @@ def catalog(dataset):
 
 
 @pytest.fixture
+def matching(dataset):
+    """The catalog of the dataset for a workspace holding the CT of its series."""
+    importer = VoxelplanImporter(dataset)
+    return voxelplan_catalog(importer, ct=importer.load_ct())
+
+
+@pytest.fixture
 def dialog(qapp, dataset, catalog):
     return VoxelplanImportDialog(VoxelplanImporter(dataset), catalog=catalog)
 
@@ -448,6 +455,180 @@ class TestCurrentCt:
         assert not dialog._keep_ct() and dialog._plan_combo.isEnabled()
 
 
+class TestCurrentCtOfTheFolder:
+    """A series matching the CT of the workspace makes everything importable onto it."""
+
+    @staticmethod
+    def _enabled(dialog):
+        return {
+            "structures": dialog._structures_combo.isEnabled(),
+            "constraints": dialog._constraints_combo.isEnabled(),
+            "plan": dialog._plan_combo.isEnabled(),
+            "import_plan": dialog._import_plan.isEnabled(),
+            "dij": dialog._import_dij.isEnabled(),
+            "mode": dialog._mode_combo.isEnabled(),
+            "machine": dialog._machine_combo.isEnabled(),
+            "tolerance": dialog._tolerance.isEnabled(),
+        }
+
+    def test_the_label_tells_what_is_kept(self, qapp, catalog, matching):
+        plain = VoxelplanImportDialog(None, catalog=catalog, has_ct=True)
+        assert plain._series_combo.itemText(0) == "Current CT (import doses only)"
+        kept = VoxelplanImportDialog(None, catalog=matching, has_ct=True)
+        assert kept._series_combo.itemText(0) == "Current CT (keep patient)"
+        assert kept._series_combo.itemData(0) == dialog_module._CURRENT_CT
+        assert not kept._keep_ct()
+
+    def test_choosing_it_enables_everything(self, qapp, matching, dataset):
+        dialog = VoxelplanImportDialog(None, catalog=matching, has_ct=True, plan="107")
+        dialog._import_dij.setChecked(True)
+        _check(dialog, "synth105_dc.h5")
+        dialog._series_combo.setCurrentIndex(0)
+        assert dialog._keep_ct()
+        assert all(self._enabled(dialog).values())
+        assert dialog._current_ct_hint.isHidden()
+        assert dialog._structures_combo.itemText(0) == "Keep current structures"
+        assert dialog._structures_combo.currentData() is None
+        selection = dialog.selection()
+        assert selection == {
+            "patient": "synth",
+            "series": "000",
+            "plan": "107",
+            "structures": None,
+            "constraints": "auto",
+            "load_plan": True,
+            "radiation_mode": None,
+            "machine": None,
+            "energy_tolerance": 1.0,
+            "load_dij": True,
+            "doses": [str(dataset / "synth105_dc.h5")],
+            "keep_ct": True,
+        }
+
+    def test_structures_can_be_replaced(self, qapp, matching):
+        dialog = VoxelplanImportDialog(None, catalog=matching, has_ct=True)
+        dialog._series_combo.setCurrentIndex(0)
+        combo = dialog._structures_combo
+        texts = [combo.itemText(i) for i in range(combo.count())]
+        assert texts[:2] == ["Keep current structures", "Auto"] and "None" not in texts
+        combo.setCurrentIndex(1)
+        assert dialog.selection()["structures"] == "auto"
+        combo.setCurrentIndex(combo.findData(None))
+        assert dialog.selection()["structures"] is None
+
+    def test_the_structure_choices_follow_the_ct_choice(self, qapp, matching):
+        dialog = VoxelplanImportDialog(None, catalog=matching, has_ct=True)
+        combo = dialog._structures_combo
+        assert [combo.itemText(i) for i in range(2)] == ["Auto", "None"]
+        assert dialog.selection()["structures"] == "auto"
+        dialog._series_combo.setCurrentIndex(0)
+        assert combo.itemText(0) == "Keep current structures" and combo.currentIndex() == 0
+        dialog._series_combo.setCurrentIndex(1)
+        assert [combo.itemText(i) for i in range(2)] == ["Auto", "None"]
+        assert dialog.selection()["structures"] == "auto"
+
+    def test_the_first_matching_series_is_selected(self, qapp, catalog):
+        series = [
+            {**catalog["patients"][0]["series"][0], "series": number, "matches_ct": match}
+            for number, match in (("000", False), ("001", True), ("002", True))
+        ]
+        patient = {**catalog["patients"][0], "series": series}
+        dialog = VoxelplanImportDialog(
+            None, catalog={"patients": [patient], "patient": "synth"}, has_ct=True
+        )
+        dialog._series_combo.setCurrentIndex(0)
+        assert dialog.selection()["series"] == "001" and dialog.selection()["keep_ct"]
+
+    def test_without_a_match_only_doses_remain_with_a_hint(self, qapp, catalog):
+        dialog = VoxelplanImportDialog(None, catalog=catalog, has_ct=True, plan="107")
+        assert dialog._current_ct_hint.isHidden()
+        dialog._series_combo.setCurrentIndex(0)
+        assert not any(self._enabled(dialog).values())
+        assert not dialog._current_ct_hint.isHidden()
+        assert "differs from the CT of this folder" in dialog._current_ct_hint.text()
+        assert "only doses" in dialog._current_ct_hint.text()
+        selection = dialog.selection()
+        assert selection["keep_ct"] is True and selection["series"] is None
+        assert selection["plan"] is None and selection["structures"] is None
+        assert selection["load_plan"] is False and selection["load_dij"] is False
+        dialog._series_combo.setCurrentIndex(1)
+        assert dialog._current_ct_hint.isHidden()
+        assert self._enabled(dialog)["plan"]
+
+    def test_a_folder_without_series_says_so(self, qapp, catalog):
+        patient = {**catalog["patients"][0], "series": []}
+        dialog = VoxelplanImportDialog(
+            None, catalog={"patients": [patient], "patient": "synth"}, has_ct=True
+        )
+        dialog._series_combo.setCurrentIndex(0)
+        assert "no CT image series" in dialog._current_ct_hint.text()
+        assert not dialog._current_ct_hint.isHidden()
+
+    def test_the_hint_is_not_shown_without_a_workspace_ct(self, dialog):
+        assert dialog._current_ct_hint.isHidden()
+
+    def test_a_pln_preselects_the_current_ct_if_it_matches(self, qapp, catalog, matching):
+        kept = VoxelplanImportDialog(
+            None, catalog=matching, has_ct=True, plan="105", prefer_current_ct=True
+        )
+        selection = kept.selection()
+        assert selection["keep_ct"] and selection["plan"] == "105" and selection["load_plan"]
+        assert selection["series"] == "000" and selection["structures"] is None
+        plain = VoxelplanImportDialog(
+            None, catalog=catalog, has_ct=True, plan="105", prefer_current_ct=True
+        )
+        assert not plain.selection()["keep_ct"] and plain.selection()["series"] == "000"
+        nothing = VoxelplanImportDialog(
+            None, catalog=matching, has_ct=False, plan="105", prefer_current_ct=True
+        )
+        assert not nothing.selection()["keep_ct"]
+
+    def test_a_hed_preselects_its_series(self, qapp, matching):
+        dialog = VoxelplanImportDialog(None, catalog=matching, has_ct=True, series="000")
+        assert not dialog.selection()["keep_ct"] and dialog.selection()["series"] == "000"
+
+    def test_a_dos_preselects_the_current_ct_also_without_a_match(
+        self, qapp, catalog, matching, dataset
+    ):
+        dose = str(dataset / "synth105_dc.h5")
+        for given in (catalog, matching):
+            dialog = VoxelplanImportDialog(None, catalog=given, has_ct=True, dose=dose)
+            selection = dialog.selection()
+            assert selection["keep_ct"] is True and selection["doses"] == [dose]
+        assert dialog.selection()["series"] == "000"
+        assert (
+            VoxelplanImportDialog(None, catalog=catalog, has_ct=True, dose=dose).selection()[
+                "series"
+            ]
+            is None
+        )
+
+    def test_a_dos_adds_the_dose_without_importing_the_plan(self, qapp, matching, dataset):
+        dose = str(dataset / "synth105_dc.h5")
+        dialog = VoxelplanImportDialog(
+            None, catalog=matching, has_ct=True, dose=dose, plan="105", prefer_current_ct=True
+        )
+        selection = dialog.selection()
+        assert selection["keep_ct"] is True and selection["series"] == "000"
+        assert selection["plan"] is None and selection["load_plan"] is False
+        assert selection["structures"] is None and selection["doses"] == [dose]
+        dialog._plan_combo.setCurrentIndex(dialog._plan_combo.findData("105"))
+        assert dialog.selection()["load_plan"] is True
+
+    def test_the_choice_survives_a_patient_change_with_a_match(self, qapp, matching):
+        other = {**matching["patients"][0], "patient": "other"}
+        dialog = VoxelplanImportDialog(
+            None,
+            catalog={"patients": [matching["patients"][0], other], "patient": "synth"},
+            has_ct=True,
+        )
+        dialog._series_combo.setCurrentIndex(0)
+        dialog._patient_combo.setCurrentIndex(1)
+        assert dialog._keep_ct() and dialog._plan_combo.isEnabled()
+        assert dialog._structures_combo.itemText(0) == "Keep current structures"
+        assert dialog.selection()["patient"] == "other"
+
+
 @pytest.fixture
 def widget(qapp, monkeypatch):
     def synchronous(self, fn, on_success=None, on_error=None, **kwargs):
@@ -577,9 +758,13 @@ class TestRouting:
         assert seen["buttons"] == ["Voxelplan / KonRad", "DICOM", "Cancel"]
         assert seen["default"] == "Voxelplan / KonRad"
 
-    def test_load_file_opens_the_dialog_with_a_dos_file(self, widget, dataset, monkeypatch):
+    def test_load_file_opens_the_dialog_with_a_dos_file(
+        self, widget, dataset, tmp_path, monkeypatch
+    ):
         opened = []
-        dos = str(dataset / "synth105.dos")
+        folder = tmp_path / "dos"
+        shutil.copytree(dataset, folder)
+        dos = str(write_dose_pair(folder, "synth105"))
         monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (dos, ""))
         monkeypatch.setattr(
             WorkflowWidget,
@@ -588,8 +773,72 @@ class TestRouting:
         )
         widget._on_load_file()
         assert opened == [
-            (str(dataset.resolve()), {"patient": "synth", "file_path": dos, "dose": dos})
+            (str(folder.resolve()), {"patient": "synth", "file_path": dos, "dose": dos})
         ]
+
+    @pytest.mark.parametrize(
+        "name, patient",
+        [
+            ("synth105.2009Dec22_141328.pln", None),
+            ("synth105.pln.bak.pln", None),
+            ("SYNTH105.PLN", "SYNTH"),
+            ("notes.pln", None),
+            ("random.hed", None),
+        ],
+    )
+    def test_load_file_opens_the_dialog_for_any_voxelplan_file(
+        self, widget, dataset, tmp_path, monkeypatch, name, patient
+    ):
+        folder = tmp_path / "any"
+        shutil.copytree(dataset, folder)
+        (folder / name).write_text("x")
+        opened = []
+        monkeypatch.setattr(
+            QFileDialog, "getOpenFileName", lambda *a, **k: (str(folder / name), "")
+        )
+        monkeypatch.setattr(
+            WorkflowWidget,
+            "_open_voxelplan_import_dialog",
+            lambda self, directory, **kw: opened.append((directory, kw)),
+        )
+        loaded = []
+        monkeypatch.setattr(
+            WorkflowWidget, "_load_into_workspace", lambda self, *a: loaded.append(a)
+        )
+        widget._on_load_file()
+        assert not loaded
+        assert opened == [
+            (str(folder.resolve()), {"patient": patient, "file_path": str(folder / name)})
+        ]
+
+    def test_an_unparsed_file_opens_the_dialog_on_the_default_patient(
+        self, widget, dataset, tmp_path, monkeypatch
+    ):
+        folder = tmp_path / "backup"
+        shutil.copytree(dataset, folder)
+        backup = folder / "synth105.2009Dec22_141328.pln"
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(backup), ""))
+        shown = []
+
+        def accept(self):
+            shown.append((self._patient_combo.currentData(), self.selection()))
+            return QDialog.DialogCode.Rejected
+
+        monkeypatch.setattr(VoxelplanImportDialog, "exec", accept)
+        widget._on_load_file()
+        ((patient, selection),) = shown
+        assert patient == "synth" and selection["plan"] is None
+        assert selection["series"] == "000" and selection["keep_ct"] is False
+
+    def test_a_folder_without_voxelplan_patients_says_so(self, widget, tmp_path, monkeypatch):
+        (tmp_path / "lonely.pln").write_text("x")
+        monkeypatch.setattr(
+            QFileDialog, "getOpenFileName", lambda *a, **k: (str(tmp_path / "lonely.pln"), "")
+        )
+        warned = []
+        monkeypatch.setattr(wf.QMessageBox, "warning", lambda *a: warned.append(a))
+        widget._on_load_file()
+        assert len(warned) == 1 and "No Voxelplan data found" in warned[0][2]
 
     def test_a_dos_file_is_imported_onto_the_current_ct(
         self, widget, dataset, tmp_path, monkeypatch
@@ -642,6 +891,82 @@ class TestRouting:
         assert shown[0]["doses"] == [str(mine)]
         ws = widget.session.workspace
         assert ws.has("ct", "cst", "stf", "pln") and list(ws.results) == ["current", "synth105"]
+
+    def _load_folder_ct(self, widget, folder):
+        widget.session.execute(
+            widget.session.prepare(
+                "import_voxelplan",
+                importer=VoxelplanImporter(folder),
+                selection={"patient": "synth", "structures": "auto", "doses": []},
+            )
+        )
+
+    def _accept_and_record(self, monkeypatch, filename):
+        shown = []
+
+        def accept(self):
+            shown.append(self.selection())
+            return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr(VoxelplanImportDialog, "exec", accept)
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(filename), ""))
+        return shown
+
+    def test_a_pln_is_imported_onto_the_current_ct(self, widget, dataset, monkeypatch):
+        self._load_folder_ct(widget, dataset)
+        ws = widget.session.workspace
+        ct, cst = ws.ct, ws.cst
+        shown = self._accept_and_record(monkeypatch, dataset / "synth105.pln")
+        warned = []
+        monkeypatch.setattr(wf.QMessageBox, "warning", lambda *a: warned.append(a))
+        widget._on_load_file()
+        (selection,) = shown
+        assert selection["keep_ct"] is True and selection["series"] == "000"
+        assert selection["plan"] == "105" and selection["load_plan"] is True
+        assert selection["structures"] is None
+        assert ws.ct is ct and ws.cst is cst
+        assert ws.has("stf", "pln", "result")
+        assert list(ws.results) == ["synth105", "synth105_dc"]
+        assert ws.active_result == "synth105"
+        assert not warned
+
+    def test_a_pln_with_another_ct_selects_the_series_of_the_folder(
+        self, widget, dataset, monkeypatch
+    ):
+        import SimpleITK as sitk
+
+        from pyRadPlan.ct import validate_ct
+
+        widget.session.workspace.ct = validate_ct(cube_hu=sitk.Image([5, 5, 5], sitk.sitkFloat32))
+        shown = self._accept_and_record(monkeypatch, dataset / "synth105.pln")
+        widget._on_load_file()
+        (selection,) = shown
+        assert selection["keep_ct"] is False and selection["series"] == "000"
+        assert selection["plan"] == "105"
+
+    def test_a_hed_selects_its_series_even_if_the_ct_matches(self, widget, dataset, monkeypatch):
+        self._load_folder_ct(widget, dataset)
+        ct = widget.session.workspace.ct
+        shown = self._accept_and_record(monkeypatch, dataset / "synth000.hed")
+        widget._on_load_file()
+        (selection,) = shown
+        assert selection["keep_ct"] is False and selection["series"] == "000"
+        assert widget.session.workspace.ct is not ct
+
+    def test_a_dos_file_of_the_folder_ct_is_imported_onto_the_current_ct(
+        self, widget, dataset, tmp_path, monkeypatch
+    ):
+        folder = tmp_path / "dos"
+        shutil.copytree(dataset, folder)
+        mine = write_dose_pair(folder, "synth105", peak=2.0)
+        self._load_folder_ct(widget, folder)
+        shown = self._accept_and_record(monkeypatch, mine)
+        widget._on_load_file()
+        (selection,) = shown
+        assert selection["keep_ct"] is True and selection["series"] == "000"
+        assert selection["doses"] == [str(mine)]
+        assert selection["plan"] is None and selection["load_plan"] is False
+        assert selection["structures"] is None
 
     @pytest.mark.parametrize(
         "filename, series, plan, hu",

@@ -283,6 +283,12 @@ def status_text(present: Iterable[str], tracker: StageTracker) -> str:
 #: the session reports them next to those of :func:`merge_loaded_data`.
 LOAD_NOTES_KEY = "load_notes"
 
+#: Key of the loaded data holding ``(name, result)``: a result that is added to the results of
+#: the workspace under *name* (suffixed if taken) and becomes the active one, instead of
+#: replacing the active result as the key ``"result"`` does. Imports onto the current
+#: patient use it for the weights of an imported plan.
+ADDED_RESULT_KEY = "added_result"
+
 
 def merge_loaded_data(
     data: Mapping[str, Any],
@@ -297,10 +303,13 @@ def merge_loaded_data(
     the results are replaced by those of the file, so observers never see a new CT with
     the previous patient's structures or products. Imports without a CT update the current
     patient: a loaded plan result replaces the active result, any other loaded result
-    (e.g. a bare dose) is added under a free name, and the existing results are kept. A
-    structure set needs a CT, in the file or already loaded; otherwise it is skipped with
-    a warning. See :func:`~pyRadPlan.app._results.loaded_results` for the results a file
-    brings.
+    (e.g. a bare dose) is added under a free name, and the existing results are kept; a
+    result under :data:`ADDED_RESULT_KEY` is added under a free name and made the active
+    one. A structure set needs a CT, in the file or already loaded; otherwise it is skipped
+    with a warning. Loaded steering information (``stf``) without a dose influence matrix
+    removes the one of the workspace, which belongs to the previous steering information
+    (its columns are the bixels of the previous beams). See
+    :func:`~pyRadPlan.app._results.loaded_results` for the results a file brings.
 
     Parameters
     ----------
@@ -327,18 +336,28 @@ def merge_loaded_data(
     if "cst" in payload and "ct" not in payload and not has_ct:
         warnings.append("Load a CT before loading a structure set; the structures were skipped.")
         payload.pop("cst")
+    if "stf" in payload and "dij" not in payload and "dij" in keys:
+        payload["dij"] = None
     loaded, loaded_active = loaded_results(data)
+    added = data.get(ADDED_RESULT_KEY)
     if "ct" in payload:
         payload = {**dict.fromkeys(keys), **payload}
+        if added is not None:
+            loaded_active = unique_result_name(added[0], loaded)
+            loaded[loaded_active] = added[1]
         payload.update(results=loaded, active_result=loaded_active)
-    elif loaded:
+    elif loaded or added is not None:
         merged = dict(results or {})
+        active = active_result
+        if added is not None:
+            active = unique_result_name(added[0], {*merged, active_result, DEFAULT_RESULT_NAME})
+            merged[active] = added[1]
         for name, result in loaded.items():
             if name == DEFAULT_RESULT_NAME:
                 merged[active_result] = result
             else:
                 merged[unique_result_name(name, {*merged, active_result})] = result
-        payload.update(results=merged, active_result=active_result)
+        payload.update(results=merged, active_result=active)
     return payload, warnings
 
 

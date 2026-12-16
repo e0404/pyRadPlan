@@ -99,8 +99,11 @@ also holds image files is imported as Voxelplan; one that also holds DICOM files
 import DICOM or Voxelplan / KonRad). Only the files directly in the folder are read, not those
 of subfolders. File names are matched without regard to case, so exports with upper-case names
 (``PAT000.HED``) work. *Load File* with a ``.pln``, ``.hed`` or ``.dos`` file opens the dialog
-of its folder with the patient and plan or CT series of the file preselected, and a ``.dos`` file
-checked as dose. The dialog offers:
+of its folder, whatever the file is called: the patient and plan or CT series of the file are
+preselected if its name has the form ``<patient><number>.<ext>``, and a ``.dos`` file is checked
+as dose. A file with another name, such as the backup ``quasimodo105.2009Dec22_141328.pln``,
+opens the dialog on the first patient of the folder (the message "No Voxelplan data found" appears
+if the folder has none). The dialog offers:
 
 * the patient (if the folder has several) and the CT series;
 * the plan, described by what it has (``107 - 3 fields (stf+bwf, siemens), dose, DVH``), or
@@ -115,13 +118,25 @@ checked as dose. The dialog offers:
   further ``S_<name>.dos`` of a plan, with their ``.hed``), each with its plan. The nominal dose
   of the chosen plan is checked by default. "Add .dos files..." adds any ``.dos`` file with a
   header ``.hed`` of the same name (e.g. a dose calculated for a worst case scenario) by hand;
-* "Current CT (import doses only)" as CT series, offered when a patient is already loaded: only
-  the checked doses are imported, onto the CT of the loaded patient and as further results,
-  and the structures, plan and dose influence matrix are left as they are.
+* "Current CT" as CT series, offered when a patient is already loaded: the loaded CT and patient
+  are kept and the import is added to them. The doses are always added, as further results.
+  Structures, plan and dose influence matrix are stored for the CT grid of the folder, so they
+  can only be imported if a CT series of the folder has the same grid as the loaded CT (size,
+  spacing and origin, compared from the headers to 1e-3 mm). Then the entry reads "Current CT
+  (keep patient)" and the structures (by default "Keep current structures"), constraints, plan,
+  weights, matrix, radiation mode, machine and tolerance are offered as for a new patient. If no
+  series matches, the entry reads "Current CT (import doses only)", only doses can be imported,
+  and the dialog says that the grid of the loaded CT differs from the CT of the folder.
+  *Load File* of a ``.dos`` file preselects "Current CT" and imports only that dose (no plan
+  unless chosen), that of a ``.pln`` file does so if a series matches, and that of a ``.hed``
+  file selects the series of the file (a new patient).
 
 The plan result with the imported weights is the active result and each dose is a result of its
 own, named by its file (``quasimodo101_dc``, ``quasimodo101_bc_dc``, ``quasimodo101``, ...; a
-name used twice gets a suffix). Doses are independent of the plan: they are placed on the CT
+name used twice gets a suffix). Onto the current CT, the weights do not replace the active
+result: they are added as a result named after the plan (``quasimodo105``, with a suffix if
+taken) and become the active one, and the existing results stay. A plan imported without its
+dose influence matrix removes the matrix of the previous plan, which belongs to other beamlets. Doses are independent of the plan: they are placed on the CT
 grid whichever plan, if any, is imported.
 A plan or dose that cannot be imported (for example particle energies further from the machine
 than the tolerance) does not stop the import: the rest is loaded and the reason is shown.

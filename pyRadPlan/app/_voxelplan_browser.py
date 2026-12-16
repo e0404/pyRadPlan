@@ -223,6 +223,8 @@ def estimate_memory(
 
     Values are working-memory allowances by component, not a measurement of free tab memory.
     Source images use decoded sizes; HDF5 and gzip compression cannot hide oversized data.
+    With ``keep_ct`` no CT is read (the CT of the workspace is the reference for the voxel
+    count), while structures, plan, matrix and doses are charged as in a full import.
     """
     from pyRadPlan.io.voxelplan import VoxelplanImporter  # noqa: PLC0415
 
@@ -232,11 +234,10 @@ def estimate_memory(
     keep_ct = bool(selection.get("keep_ct"))
     if keep_ct:
         if session.workspace.ct is None:
-            raise ValueError("Importing only the doses needs a CT in the workspace.")
+            raise ValueError("Importing onto the current CT needs a CT in the workspace.")
         n = math.prod(session.workspace.ct.cube_hu.GetSize())
         parts = {"CT": 0}
-        plan = {}
-        selection = {**selection, "structures": None, "load_plan": False}
+        plan = reader._plan_files(selection["plan"]) if selection.get("plan") is not None else {}
     else:
         ct_files = reader._series()
         if ct_files is None:

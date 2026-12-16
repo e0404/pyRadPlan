@@ -362,7 +362,9 @@ def _import_voxelplan(
 ) -> dict:
     from ._voxelplan_browser import check_memory  # noqa: PLC0415
 
-    # Browser imports never implicitly load structures, doses or a full matrix.
+    # Browser imports never implicitly load structures, doses or a full matrix. With keep_ct the
+    # selection carries the same fields (series, plan, structures, ...), and the import checks
+    # that the CT grid of the series is that of the workspace CT.
     selection = {
         "structures": None,
         "load_plan": False,

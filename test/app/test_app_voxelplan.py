@@ -32,6 +32,7 @@ from pyRadPlan.app._io import (
     voxelplan_file_choice,
 )
 from pyRadPlan.app._results import loaded_results
+from pyRadPlan.ct import validate_ct
 from pyRadPlan.io._factory import detect_format
 from pyRadPlan.io.voxelplan import VoxelplanImporter
 
@@ -151,8 +152,35 @@ class TestCatalog:
         }
         assert is_voxelplan_file(dataset / "synth105.pln")
         assert is_voxelplan_file(dataset / "synth000.hed")
-        assert not is_voxelplan_file(dataset / "notes.pln")
         assert not is_voxelplan_file(dataset / "synth105.cst")
+        assert not is_voxelplan_file(dataset / "missing105.pln")
+
+    def test_any_voxelplan_file_opens_the_dialog(self, dataset, tmp_path):
+        backup = dataset / "synth105.2009Dec22_141328.pln"
+        assert backup.exists() and voxelplan_file_choice(backup)["patient"] is None
+        assert is_voxelplan_file(backup)
+        folder = tmp_path / "upper"
+        folder.mkdir()
+        for name in ("SYNTH105.PLN", "SYNTH000.HED", "Notes.Pln", "free.dos", "notes.txt"):
+            (folder / name).write_text("x")
+        assert is_voxelplan_file(folder / "SYNTH105.PLN")
+        assert is_voxelplan_file(folder / "SYNTH000.HED")
+        assert is_voxelplan_file(folder / "Notes.Pln")
+        assert is_voxelplan_file(folder / "free.dos")
+        assert not is_voxelplan_file(folder / "notes.txt")
+        assert not is_voxelplan_file(folder)
+
+    def test_unparsed_file_names_choose_nothing(self, dataset):
+        choice = voxelplan_file_choice(dataset / "synth105.2009Dec22_141328.pln")
+        assert choice["directory"] == str(dataset.resolve())
+        assert (choice["patient"], choice["plan"], choice["series"], choice["dose"]) == (
+            None,
+            None,
+            None,
+            None,
+        )
+        upper = voxelplan_file_choice(dataset / "SYNTH105.PLN")
+        assert (upper["patient"], upper["plan"]) == ("SYNTH", "105")
 
     def test_scanned_file_choice_distinguishes_series_and_plan_headers(self, tmp_path):
         folder = write_dataset(tmp_path)
@@ -276,10 +304,11 @@ class TestCatalog:
         write_dose_pair(folder, "quasimodo101")
         write_dose_pair(folder, "mine")
         (folder / "alone.dos").write_bytes(b"no header")
+        (folder / "QUASIMODO102.DOS").write_bytes(b"x")
         assert is_voxelplan_file(folder / "quasimodo101.dos")
-        assert is_voxelplan_file(folder / "QUASIMODO101.DOS")
+        assert is_voxelplan_file(folder / "QUASIMODO102.DOS")
         assert is_voxelplan_file(folder / "mine.dos")
-        assert not is_voxelplan_file(folder / "alone.dos")
+        assert is_voxelplan_file(folder / "alone.dos")
         assert not is_voxelplan_file(folder / "mine.txt")
 
     def test_scan_operation_returns_importer_and_catalog(self, session, dataset):
@@ -454,28 +483,10 @@ class TestImport:
         assert ws.active_result == "current"
         assert ws.results["mine"]["physical_dose"].values[5, 3, 2] == pytest.approx(3.0)
 
-    def test_keep_ct_ignores_everything_but_the_doses(self, session, dataset):
-        _import(session, dataset, structures=None)
-        ct = session.workspace.ct
-        _import(
-            session,
-            dataset,
-            keep_ct=True,
-            plan="105",
-            structures="auto",
-            load_plan=True,
-            load_dij=True,
-            doses=[str(dataset / "synth105_dc.h5")],
-        )
-        ws = session.workspace
-        assert ws.ct is ct
-        assert not ws.has("cst", "stf", "pln", "dij")
-        assert list(ws.results) == ["synth105_dc"]
-
-    def test_keep_ct_without_doses_changes_nothing(self, session, dataset):
+    def test_keep_ct_without_a_selection_changes_nothing(self, session, dataset):
         _import(session, dataset, structures=None)
         messages = _import(session, dataset, keep_ct=True, doses=[])
-        assert messages == ["No dose was selected."]
+        assert messages == ["Nothing was selected to import."]
         assert session.workspace.present() == {"ct"} and not session.workspace.results
 
     def test_keep_ct_needs_a_ct(self, session, dataset):
@@ -495,7 +506,19 @@ class TestImport:
             ({"plan": "105", "load_plan": True, "doses": ["dc"]}, 4),
             ({"plan": "107", "load_plan": True, "load_dij": True, "doses": ["dc", "bc"]}, 6),
             ({"plan": "105", "load_plan": True, "machine": "NoSuchMachine", "load_dij": True}, 4),
-            ({"keep_ct": True, "doses": ["dc", "bc", "missing"]}, 3),
+            ({"keep_ct": True, "structures": None, "doses": ["dc", "bc", "missing"]}, 3),
+            ({"keep_ct": True, "structures": "auto", "plan": "105", "load_plan": True}, 2),
+            (
+                {
+                    "keep_ct": True,
+                    "plan": "107",
+                    "load_plan": True,
+                    "load_dij": True,
+                    "structures": None,
+                    "doses": ["dc"],
+                },
+                3,
+            ),
         ],
     )
     def test_progress_steps_add_up(self, session, dataset, monkeypatch, selection, total):
@@ -527,7 +550,7 @@ class TestImport:
         monkeypatch.setattr(VoxelplanImporter, "progress", spy)
         _import(session, dataset, **selection)
         (counter,) = seen
-        assert counter["advanced"] == counter["total"]
+        assert counter["advanced"] == counter["total"] == total
 
     def test_failing_plan_keeps_ct_and_structures(self, session, dataset):
         events = []
@@ -578,6 +601,309 @@ class TestImport:
         _import(session, dataset, plan=None)
         assert session.workspace.present() == {"ct", "cst"}
         assert not session.workspace.results
+
+
+def _grid_variant(ct, **changes):
+    """A CT of *ct* with a changed ``origin``, ``spacing`` or ``size`` (cropped in z)."""
+    image = sitk.Image(ct.cube_hu)
+    if "size" in changes:
+        image = image[:, :, : changes["size"]]
+    if "origin" in changes:
+        image.SetOrigin(tuple(o + d for o, d in zip(image.GetOrigin(), changes["origin"])))
+    if "spacing" in changes:
+        image.SetSpacing(changes["spacing"])
+    if "direction" in changes:
+        image.SetDirection(changes["direction"])
+    return validate_ct(cube_hu=image)
+
+
+def _series_matches(session, folder):
+    (patient,) = _scan(session, folder)["catalog"]["patients"]
+    return {entry["series"]: entry["matches_ct"] for entry in patient["series"]}
+
+
+class TestMatchesCt:
+    def test_false_without_a_ct(self, session, dataset):
+        assert _series_matches(session, dataset) == {"000": False}
+        assert (
+            voxelplan_catalog(VoxelplanImporter(dataset))["patients"][0]["series"][0]["matches_ct"]
+            is False
+        )
+
+    def test_a_placeholder_ct_matches_nothing(self, dataset):
+        importer = VoxelplanImporter(dataset)
+        (patient,) = voxelplan_catalog(importer, ct=object())["patients"]
+        assert patient["series"][0]["matches_ct"] is False
+
+    def test_true_for_the_ct_of_the_folder(self, session, dataset):
+        _import(session, dataset, structures=None)
+        assert _series_matches(session, dataset) == {"000": True}
+
+    def test_each_series_is_compared(self, session, tmp_path):
+        folder = write_dataset(tmp_path)
+        header = write_second_series(folder)
+        text = header.read_text().replace("pixel_size 2.000000", "pixel_size 1.000000")
+        header.write_text(text)
+        _import(session, folder, series="000", structures=None)
+        assert _series_matches(session, folder) == {"000": True, "001": False}
+        _import(session, folder, series="001", structures=None)
+        assert _series_matches(session, folder) == {"000": False, "001": True}
+
+    @pytest.mark.parametrize(
+        "changes, matches",
+        [
+            ({"origin": (5e-4, 0.0, -5e-4)}, True),
+            ({"spacing": (2.0004, 2.0, 3.0)}, True),
+            ({"origin": (2e-3, 0.0, 0.0)}, False),
+            ({"origin": (0.0, 0.0, 3.0)}, False),
+            ({"spacing": (2.0, 2.0, 3.01)}, False),
+            ({"size": 5}, False),
+            ({"direction": (0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0)}, False),
+        ],
+    )
+    def test_grid_comparison_has_a_small_tolerance(self, session, dataset, changes, matches):
+        _import(session, dataset, structures=None)
+        session.workspace.ct = _grid_variant(session.workspace.ct, **changes)
+        assert _series_matches(session, dataset) == {"000": matches}
+
+    def test_catalog_takes_the_ct_as_argument(self, dataset):
+        ct = VoxelplanImporter(dataset).load_ct()
+        importer = VoxelplanImporter(dataset)
+        (patient,) = voxelplan_catalog(importer, ct=ct)["patients"]
+        assert patient["series"][0]["matches_ct"] is True
+        other = _grid_variant(ct, spacing=(1.0, 1.0, 1.0))
+        (patient,) = voxelplan_catalog(importer, ct=other)["patients"]
+        assert patient["series"][0]["matches_ct"] is False
+
+    def test_a_folder_without_series_matches_nothing(self, session, dataset, tmp_path):
+        folder = tmp_path / "cube"
+        folder.mkdir()
+        for name in ("synth110_ct.h5", "synth110_1.stf", "synth000.cst"):
+            shutil.copy(dataset / name, folder / name)
+        _import(session, dataset, structures=None)
+        (patient,) = _scan(session, folder)["catalog"]["patients"]
+        assert patient["series"] == []
+
+    def test_unreadable_header_does_not_match(self, session, tmp_path):
+        folder = write_dataset(tmp_path)
+        _import(session, folder, structures=None)
+        text = (folder / "synth000.hed.xml").read_text()
+        (folder / "synth000.hed.xml").write_text(
+            text.replace("<OrientationX> +1.0 +0.0 +0.0", "<OrientationX> +0.0 +1.0 +0.0")
+        )
+        assert _series_matches(session, folder) == {"000": False}
+
+
+class TestKeepCt:
+    @pytest.fixture
+    def loaded(self, session, dataset):
+        """A session with the CT and the structures of the folder."""
+        _import(session, dataset, structures="auto")
+        return session
+
+    def test_structures_are_imported_onto_the_current_ct(self, session, dataset):
+        _import(session, dataset, structures=None)
+        ct = session.workspace.ct
+        _import(session, dataset, keep_ct=True, series="000", structures="auto")
+        ws = session.workspace
+        assert ws.ct is ct and ws.cst is not None
+        assert {v.name for v in ws.cst.vois} >= {"BODY", "ptv"}
+        assert ws.cst.vois[0].mask.GetSize() == ct.cube_hu.GetSize()
+
+    def test_structures_default_to_the_ones_of_the_workspace(self, loaded, dataset):
+        ws = loaded.workspace
+        ct, cst = ws.ct, ws.cst
+        messages = _import(loaded, dataset, keep_ct=True, series="000", plan="105", load_plan=True)
+        assert messages == []
+        assert ws.ct is ct and ws.cst is cst
+        assert ws.has("stf", "pln", "result")
+
+    def test_plan_weights_are_a_new_active_result(self, loaded, dataset):
+        _import(loaded, dataset, plan="105", structures="auto", load_plan=True)
+        ws = loaded.workspace
+        previous, previous_stf = ws.result, ws.stf
+        assert ws.active_result == "current"
+        _import(loaded, dataset, keep_ct=True, series="000", plan="105", load_plan=True)
+        assert list(ws.results) == ["current", "synth105"]
+        assert ws.results["current"] is previous
+        assert ws.active_result == "synth105" and ws.result is ws.results["synth105"]
+        assert ws.stf is not previous_stf
+        assert len(ws.result.fluence) == ws.stf.total_number_of_bixels == 7
+        _import(loaded, dataset, keep_ct=True, series="000", plan="105", load_plan=True)
+        assert list(ws.results) == ["current", "synth105", "synth105_2"]
+        assert ws.active_result == "synth105_2"
+
+    def test_plan_result_name_avoids_existing_results_and_doses(self, loaded, dataset, tmp_path):
+        folder = tmp_path / "named"
+        shutil.copytree(dataset, folder)
+        write_dose_pair(folder, "synth105", peak=2.0)
+        loaded.workspace.add_result("synth105", {"physical_dose": sitk.Image(2, 2, 2, 8)})
+        _import(
+            loaded,
+            folder,
+            keep_ct=True,
+            series="000",
+            plan="105",
+            load_plan=True,
+            doses=[str(folder / "synth105.dos")],
+        )
+        ws = loaded.workspace
+        assert list(ws.results) == ["synth105", "synth105_2", "synth105_3"]
+        assert ws.active_result == "synth105_2"
+        assert ws.results["synth105_3"]["physical_dose"].values[5, 3, 2] == pytest.approx(2.0)
+
+    def test_a_plan_without_weights_keeps_the_active_result(self, loaded, dataset):
+        _import(loaded, dataset, plan="105", structures="auto", load_plan=True)
+        ws = loaded.workspace
+        previous = ws.result
+        messages = _import(loaded, dataset, keep_ct=True, series="000", plan="106", load_plan=True)
+        assert "Plan 106 has no weights matching its steering files." in messages
+        assert ws.stf is not None
+        assert ws.result is previous and ws.active_result == "current"
+        assert list(ws.results) == ["current"]
+        assert loaded.tracker.result_stale
+
+    @pytest.mark.filterwarnings("ignore")
+    def test_dij_of_the_plan_is_imported(self, loaded, dataset):
+        _import(
+            loaded,
+            dataset,
+            keep_ct=True,
+            series="000",
+            plan="107",
+            load_plan=True,
+            load_dij=True,
+        )
+        ws = loaded.workspace
+        assert ws.has("stf", "pln", "dij", "result")
+        assert ws.dij.total_num_of_bixels == len(ws.result.fluence)
+        assert ws.active_result == "synth107"
+        assert loaded.stages()["dij"] == "done"
+
+    @pytest.mark.filterwarnings("ignore")
+    def test_a_plan_without_dij_removes_the_dij_of_the_previous_plan(self, loaded, dataset):
+        _import(
+            loaded, dataset, keep_ct=True, series="000", plan="107", load_plan=True, load_dij=True
+        )
+        ws = loaded.workspace
+        assert ws.dij is not None
+        _import(loaded, dataset, keep_ct=True, series="000", plan="105", load_plan=True)
+        assert ws.dij is None
+        assert ws.stf is not None and ws.pln is not None
+        assert loaded.stages()["dij"] == "missing"
+        assert not loaded.actions()["optimize"]
+
+    @pytest.mark.filterwarnings("ignore")
+    def test_doses_and_structures_leave_the_dij_of_the_plan_in_place(self, loaded, dataset):
+        _import(
+            loaded, dataset, keep_ct=True, series="000", plan="107", load_plan=True, load_dij=True
+        )
+        ws = loaded.workspace
+        dij, stf = ws.dij, ws.stf
+        _import(
+            loaded, dataset, keep_ct=True, series="000", doses=[str(dataset / "synth105_dc.h5")]
+        )
+        assert ws.dij is dij and ws.stf is stf
+        assert loaded.stages()["dij"] == "done"
+        # New structures outdate it as any edit of the structures does.
+        _import(loaded, dataset, keep_ct=True, series="000", structures="auto")
+        assert ws.dij is dij and ws.stf is stf
+        assert loaded.stages()["dij"] == "stale"
+
+    @pytest.mark.parametrize(
+        "selection",
+        [
+            {"structures": "auto"},
+            {"plan": "105", "load_plan": True},
+            {"plan": "105", "load_plan": True, "structures": "auto", "load_dij": True},
+        ],
+    )
+    @pytest.mark.parametrize(
+        "changes", [{"origin": (0.0, 0.0, 3.0)}, {"spacing": (1.0, 1.0, 3.0)}, {"size": 4}]
+    )
+    def test_a_different_grid_refuses_structures_and_plan(
+        self, session, dataset, selection, changes
+    ):
+        _import(session, dataset, structures=None)
+        session.workspace.ct = _grid_variant(session.workspace.ct, **changes)
+        scan = _scan(session, dataset)
+        with pytest.raises(PreconditionError, match="differs") as error:
+            session.prepare(
+                "import_voxelplan",
+                importer=scan["importer"],
+                selection={"keep_ct": True, "series": "000", "structures": None, **selection},
+            )
+        assert error.value.code == "grid_mismatch"
+        assert session.workspace.present() == {"ct"}
+
+    def test_a_folder_without_series_refuses_structures_and_plan(self, session, dataset, tmp_path):
+        folder = tmp_path / "cube"
+        folder.mkdir()
+        for name in ("synth110_ct.h5", "synth110_1.stf"):
+            shutil.copy(dataset / name, folder / name)
+        _import(session, dataset, structures=None)
+        scan = _scan(session, folder)
+        with pytest.raises(PreconditionError, match="no CT image series") as error:
+            session.prepare(
+                "import_voxelplan",
+                importer=scan["importer"],
+                selection={"keep_ct": True, "structures": "auto"},
+            )
+        assert error.value.code == "grid_mismatch"
+
+    def test_doses_alone_are_imported_onto_any_ct(self, session, dataset):
+        _import(session, dataset, structures=None)
+        ct = _grid_variant(session.workspace.ct, spacing=(1.0, 1.0, 3.0))
+        session.workspace.ct = ct
+        messages = _import(
+            session,
+            dataset,
+            keep_ct=True,
+            series="000",
+            plan="105",
+            structures=None,
+            load_plan=False,
+            doses=[str(dataset / "synth105_dc.h5")],
+        )
+        ws = session.workspace
+        assert messages == [] and ws.ct is ct
+        assert list(ws.results) == ["synth105_dc"]
+        assert not ws.has("cst") and not ws.has("stf")
+        dose = ws.results["synth105_dc"]["physical_dose"].values
+        assert dose.GetSize() == ct.cube_hu.GetSize()
+
+    def test_the_selected_series_places_the_files_and_defines_the_grid(self, session, tmp_path):
+        folder = write_dataset(tmp_path)
+        header = write_second_series(folder)
+        header.write_text(header.read_text().replace("pixel_size 2.000000", "pixel_size 1.000000"))
+        _import(session, folder, series="000", structures=None)
+        scan = _scan(session, folder)
+        selection = {"keep_ct": True, "structures": "auto"}
+        with pytest.raises(PreconditionError) as error:
+            session.prepare(
+                "import_voxelplan",
+                importer=scan["importer"],
+                selection={**selection, "series": "001"},
+            )
+        assert error.value.code == "grid_mismatch"
+        session.execute(
+            session.prepare(
+                "import_voxelplan",
+                importer=scan["importer"],
+                selection={**selection, "series": "000"},
+            )
+        )
+        assert session.workspace.cst is not None
+
+    def test_missing_ct_is_refused_with_plan_and_structures_too(self, session, dataset):
+        scan = _scan(session, dataset)
+        with pytest.raises(PreconditionError) as error:
+            session.prepare(
+                "import_voxelplan",
+                importer=scan["importer"],
+                selection={"keep_ct": True, "plan": "105", "load_plan": True},
+            )
+        assert error.value.code == "no_ct"
 
 
 class TestLoadNotes:

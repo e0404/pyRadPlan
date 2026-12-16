@@ -235,6 +235,114 @@ def test_keep_ct_estimates_only_the_doses_on_the_workspace_ct(tmp_path):
         estimate_memory(str(folder), selection, Session())
 
 
+def test_keep_ct_estimates_structures_plan_and_matrix_without_a_ct(tmp_path):
+    """Onto the current CT the CT is free, but structures, plan and matrix are charged."""
+    folder = write_dataset(tmp_path)
+    _prune(folder)
+    session = Session(auto_plan=False)
+    _scan_voxelplan(session, str(folder))
+    _import_voxelplan(session, {"patient": "synth", "structures": None})
+    base = {"patient": "synth", "series": "000", "keep_ct": True, "structures": None}
+    nothing = estimate_memory(str(folder), base, session)
+    assert nothing["CT"] == nothing["structures"] == nothing["plan / matrix"] == 0
+
+    labelmap = str(folder / "synth.voi")
+    structures = estimate_memory(str(folder), {**base, "structures": labelmap}, session)
+    assert structures["CT"] == 0 and structures["structures"] > 0
+    assert (
+        structures["structures"]
+        == estimate_memory(
+            str(folder), {"patient": "synth", "series": "000", "structures": labelmap}, Session()
+        )["structures"]
+    )
+
+    plan = estimate_memory(str(folder), {**base, "plan": "105", "load_plan": True}, session)
+    assert plan["CT"] == 0 and plan["plan / matrix"] > 0
+    without_plan = estimate_memory(str(folder), {**base, "plan": "105"}, session)
+    assert without_plan["plan / matrix"] == 0
+    matrix = estimate_memory(
+        str(folder), {**base, "plan": "107", "load_plan": True, "load_dij": True}, session
+    )
+    header_only = estimate_memory(str(folder), {**base, "plan": "107", "load_plan": True}, session)
+    assert matrix["plan / matrix"] > header_only["plan / matrix"] > 0
+
+
+def test_browser_keep_ct_imports_plan_structures_and_dij_of_a_matching_series(tmp_path):
+    """Scanning with a loaded CT marks the series that matches it; the import uses it."""
+    folder = write_dataset(tmp_path)
+    _prune(folder)
+    session = Session(auto_plan=False)
+    catalog = _scan_voxelplan(session, str(folder))
+    assert catalog["patients"][0]["series"][0]["matches_ct"] is False
+    _import_voxelplan(session, {"patient": "synth", "structures": None})
+    ct, ws = session.workspace.ct, session.workspace
+    catalog = _scan_voxelplan(session, str(folder))
+    assert catalog["patients"][0]["series"][0]["matches_ct"] is True
+    _import_voxelplan(
+        session,
+        {
+            "patient": "synth",
+            "series": "000",
+            "keep_ct": True,
+            "plan": "107",
+            "load_plan": True,
+            "load_dij": True,
+            "structures": catalog["patients"][0]["structures"][0]["path"],
+        },
+    )
+    assert ws.ct is ct and ws.has("cst", "stf", "pln", "dij", "result")
+    assert list(ws.results) == ["synth107"] and ws.active_result == "synth107"
+    assert ws.dij.total_num_of_bixels == len(ws.result.fluence)
+
+
+def test_browser_keep_ct_refuses_structures_and_plan_for_another_grid(tmp_path):
+    import SimpleITK as sitk
+
+    from pyRadPlan.app import PreconditionError
+    from pyRadPlan.ct import validate_ct
+
+    folder = write_dataset(tmp_path)
+    _prune(folder)
+    session = Session(auto_plan=False)
+    _scan_voxelplan(session, str(folder))
+    _import_voxelplan(session, {"patient": "synth", "structures": None})
+    image = sitk.Image(session.workspace.ct.cube_hu)
+    image.SetSpacing((1.0, 1.0, 3.0))
+    ct = validate_ct(cube_hu=image)
+    session.workspace.ct = ct
+    catalog = _scan_voxelplan(session, str(folder))
+    assert catalog["patients"][0]["series"][0]["matches_ct"] is False
+    for extra in ({"plan": "105", "load_plan": True}, {"structures": "auto"}):
+        with pytest.raises(PreconditionError) as error:
+            _import_voxelplan(
+                session, {"patient": "synth", "series": "000", "keep_ct": True, **extra}
+            )
+        assert error.value.code == "grid_mismatch"
+    assert session.workspace.ct is ct and session.workspace.cst is None
+    _import_voxelplan(
+        session,
+        {
+            "patient": "synth",
+            "series": "000",
+            "keep_ct": True,
+            "doses": [str(folder / "synth105_dc.h5")],
+        },
+    )
+    assert list(session.workspace.results) == ["synth105_dc"]
+
+
+def test_browser_keep_ct_selection_is_validated_like_the_normal_import(tmp_path):
+    folder = _prune(write_dataset(tmp_path))
+    session = Session(auto_plan=False)
+    _scan_voxelplan(session, str(folder))
+    _import_voxelplan(session, {"patient": "synth", "structures": None})
+    keep = {"patient": "synth", "keep_ct": True}
+    for field, value in (("series", "042"), ("plan", "999"), ("structures", "../x.vdx")):
+        with pytest.raises(ValueError, match=f"Unknown {field}"):
+            _import_voxelplan(session, {**keep, field: value})
+    assert not session.workspace.has("cst", "stf")
+
+
 def test_browser_import_of_doses_and_keep_ct(tmp_path):
     """Doses are chosen by path from the catalog, also onto the current CT."""
     folder = write_dataset(tmp_path)

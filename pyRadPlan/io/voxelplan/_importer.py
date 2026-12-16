@@ -208,6 +208,14 @@ class VoxelplanImporter(BaseImporter):
             for number, files in sorted(plans.items())
         ]
 
+    def plan_name(self, plan: Union[int, str, os.PathLike, None] = None) -> str:
+        """Name of a plan: the patient and the plan number, e.g. ``"quasimodo105"``.
+
+        *plan* is resolved as in :meth:`load_plan`.
+        """
+        key = self._resolve_plan(plan)
+        return f"{self._patient()['patient']}{key}"
+
     def _plan_number(self, plan: Union[int, str, os.PathLike]) -> str:
         """Return the plan number of a plan given as number or as the path of one of its files."""
         if isinstance(plan, int) or (isinstance(plan, str) and plan.strip().isdigit()):
@@ -291,6 +299,28 @@ class VoxelplanImporter(BaseImporter):
         return self._cached(read_cst, source) if source else None
 
     # ------------------------------------------------------------------ CT
+
+    def ct_grid(self, series: Optional[dict] = None) -> Optional[dict]:
+        """Grid of a CT series, from its headers only (no voxels are read).
+
+        Parameters
+        ----------
+        series : dict, optional
+            The files of a series of the folder (an entry of ``list_patients()[i]["series"]``);
+            the selected series by default.
+
+        Returns
+        -------
+        dict or None
+            ``size`` ``(x, y, z)``, ``spacing``, ``origin`` and ``direction`` of the image
+            :meth:`load_ct` builds from that series. ``None`` if there is no image series,
+            when the CT would be built from the cube of a plan.
+        """
+        series = self._series() if series is None else series
+        if series is None:
+            return None
+        hed, xml = self._series_headers(series)
+        return geo.ct_grid(hed, geo.image_offset(hed, xml))
 
     def load_ct(self) -> CT:
         """Load the CT: the image series if there is one, else the cube of the first plan."""

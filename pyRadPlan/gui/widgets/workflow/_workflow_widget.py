@@ -913,7 +913,8 @@ class WorkflowWidget(WorkspaceWidget):
 
         Both phases run in the worker thread, like the DICOM import. *patient* and *plan*
         are preselected in the dialog. A *file_path* selects its plan or CT series once
-        the scan has classified it; a *dose* file is checked in the dialog.
+        the scan has classified it; a *dose* file is checked in the dialog. The scan compares
+        the CT series with the CT of the workspace (``matches_ct``).
         """
         operation = self._prepare(
             "Import Voxelplan", "scan_voxelplan", directory=directory, patient=patient
@@ -957,6 +958,7 @@ class WorkflowWidget(WorkspaceWidget):
             series=series,
             has_ct=self._ws.ct is not None,
             dose=dose,
+            prefer_current_ct=file_path is not None and file_path.lower().endswith(".pln"),
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return

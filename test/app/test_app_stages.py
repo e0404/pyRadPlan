@@ -5,6 +5,7 @@ import pytest
 
 from pyRadPlan.app import StageTracker, Workspace
 from pyRadPlan.app._stages import (
+    ADDED_RESULT_KEY,
     available_actions,
     merge_loaded_data,
     nested_fraction,
@@ -257,6 +258,60 @@ def test_other_results_without_ct_are_added_under_free_names():
 def test_import_without_ct_keeps_the_patient():
     payload, _ = merge_loaded_data({"pln": 3, "dij": None}, True, WORKSPACE_KEYS)
     assert payload == {"pln": 3}
+
+
+def test_added_result_joins_the_results_and_becomes_active():
+    active, snapshot, loaded = _result(), _result(2.0), _result(3.0)
+    existing = {"current": active, "plan": snapshot}
+    data = {ADDED_RESULT_KEY: ("plan", loaded), "stf": 1}
+    payload, _ = merge_loaded_data(data, True, WORKSPACE_KEYS, existing)
+    assert list(payload["results"]) == ["current", "plan", "plan_2"]
+    assert payload["results"]["plan_2"] is loaded and payload["results"]["plan"] is snapshot
+    assert payload["results"]["current"] is active
+    assert payload["active_result"] == "plan_2"
+    assert ADDED_RESULT_KEY not in payload and "result" not in payload
+
+    payload, _ = merge_loaded_data({ADDED_RESULT_KEY: ("current", loaded)}, True, WORKSPACE_KEYS)
+    assert list(payload["results"]) == ["current_2"] and payload["active_result"] == "current_2"
+
+    ws = Workspace()
+    ws.set_many(**{key: value for key, value in payload.items() if key != "ct"})
+    assert ws.active_result == "current_2" and ws.result is loaded
+
+
+def test_added_result_takes_its_name_before_the_other_loaded_results():
+    loaded = _result(3.0)
+    data = {ADDED_RESULT_KEY: ("plan", loaded), "doses": {"plan": "image", "extra": "image"}}
+    payload, _ = merge_loaded_data(data, True, WORKSPACE_KEYS, {"current": _result()})
+    assert list(payload["results"]) == ["current", "plan", "plan_2", "extra"]
+    assert payload["results"]["plan"] is loaded and payload["active_result"] == "plan"
+
+
+def test_added_result_of_a_new_patient_is_the_active_one():
+    loaded = _result(3.0)
+    data = {"ct": 1, ADDED_RESULT_KEY: ("plan", loaded), "doses": {"plan": "image"}}
+    payload, _ = merge_loaded_data(data, True, WORKSPACE_KEYS, {"old": _result()})
+    assert list(payload["results"]) == ["plan", "plan_2"]
+    assert payload["active_result"] == "plan_2" and payload["results"]["plan_2"] is loaded
+
+
+def test_steering_information_without_dij_removes_the_previous_dij():
+    payload, _ = merge_loaded_data({"stf": 1, "pln": 3}, True, WORKSPACE_KEYS)
+    assert payload == {"stf": 1, "pln": 3, "dij": None}
+    payload, _ = merge_loaded_data({"stf": 1, "dij": 2}, True, WORKSPACE_KEYS)
+    assert payload == {"stf": 1, "dij": 2}
+    payload, _ = merge_loaded_data({"pln": 3}, True, WORKSPACE_KEYS)
+    assert payload == {"pln": 3}
+    payload, _ = merge_loaded_data({"stf": 1}, True, ("ct", "stf"))
+    assert payload == {"stf": 1}
+
+    t = Tracked()
+    _all_loaded(t)
+    payload, _ = merge_loaded_data({"stf": object()}, True, WORKSPACE_KEYS)
+    t.ws.set_many(**payload)
+    assert t.ws.dij is None
+    assert t.stages()["dij"] == "missing" and t.stages()["stf"] == "done"
+    assert not available_actions(t.ws.present())["optimize"]
 
 
 def test_structures_need_a_ct():

@@ -95,10 +95,20 @@ selections)`, `scan_dicom(directory)` (returns the importer and the catalog) and
 `import_voxelplan(importer, selection)` (the Voxelplan / KonRad folder import; `selection["doses"]`
 are paths of dose files of the catalog (`voxelplan_catalog` lists them per patient as `doses`;
 `voxelplan_dose_entry(path)` makes the entry of a hand-picked `.dos`), each becoming a result of
-its own named by its file, independent of the plan; with `keep_ct` only the doses are imported,
-onto the workspace CT, and `PreconditionError(code="no_ct")` is raised without one; a failing plan
-or dose is reported, not raised; `folder_kind` picks the import of a folder by the priority DICOM,
-Voxelplan, images, and `folder_kinds` lists every kind it matches, for a frontend that asks). Loads put the user warnings of the importers
+its own named by its file, independent of the plan; with `keep_ct` the import goes onto the
+workspace CT (`PreconditionError(code="no_ct")` without one): the doses always, and `structures`,
+`plan` (steering information, weights, with `load_dij` the matrix) only if the CT grid of the
+`series` equals that of the CT (`VoxelplanImporter.ct_grid`, size and direction exact, spacing and
+origin to 1e-3 mm; the catalog tells it per series as `matches_ct`, from `scan_voxelplan`, which
+compares with the workspace CT), else `PreconditionError(code="grid_mismatch")`; the weights are
+added under `plan_name` (`<patient><number>`, made unique) as the active result by the loaded-data
+key `ADDED_RESULT_KEY` of `merge_loaded_data`, which also removes the matrix of the workspace when
+a load brings steering information without one; a failing plan or dose is reported, not raised;
+`is_voxelplan_file(path)` is true for any existing file with a Voxelplan extension (`.pln`,
+`.hed`, `.dos`), whatever its name, which Load File routes to the import dialog, and
+`voxelplan_file_choice(path)` preselects the patient, plan, series or dose its name gives, if any;
+`folder_kind` picks the import of a folder by the priority DICOM, Voxelplan, images, and
+`folder_kinds` lists every kind it matches, for a frontend that asks). Loads put the user warnings of the importers
 into the loaded data (`LOAD_NOTES_KEY`), which the commit reports. Image imports need SimpleITK
 file IO and refuse with `PreconditionError(code="not_available")` without it. The Voxelplan
 browser prototype uses the same importer with read-only WORKERFS mounts. Its protocol methods

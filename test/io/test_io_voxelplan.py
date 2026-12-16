@@ -409,6 +409,97 @@ class TestCt:
         np.testing.assert_allclose(ct.cube_hu.GetSpacing(), (2.0, 2.0, 2.0))
 
 
+class TestCtGrid:
+    @staticmethod
+    def _assert_same_grid(grid, image):
+        assert grid["size"] == image.GetSize()
+        assert grid["spacing"] == image.GetSpacing()
+        assert grid["origin"] == image.GetOrigin()
+        assert grid["direction"] == image.GetDirection()
+        assert geo.grid_matches(grid, image, tolerance=0.0)
+
+    def test_the_grid_is_that_of_the_loaded_ct(self, importer, ct):
+        self._assert_same_grid(importer.ct_grid(), ct.cube_hu)
+
+    def test_no_voxels_are_read(self, dataset, monkeypatch):
+        def fail(*args, **kwargs):
+            raise AssertionError("the cube was read")
+
+        monkeypatch.setattr(rd, "read_raw_cube", fail)
+        monkeypatch.setattr("pyRadPlan.io.voxelplan._import_ct.read_raw_cube", fail)
+        assert VoxelplanImporter(dataset).ct_grid()["size"] == (DIM_X, DIM_Y, DIM_Z)
+
+    def test_grid_without_xml_offset_and_other_spacing(self, tmp_path):
+        folder = write_dataset(tmp_path)
+        (folder / "synth000.hed.xml").unlink()
+        text = (folder / "synth000.hed").read_text()
+        (folder / "synth000.hed").write_text(
+            text.replace("pixel_size 2.000000", "pixel_size 2.500000")
+        )
+        importer = VoxelplanImporter(folder)
+        grid = importer.ct_grid()
+        assert grid["spacing"] == (2.5, 2.5, DZ)
+        np.testing.assert_allclose(grid["origin"], (1.25, 1.25, -9.0))
+        self._assert_same_grid(grid, importer.load_ct().cube_hu)
+
+    def test_grid_of_a_given_and_of_the_selected_series(self, tmp_path):
+        folder = write_dataset(tmp_path)
+        header = write_second_series(folder)
+        header.write_text(header.read_text().replace("pixel_size 2.000000", "pixel_size 1.000000"))
+        importer = VoxelplanImporter(folder)
+        series = importer._patient()["series"]
+        assert importer.ct_grid(series["000"])["spacing"] == (PS, PS, DZ)
+        assert importer.ct_grid(series["001"])["spacing"] == (1.0, 1.0, DZ)
+        assert importer.ct_grid() == importer.ct_grid(series["000"])
+        second = VoxelplanImporter(folder, series=1)
+        assert second.ct_grid() == importer.ct_grid(series["001"])
+        self._assert_same_grid(second.ct_grid(), second.load_ct().cube_hu)
+
+    def test_no_series_no_grid(self, cube_only):
+        assert VoxelplanImporter(cube_only).ct_grid() is None
+
+    def test_unsupported_geometry_is_refused_as_load_ct_does(self, dataset):
+        importer = VoxelplanImporter(dataset)
+        (patient,) = [p for p in importer.list_patients() if p["patient"] == "synth"]
+        files = dict(patient["series"]["000"])
+        hed = rd.read_hed(files["hed"])
+        hed["z_table"][:, 1] = [9, 6, 3, 0, -3, -6]
+        importer._file_cache[("read_hed", files["hed"])] = hed
+        with pytest.raises(ValueError, match="strictly increasing"):
+            importer.ct_grid(files)
+
+    @pytest.mark.parametrize(
+        "change, matches",
+        [
+            (lambda im: None, True),
+            (lambda im: im.SetOrigin(tuple(o + 9e-4 for o in im.GetOrigin())), True),
+            (lambda im: im.SetOrigin(tuple(o + 1.1e-3 for o in im.GetOrigin())), False),
+            (lambda im: im.SetSpacing((PS + 9e-4, PS, DZ)), True),
+            (lambda im: im.SetSpacing((PS, PS, DZ + 2e-3)), False),
+            (lambda im: im.SetDirection((0, 1, 0, 1, 0, 0, 0, 0, 1)), False),
+        ],
+    )
+    def test_matching_has_a_tolerance(self, importer, ct, change, matches):
+        image = sitk.Image(ct.cube_hu)
+        change(image)
+        assert geo.grid_matches(importer.ct_grid(), image) is matches
+
+    def test_matching_needs_the_same_size_and_a_3d_image(self, importer, ct):
+        grid = importer.ct_grid()
+        assert not geo.grid_matches(grid, ct.cube_hu[:, :, :5])
+        assert not geo.grid_matches(grid, sitk.JoinSeries([ct.cube_hu, ct.cube_hu]))
+
+    def test_plan_name(self, dataset):
+        assert VoxelplanImporter(dataset).plan_name("105") == "synth105"
+        assert VoxelplanImporter(dataset).plan_name(106) == "synth106"
+        assert VoxelplanImporter(dataset).plan_name(dataset / "synth107.pln") == "synth107"
+        assert VoxelplanImporter(dataset / "synth106.pln").plan_name() == "synth106"
+        with pytest.raises(ValueError, match="select a plan"):
+            VoxelplanImporter(dataset).plan_name()
+        with pytest.raises(ValueError, match="not found"):
+            VoxelplanImporter(dataset).plan_name("999")
+
+
 # ---------------------------------------------------------------------- structures
 
 

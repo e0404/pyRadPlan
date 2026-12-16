@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QLabel,
     QMessageBox,
     QPushButton,
     QTableWidget,
@@ -39,6 +40,7 @@ _DOSE_TYPES = {
     "wc_dc": "Worst case (_wc_dc.h5)",
     "dos": "Dose cube (.dos)",
 }
+_KEEP_STRUCTURES = "Keep current structures"
 _PATH_ROLE = Qt.ItemDataRole.UserRole
 _MANUAL_ROLE = Qt.ItemDataRole.UserRole + 1
 _ENTRY_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -84,12 +86,18 @@ class VoxelplanImportDialog(QDialog):
     series : str, optional
         The CT series to preselect, if the patient has it.
     has_ct : bool
-        Whether the workspace has a CT: offers "Current CT", which imports only doses, onto
-        that CT.
+        Whether the workspace has a CT: offers "Current CT", which keeps it and imports onto
+        it. Structures, plan and dose influence are importable only if a series of the
+        catalog has ``matches_ct`` (its grid is that of the CT, see
+        :func:`pyRadPlan.app._io.voxelplan_catalog`); otherwise only doses are.
     dose : str, optional
         A dose file (e.g. the ``.dos`` of Load File) to check, added to the table if the
-        catalog does not list it. With *has_ct*, the current CT is preselected, and the file
-        is the only dose checked at first.
+        catalog does not list it. With *has_ct*, the current CT is preselected, no plan is
+        imported (the file is only added to the patient), and the file is the only dose
+        checked at first.
+    prefer_current_ct : bool
+        Preselect the current CT if a series of the catalog matches it (Load File of a
+        ``.pln``). An explicit *series* (a ``.hed``) is preselected otherwise.
     """
 
     def __init__(
@@ -102,12 +110,14 @@ class VoxelplanImportDialog(QDialog):
         series: Optional[str] = None,
         has_ct: bool = False,
         dose: Optional[str] = None,
+        prefer_current_ct: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Import Voxelplan / KonRad")
         self.resize(680, 460)
         self._has_ct = has_ct
         self._manual: dict[str, dict] = {}
+        self._structures_keep: Optional[bool] = None
 
         if catalog is None:
             catalog = voxelplan_catalog(importer, patient)
@@ -127,6 +137,10 @@ class VoxelplanImportDialog(QDialog):
 
         self._series_combo = QComboBox()
         self._form.addRow("CT series:", self._series_combo)
+
+        self._current_ct_hint = QLabel()
+        self._current_ct_hint.setWordWrap(True)
+        self._form.addRow(self._current_ct_hint)
 
         self._plan_combo = QComboBox()
         self._form.addRow("Plan:", self._plan_combo)
@@ -193,10 +207,12 @@ class VoxelplanImportDialog(QDialog):
             index = self._series_combo.findData(series)
             if index >= 0:
                 self._series_combo.setCurrentIndex(index)
+        if has_ct and (dose is not None or (prefer_current_ct and self._matching_series())):
+            self._series_combo.setCurrentIndex(self._series_combo.findData(_CURRENT_CT))
+            if dose is not None:
+                self._plan_combo.setCurrentIndex(self._plan_combo.findData(None))
         if dose is not None:
             self._select_dose(dose, only=True)
-            if has_ct:
-                self._series_combo.setCurrentIndex(self._series_combo.findData(_CURRENT_CT))
 
     def _build_dose_widget(self) -> QWidget:
         """Return the dose table with the button to add files."""
@@ -235,7 +251,8 @@ class VoxelplanImportDialog(QDialog):
         self._series_combo.blockSignals(True)
         self._series_combo.clear()
         if self._has_ct:
-            self._series_combo.addItem("Current CT (import doses only)", _CURRENT_CT)
+            label = "keep patient" if self._matching_series() else "import doses only"
+            self._series_combo.addItem(f"Current CT ({label})", _CURRENT_CT)
         for item in series:
             size = item["size"]
             text = (
@@ -264,14 +281,8 @@ class VoxelplanImportDialog(QDialog):
         self._plan_combo.setCurrentIndex(self._plan_combo.findData(chosen))
         self._plan_combo.blockSignals(False)
 
-        self._fill_files(
-            self._structures_combo,
-            [("Auto", "auto"), ("None", None)],
-            [
-                (f"{s['label']}  [{s['origin']}]", s["path"])
-                for s in self._entry.get("structures", [])
-            ],
-        )
+        self._structures_keep = None
+        self._fill_structures()
         self._fill_files(
             self._constraints_combo,
             [("Auto", "auto")],
@@ -283,6 +294,24 @@ class VoxelplanImportDialog(QDialog):
         self._fill_machines()
         self._fill_doses()
         self._plan_changed()
+
+    def _fill_structures(self) -> None:
+        """List the structure files; onto the current CT, the first choice keeps its structures."""
+        keep = self._keep_ct() and self._import_usable()
+        if keep == self._structures_keep:
+            return
+        self._structures_keep = keep
+        leading = [(_KEEP_STRUCTURES, None), ("Auto", "auto")]
+        if not keep:
+            leading = [("Auto", "auto"), ("None", None)]
+        self._fill_files(
+            self._structures_combo,
+            leading,
+            [
+                (f"{s['label']}  [{s['origin']}]", s["path"])
+                for s in self._entry.get("structures", [])
+            ],
+        )
 
     def _fill_files(self, combo: QComboBox, leading: list, files: list) -> None:
         combo.clear()
@@ -330,13 +359,33 @@ class VoxelplanImportDialog(QDialog):
     def _keep_ct(self) -> bool:
         return self._series_combo.currentData() == _CURRENT_CT
 
+    def _matching_series(self) -> Optional[str]:
+        """Return the first series of the patient whose grid is that of the current CT."""
+        return next(
+            (s["series"] for s in self._entry.get("series", []) if s.get("matches_ct")), None
+        )
+
+    def _import_usable(self) -> bool:
+        """Whether structures, plan and dose influence can be imported with the chosen CT."""
+        return not self._keep_ct() or self._matching_series() is not None
+
     def _update_enabled(self) -> None:
         keep_ct = self._keep_ct()
+        usable = self._import_usable()
+        self._fill_structures()
         entry = self._plan_entry()
         steering = bool(entry and entry["has_steering"])
         for widget in (self._structures_combo, self._constraints_combo, self._plan_combo):
-            widget.setEnabled(not keep_ct)
-        self._import_plan.setEnabled(steering and not keep_ct)
+            widget.setEnabled(usable)
+        self._import_plan.setEnabled(steering and usable)
+        self._current_ct_hint.setText(
+            "The grid of the loaded CT differs from the CT of this folder, so only doses can "
+            "be imported onto it."
+            if self._entry.get("series")
+            else "This folder has no CT image series to compare with the loaded CT, so only "
+            "doses can be imported onto it."
+        )
+        self._form.setRowVisible(self._current_ct_hint, keep_ct and not usable)
         on = self._import_plan.isChecked() and self._import_plan.isEnabled()
         self._import_dij.setEnabled(on and bool(entry and entry["has_dij"]))
         for widget in (self._mode_combo, self._machine_combo, self._tolerance):
@@ -439,18 +488,21 @@ class VoxelplanImportDialog(QDialog):
             ``structures`` (``"auto"``, ``None`` or a path), ``constraints`` (``"auto"`` or a
             path), ``load_plan``, ``radiation_mode``, ``machine`` (``None`` for Generic, a name
             or the path of a ``.mat``), ``energy_tolerance``, ``load_dij``, ``doses`` (the
-            paths of the checked doses, in the order of the table) and ``keep_ct`` (import only
-            the doses, onto the CT of the workspace: then ``series``, ``plan`` and
-            ``structures`` are ``None`` and nothing but the doses is loaded).
+            paths of the checked doses, in the order of the table) and ``keep_ct`` (import onto
+            the CT of the workspace). With ``keep_ct``, ``series`` is the first series that
+            matches the CT and ``structures`` is ``None`` (keep those of the workspace) unless
+            a file is chosen; if no series matches, only the doses are imported: ``series``,
+            ``plan`` and ``structures`` are ``None``.
         """
         keep_ct = self._keep_ct()
-        plan = None if keep_ct else self._plan_combo.currentData()
+        usable = self._import_usable()
+        plan = self._plan_combo.currentData() if usable else None
         load_plan = plan is not None and self._import_plan.isChecked()
         return {
             "patient": self._patient_combo.currentData(),
-            "series": None if keep_ct else self._series_combo.currentData(),
+            "series": self._matching_series() if keep_ct else self._series_combo.currentData(),
             "plan": plan,
-            "structures": None if keep_ct else self._structures_combo.currentData(),
+            "structures": self._structures_combo.currentData() if usable else None,
             "constraints": self._constraints_combo.currentData(),
             "load_plan": load_plan,
             "radiation_mode": self._mode_combo.currentData(),
