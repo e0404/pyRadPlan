@@ -17,6 +17,7 @@ on:
     branches:
       - main
       - develop
+      - 'dev/**'
       - 'rc/**'
       - 'devops/**'
     paths:
@@ -30,6 +31,7 @@ on:
     branches:
       - main
       - develop
+      - 'dev/**'
     paths:
       - 'web/**'
       - 'pyRadPlan/app/**'

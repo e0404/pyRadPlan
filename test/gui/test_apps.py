@@ -182,3 +182,61 @@ def test_analysis_viewer_starts_on_rbe_weighted_dose(qapp, no_event_loop, test_d
         analysis_viewer(cst=cst, result={"physical_dose": dose, "rbe_x_dose": 1.1 * dose})
 
     assert captured["initial_quantity"] == "rbe_x_dose"
+
+
+@pytest.mark.parametrize("resolution", [{"x": 2.0, "y": 3.0, "z": 4.0}, (2.0, 3.0, 4.0)])
+def test_analysis_viewer_passes_resolution_for_numpy_input(
+    qapp, no_event_loop, test_data_photons, dose, resolution
+):
+    from pyRadPlan.gui.windows import _analysis_win  # noqa: PLC0415 - circular at import time
+
+    _, cst, _ = test_data_photons
+    shown = []
+    original = _analysis_win.show_analysis
+
+    def capture(**kwargs):
+        shown.append((kwargs, original(**kwargs)))
+        return shown[-1][1]
+
+    with patch.object(_analysis_win, "show_analysis", capture):
+        analysis_viewer(cst=cst, result=dose, resolution=resolution)
+    kwargs, window = shown[0]
+    assert kwargs["ct_geometry"]["spacing"] == (2.0, 3.0, 4.0)
+    # Viewer (z, x, y) order.
+    assert window.widget.gamma_widget._resolution == (4.0, 2.0, 3.0)
+    window.close()
+
+
+def test_analysis_viewer_opens_on_precomputed_gamma(qapp, no_event_loop, test_data_photons, dose):
+    from pyRadPlan.analysis import gamma_index  # noqa: PLC0415
+    from pyRadPlan.gui.windows import _analysis_win  # noqa: PLC0415 - circular at import time
+
+    _, cst, _ = test_data_photons
+    reference, evaluated = sitk.GetImageFromArray(dose), sitk.GetImageFromArray(1.05 * dose)
+    for image in (reference, evaluated):
+        image.SetSpacing((3.0, 3.0, 3.0))
+    doses = {"Reference": reference, "Evaluated": evaluated}
+    gamma = gamma_index(dose, 1.05 * dose, (3.0, 3.0, 3.0))
+    windows = []
+    original = _analysis_win.show_analysis
+
+    def capture(**kwargs):
+        windows.append(original(**kwargs))
+        return windows[-1]
+
+    with patch.object(_analysis_win, "show_analysis", capture):
+        analysis_viewer(cst=cst, result=doses, gamma=gamma)
+    widget = windows[0].widget
+    assert widget.tabs.currentWidget() is widget.gamma_widget
+    assert widget.gamma_widget._result_keys == tuple(doses)
+    assert widget.gamma_widget.result.pass_rate() == gamma.pass_rate()
+    windows[0].close()
+
+    with pytest.raises(ValueError, match="gamma_quantities"):
+        analysis_viewer(cst=cst, result=doses, gamma=gamma, gamma_quantities=["dose"])
+
+
+def test_analysis_viewer_rejects_invalid_resolution(qapp, no_event_loop, test_data_photons, dose):
+    _, cst, _ = test_data_photons
+    with pytest.raises(ValueError, match="resolution"):
+        analysis_viewer(cst=cst, result=dose, resolution=(1.0, 0.0, 1.0))

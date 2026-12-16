@@ -4,5 +4,12 @@
   "disclaimer_title": "NOT FOR CLINICAL USE",
   "disclaimer": "pyRadPlan is intended for research and education. It is not a medical device and must not be used for clinical treatment planning.",
   "imprint_url": "https://docs.pyradplan.org/en/latest/legal/imprint.html",
-  "privacy_url": "https://docs.pyradplan.org/en/latest/legal/privacy.html"
+  "privacy_url": "https://docs.pyradplan.org/en/latest/legal/privacy.html",
+  "quickstart_intro": "New here? The quickest start is the TG119 phantom. Choose File > Open Example Phantom > TG119 (or use Load File for your own data). Then:",
+  "quickstart_steps": [
+    "In the plan widget, select a radiation mode (e.g. photons) and a beam preset, then click Apply.",
+    "Click Calc. Dose Influence to compute the dose influence matrix.",
+    "Click Optimize to optimize the fluence; the objectives can be adjusted in the plan widget before.",
+    "Inspect the dose, DVH and statistics in the result view. Snapshot Result keeps a copy; File > Save Result writes it to disk."
+  ]
 }

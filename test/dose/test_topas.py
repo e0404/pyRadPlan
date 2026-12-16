@@ -284,6 +284,14 @@ def test_topas_input_geometry_and_physics(test_data_protons, tmp_path):
         assert modules.count('"') % 2 == 0, modules
 
 
+def test_topas_rejects_a_machine_without_emittance(test_data_carbon, tmp_path):
+    """The generic carbon machine carries no beam emittance or energy spectra for TOPAS."""
+    pln, ct, cst, stf, _dij, _result = test_data_carbon
+    pln = _topas_plan(pln, "none", simu_dir=tmp_path)
+    with pytest.raises(ValueError, match="TOPAS needs the beam emittance of the machine"):
+        calc_dose_forward(ct, cst, stf, pln)
+
+
 def _stf_weights(stf):
     return [b.weight for beam in stf.beams for ray in beam.rays for b in ray.beamlets]
 

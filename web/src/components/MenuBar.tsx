@@ -4,6 +4,8 @@ import { actions, useApp } from "../store/appStore";
 import {
   chooseAndAddBaseData,
   chooseAndLoadFile,
+  chooseAndLoadFolder,
+  exportKind,
   chooseUiMode,
   installWindowHooks,
   refreshPhantoms,
@@ -18,9 +20,10 @@ import { useUiMode, type UiMode } from "../store/uiMode";
 import { setDarkMode, useTheme } from "../theme";
 import { openBaseDataDialog } from "./basedata/BaseDataDialog";
 import { openAboutDialog } from "./help/AboutDialog";
+import { openQuickstartDialog } from "./help/QuickstartDialog";
 import { openLicensesDialog } from "./help/LicensesDialog";
 import { DialogHost } from "./io/DialogHost";
-import { buildMenus, type MenuDefinition, type MenuEntry, type MenuItem } from "./io/menuModel";
+import { buildMenus, type MenuDefinition, type MenuEntry, type MenuItem, START_HINT_TIP } from "./io/menuModel";
 import { openPreferences } from "./settings/PreferencesDialog";
 import "./io/io.css";
 
@@ -50,7 +53,7 @@ function EntryView(props: { entry: MenuEntry; run: (item: MenuItem) => void }) {
     return (
       <div className="submenu-wrap" onMouseEnter={() => entry.enabled && setOpen(true)} onMouseLeave={() => setOpen(false)}>
         <button
-          className={`item has-sub ${entry.enabled ? "" : "disabled"} ${open ? "open" : ""}`}
+          className={`item has-sub ${entry.enabled ? "" : "disabled"} ${open ? "open" : ""} ${entry.highlight ? "start-hint" : ""}`}
           aria-disabled={!entry.enabled}
           aria-haspopup="menu"
           aria-expanded={open}
@@ -78,7 +81,7 @@ function EntryView(props: { entry: MenuEntry; run: (item: MenuItem) => void }) {
   }
   return (
     <button
-      className={`item ${entry.enabled ? "" : "disabled"}`}
+      className={`item ${entry.enabled ? "" : "disabled"} ${entry.highlight ? "start-hint" : ""}`}
       role={entry.checked === undefined ? "menuitem" : entry.radio ? "menuitemradio" : "menuitemcheckbox"}
       aria-checked={entry.checked}
       aria-disabled={!entry.enabled}
@@ -142,6 +145,9 @@ export function MenuBar() {
 
   const handlers: Record<string, (arg?: string) => void> = {
     loadFile: () => void chooseAndLoadFile(),
+    loadFolder: () => void chooseAndLoadFolder(),
+    exportDicom: () => void exportKind("dicom"),
+    exportBinary: () => void exportKind("binary"),
     loadPhantom: (name) => name && void actions.loadPhantom(name),
     savePlan: () => void savePlan(),
     saveDij: () => void saveDij(),
@@ -156,6 +162,7 @@ export function MenuBar() {
     addRbe: () => void chooseAndAddBaseData("rbe_tables"),
     settings: (section) => void openPreferences((section as SettingsSectionId | undefined) ?? null),
     openUrl: (url) => url && window.open(url, "_blank", "noopener,noreferrer"),
+    quickstart: () => void openQuickstartDialog(),
     licenses: () => void openLicensesDialog(),
     about: () => void openAboutDialog(info),
   };
@@ -180,8 +187,9 @@ export function MenuBar() {
           return (
             <div key={menu.id} className={`menu ${isOpen ? "open" : ""}`}>
               <button
-                className={menu.enabled ? "" : "disabled"}
+                className={`${menu.enabled ? "" : "disabled"} ${menu.highlight ? "start-hint" : ""}`}
                 aria-disabled={!menu.enabled}
+                title={menu.highlight ? START_HINT_TIP : undefined}
                 aria-haspopup="menu"
                 aria-expanded={isOpen}
                 data-testid={`menu-${menu.id}`}

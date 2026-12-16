@@ -155,7 +155,116 @@ export interface QiResult {
   rows: { index: number; name: string; color: Vec3; values: Record<string, number | null> }[];
 }
 
+/** Criteria a gamma analysis was computed with (`analysis.gamma`, amendment 31). */
+export interface GammaCriteria {
+  /** Distance to agreement in mm. */
+  dta: number;
+  /** Dose difference in percent of the normalization dose (global) or the local reference dose. */
+  dose_diff: number;
+  /** Dose threshold in percent of the normalization dose. */
+  threshold: number;
+  local: boolean;
+  /** Gamma values above it are upper bounds (the search stops at `max_gamma * dta`). */
+  max_gamma: number;
+  /** The search step is `dta / interp_fraction`. */
+  interp_fraction: number;
+  /** Dose used: the reference maximum unless a custom one was requested. */
+  normalization_dose: number | null;
+  custom_normalization: boolean;
+}
+
+/** All evaluated voxels (`index: null`) or one structure. Numbers are `null` without evaluated voxels. */
+export interface GammaRegion {
+  index: number | null;
+  name: string;
+  color: Vec3 | null;
+  pass_rate: number | null;
+  /** Mean and maximum of the gamma values capped at `max_gamma`; `capped` when one was above. */
+  mean: number | null;
+  max: number | null;
+  capped: boolean;
+  voxels: number;
+  /** Percent of the region's evaluated voxels per bin of `histogram_edges`; the last bin holds all above. */
+  histogram: number[];
+}
+
+export interface GammaAnalysis {
+  reference: string;
+  evaluated: string;
+  /** Unit of the reference quantity. */
+  unit: string;
+  criteria: GammaCriteria;
+  /** e.g. "3 % / 3 mm (global, 10 % threshold)". */
+  criteria_label: string;
+  /** Gamma map on the CT grid, NaN where not evaluated. */
+  gamma: Volume;
+  histogram_edges: number[];
+  regions: GammaRegion[];
+  warnings: string[];
+}
+
+export interface GammaParams {
+  reference: string;
+  evaluated: string;
+  dta?: number;
+  dose_diff?: number;
+  threshold?: number;
+  local?: boolean;
+  /** Omitted or `null`: the reference maximum. */
+  normalization_dose?: number | null;
+  interp_fraction?: number;
+  /** Structures reported per region (positions or names; all when omitted). */
+  names?: (number | string)[];
+}
+
+/** One MLC shape of a beam's delivery sequence; positions in mm in the beam's eye view. */
+export interface SequenceShape {
+  leaf_width: number;
+  /** Lower edge of every leaf row, ascending. */
+  boundaries: number[];
+  /** Left and right leaf of every row. */
+  leaf_positions: [number, number][];
+}
+
+/** `[travel_min, travel_max, stack_min, stack_max]` in mm. */
+export type BevWindow = [number, number, number, number];
+
+export interface SequenceFluence {
+  window: BevWindow;
+  bixel_width: number | null;
+  /** `(stack, travel)`, NaN where the beam has no ray. */
+  optimized: NDArray<Float32Array> | null;
+  delivered: NDArray<Float32Array> | null;
+}
+
+export interface SequenceTarget {
+  /** `(travel, stack)` of the centre of the first bin. */
+  origin: [number, number];
+  spacing: [number, number];
+  /** `(stack, travel)`, 1 where the projected target lies. */
+  mask: NDArray<Uint8Array>;
+}
+
+export interface SequenceBeam {
+  index: number;
+  label: string;
+  orientation: "X" | "Y" | null;
+  window: BevWindow | null;
+  weights: number[];
+  shapes: SequenceShape[];
+  fluence: SequenceFluence | null;
+  target: SequenceTarget | null;
+}
+
+/** `view.sequence` (amendment 30): the delivery sequence of the active result. */
+export interface SequenceView {
+  sequencer: string | null;
+  num_of_levels: number | null;
+  beams: SequenceBeam[];
+}
+
 export interface ViewerMethods {
+  "view.sequence": { params: Record<string, never>; result: SequenceView };
   "view.volume": { params: { name: string; phase?: number; encoding?: VolumeEncoding }; result: Volume };
   "view.structure_masks": {
     params: { names?: number[]; encoding?: MaskEncoding };
@@ -181,6 +290,7 @@ export interface ViewerMethods {
     result: QiResult;
   };
   "analysis.compare_units": { params: { a: string; b: string }; result: { shareable: boolean; scale: number | null } };
+  "analysis.gamma": { params: GammaParams; result: GammaAnalysis };
   "workflow.snapshot": { params: { tag?: string }; result: { state: SessionState; tag: string } };
 }
 

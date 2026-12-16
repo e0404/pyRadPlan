@@ -33,6 +33,24 @@ export function useLayoutMode(): LayoutMode {
   return useSyncExternalStore(subscribeLayout, currentLayout, () => "desktop");
 }
 
+/** Viewport height below which a floating tool window cannot show its content without scrolling. */
+export const COMPACT_WINDOW_HEIGHT = 600;
+
+const compactWindowQuery =
+  typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia(`(max-width: ${LAYOUT_BREAKPOINTS.phone - 0.02}px), (max-height: ${COMPACT_WINDOW_HEIGHT - 0.02}px)`)
+    : null;
+
+function subscribeCompactWindow(onChange: () => void): () => void {
+  compactWindowQuery?.addEventListener("change", onChange);
+  return () => compactWindowQuery?.removeEventListener("change", onChange);
+}
+
+/** Whether floating tool windows fill the screen and scroll (phones, landscape phones, short browser windows). */
+export function useCompactWindow(): boolean {
+  return useSyncExternalStore(subscribeCompactWindow, () => compactWindowQuery?.matches ?? false, () => false);
+}
+
 /** A Qt-style group box; passing `onToggle` makes the title a collapse button. */
 export function GroupBox(props: {
   title: string;

@@ -14,6 +14,10 @@ export interface BootStatus {
   phase: "starting" | "ready" | "failed";
   message: string;
   fraction: number | null;
+  /** Set on a failure caused by the tab running out of memory. */
+  reason?: "memory";
+  /** Warning shown while booting (e.g. a retry after running out of memory). */
+  notice?: string;
 }
 
 export type EventListener = (event: BackendEvent) => void;
@@ -30,6 +34,9 @@ export interface Backend {
   /** Ask the running computation to stop (best effort). */
   cancel(): boolean;
   readonly canCancel: boolean;
+  /** Read-only local files, mounted without materializing their contents (Pyodide only). */
+  mountFiles?(files: File[]): Promise<string>;
+  unmountFiles?(directory: string): Promise<void>;
   dispose(): void;
 }
 

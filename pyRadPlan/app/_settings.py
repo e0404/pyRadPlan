@@ -16,6 +16,7 @@ from typing import Any, Callable, Mapping, Optional
 
 from ._forms import build_form, jsonable, validate_values
 from ._io import (
+    dicom_import_missing,
     export_formats,
     import_formats,
     module_missing,
@@ -30,7 +31,7 @@ AI_MISSING = "Install the optional 'ai' dependencies (pydantic-ai) to use this"
 #: Shown when no AI provider key is configured (the Qt tooltip ``AI_NO_MODEL_TIP``).
 AI_NO_MODEL = (
     "No AI model available: set a provider API key (e.g. ANTHROPIC_API_KEY,"
-    " OPENAI_API_KEY) in the environment or a .env file"
+    " OPENAI_API_KEY) or OLLAMA_BASE_URL in the environment or a .env file"
 )
 
 _NO_HOST_FILES = "The browser runtime has no access to the files of this computer"
@@ -70,8 +71,7 @@ def feature_reasons(allow_pickle: bool = True) -> dict[str, Optional[str]]:
     pyodide = running_in_pyodide()
     return {
         "image_file_io": sitk_missing("ReadImage", "WriteImage"),
-        "dicom_import": sitk_missing("ImageSeriesReader", "ReadImage")
-        or module_missing("pydicom"),
+        "dicom_import": dicom_import_missing(),
         "dicom_export": module_missing("pydicom", "contourpy"),
         "ai": ai_disabled_reason(),
         "ipopt": IPOPT_DISABLED_REASON,

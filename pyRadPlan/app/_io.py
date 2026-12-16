@@ -2,18 +2,21 @@
 
 The load and save steps of both frontends. The Qt GUI writes to and reads from real paths
 (:func:`prepare_save_path`, :func:`prepare_import_image`, :func:`prepare_import_binary`,
-:func:`prepare_scan_dicom`, :func:`prepare_import_dicom`, run as session operations); the
+:func:`prepare_scan_dicom`, :func:`prepare_import_dicom`, :func:`prepare_scan_voxelplan`,
+:func:`prepare_import_voxelplan`, run as session operations); the
 browser works with bytes: uploads are written to a temporary file and read with
 :func:`pyRadPlan.io.load_data`, exports are written by the same code into a temporary
 folder and returned as one file (several files and folders zipped). The format tables
 behind both (``capabilities.formats``, the Qt file dialog filters) are defined here once.
 Which formats work depends on the runtime's SimpleITK: formats needing ``sitk.WriteImage``
 / ``sitk.ReadImage`` are reported unavailable (with the reason) when it lacks them, e.g.
-under the Pyodide SimpleITK stand-in; the image, binary and DICOM imports need them too.
+under the Pyodide SimpleITK stand-in; the image and binary imports need them too (DICOM is
+read with pydicom).
 """
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import os
@@ -30,6 +33,7 @@ import numpy as np
 from ._profiles import running_in_pyodide
 from ._session import Operation, PreconditionError, dij_payload
 from ._results import full_quantities, result_components
+from ._stages import LOAD_NOTES_KEY
 from ._workspace import unique_result_name
 
 MIME_MAT = "application/x-matlab-data"
@@ -123,6 +127,21 @@ def module_missing(*modules: str) -> Optional[str]:
     if not missing:
         return None
     return f"Needs the Python package(s) {', '.join(missing)}, which are not installed"
+
+
+def voxelplan_missing() -> Optional[str]:
+    """Why the Voxelplan folder import cannot run here, ``None`` if it can."""
+    # Voxelplan uses its own readers; only in-memory SimpleITK operations are needed.
+    return module_missing("h5py")
+
+
+def dicom_import_missing() -> Optional[str]:
+    """Why DICOM folders cannot be imported in this runtime, ``None`` if they can.
+
+    The DICOM import reads everything with pydicom (no SimpleITK file IO), so it works
+    under the Pyodide SimpleITK stand-in too.
+    """
+    return module_missing("pydicom")
 
 
 def image_extensions() -> tuple[str, ...]:
@@ -545,8 +564,16 @@ def import_formats(allow_pickle: bool = True) -> list[dict[str, Any]]:
             "DICOM folder",
             [".dcm"],
             ["ct", "cst", "dose"],
-            sitk_missing("ImageSeriesReader", "ReadImage") or module_missing("pydicom"),
+            dicom_import_missing(),
             "A folder (Load Folder), not a single file",
+        ),
+        (
+            "voxelplan",
+            "Voxelplan / KonRad plan or CT header (*.pln, *.hed)",
+            [".pln", ".hed"],
+            ["ct", "cst", "stf", "pln", "result", "dose"],
+            voxelplan_missing(),
+            "Opens the import dialog of its folder; use Load Folder in the browser",
         ),
     ]
     rows = []
@@ -602,27 +629,81 @@ def _payload_bytes(data: Any) -> bytes:
     return np.asarray(data).tobytes()
 
 
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+
+
+def _package_warning(caught: warnings.WarningMessage) -> bool:
+    """Whether a caught warning is one of pyRadPlan's own user warnings."""
+    if not issubclass(caught.category, UserWarning):
+        return False
+    package = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.abspath(caught.filename).startswith(package + os.sep)
+
+
+def summarize_notes(messages: Sequence[str]) -> list[str]:
+    """Drop repeated messages; ones differing only in numbers collapse into the first.
+
+    The first of a group is kept with the number of similar ones that followed.
+    """
+    order: list[str] = []
+    groups: dict[str, list[str]] = {}
+    for message in messages:
+        key = _NUMBER.sub("#", message)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        if message not in groups[key]:
+            groups[key].append(message)
+    return [
+        groups[key][0]
+        if len(groups[key]) == 1
+        else f"{groups[key][0]} (and {len(groups[key]) - 1} similar)"
+        for key in order
+    ]
+
+
+def collect_load_notes(compute: Callable[[], dict]) -> dict:
+    """Run a load and add the user warnings of pyRadPlan raised meanwhile to its data.
+
+    The notes (``LOAD_NOTES_KEY``, a short list without repeats) are reported by the
+    session's commit of a load; other warnings (third-party, deprecations) are not.
+    """
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        data = compute()
+    notes = [str(w.message) for w in caught if _package_warning(w)]
+    notes = summarize_notes([*(data.get(LOAD_NOTES_KEY) or ()), *notes])
+    if notes:
+        data = {**data, LOAD_NOTES_KEY: notes}
+    return data
+
+
 def load_path_data(path: Any, allow_pickle: bool = True) -> dict:
     """Read everything a file or folder holds (:func:`pyRadPlan.io.load_data`).
 
     The importers need a CT; a dose-only archive (Save Result as npz) is returned as a bare
     ``dose`` instead, which merges onto the loaded patient. Pickles are refused (see
-    :func:`pickle_load_reason`).
+    :func:`pickle_load_reason`). Warnings of the importer come back as ``LOAD_NOTES_KEY``.
     """
     from pyRadPlan.io import load_data  # noqa: PLC0415
 
     check_pickle_load(path, allow_pickle)
-    try:
-        return load_data(path)
-    except ValueError:
-        if not os.fspath(path).lower().endswith(".npz"):
-            raise
-        from pyRadPlan.io.npz import NpzImporter  # noqa: PLC0415
 
-        dose = NpzImporter(path).load_dose()
-        if dose is None:
-            raise
-        return {"dose": dose}
+    def read() -> dict:
+        try:
+            with _dicom_decoder_precondition():
+                return load_data(path)
+        except ValueError:
+            if not os.fspath(path).lower().endswith(".npz"):
+                raise
+            from pyRadPlan.io.npz import NpzImporter  # noqa: PLC0415
+
+            dose = NpzImporter(path).load_dose()
+            if dose is None:
+                raise
+            return {"dose": dose}
+
+    return collect_load_notes(read)
 
 
 def _load_upload(filename: str, payload: bytes, allow_pickle: bool = True) -> dict:
@@ -880,14 +961,39 @@ def folder_has_images(directory: Any) -> bool:
     )
 
 
-def folder_kind(directory: Any) -> Optional[str]:
-    """``"dicom"`` for a DICOM folder, ``"images"`` for image files, ``None`` for neither."""
+def _is_dicom_folder(directory: str) -> bool:
     from pyRadPlan.io.dicom import DicomImporter  # noqa: PLC0415
 
-    if DicomImporter.handles_directory(os.fspath(directory)):
-        return "dicom"
-    if folder_has_images(directory):
-        return "images"
+    return DicomImporter.handles_directory(directory)
+
+
+def _is_voxelplan_folder(directory: str) -> bool:
+    try:
+        from pyRadPlan.io.voxelplan import VoxelplanImporter  # noqa: PLC0415
+    except ImportError:
+        return False
+    return VoxelplanImporter.handles_directory(directory)
+
+
+#: What a folder can hold, in the order of priority: a folder that is several at once is
+#: imported as the first of its kinds (a DICOM folder may also hold image files).
+FOLDER_KINDS: tuple[tuple[str, Callable[[str], bool]], ...] = (
+    ("dicom", _is_dicom_folder),
+    ("voxelplan", _is_voxelplan_folder),
+    ("images", folder_has_images),
+)
+
+
+def folder_kind(directory: Any) -> Optional[str]:
+    """Kind of a patient folder: the first of :data:`FOLDER_KINDS` it matches, else ``None``.
+
+    ``"dicom"`` is a DICOM folder, ``"voxelplan"`` a Voxelplan / KonRad folder and
+    ``"images"`` a folder of image files.
+    """
+    directory = os.fspath(directory)
+    for kind, matches in FOLDER_KINDS:
+        if matches(directory):
+            return kind
     return None
 
 
@@ -895,7 +1001,8 @@ def binary_folder_files(directory: Any) -> tuple[Optional[str], list[str]]:
     """Propose the CT file and the mask files of a binary patient folder.
 
     The first top-level image is the CT candidate; the other top-level images and every
-    image in an immediate subfolder are the masks.
+    image in an immediate subfolder are the masks, except for the ``doses`` subfolder of a
+    binary export (:mod:`pyRadPlan.app._export`).
     """
     from pyRadPlan.io import list_image_files  # noqa: PLC0415
 
@@ -904,7 +1011,7 @@ def binary_folder_files(directory: Any) -> tuple[Optional[str], list[str]]:
     masks = list(top[1:])
     for entry in sorted(os.listdir(directory)):
         full = os.path.join(directory, entry)
-        if os.path.isdir(full):
+        if os.path.isdir(full) and entry.lower() != "doses":
             masks.extend(list_image_files(full))
     return (top[0] if top else None), masks
 
@@ -933,6 +1040,20 @@ def prepare_import_binary(
     return Operation("import_binary", "Importing binary data", compute, session._commit_loaded)
 
 
+@contextlib.contextmanager
+def _dicom_decoder_precondition():
+    """Report compressed DICOM without a decoder as ``PreconditionError("dicom_decoder_missing")``.
+
+    The GUIs show it as a warning (what to install or do) rather than as a failure.
+    """
+    from pyRadPlan.io.dicom import DicomDecoderMissingError  # noqa: PLC0415
+
+    try:
+        yield
+    except DicomDecoderMissingError as exc:
+        raise PreconditionError(str(exc), "dicom_decoder_missing") from exc
+
+
 def dicom_catalog(importer: Any) -> dict[str, list]:
     """Return the CT series, structure sets and doses of a DICOM folder (headers only)."""
     return {
@@ -943,7 +1064,7 @@ def dicom_catalog(importer: Any) -> dict[str, list]:
 
 
 def _require_dicom() -> None:
-    reason = sitk_missing("ImageSeriesReader", "ReadImage") or module_missing("pydicom")
+    reason = dicom_import_missing()
     if reason:
         raise PreconditionError(reason, "not_available")
 
@@ -976,6 +1097,10 @@ def prepare_import_dicom(session: Any, importer: Any, selection: Mapping[str, An
     sel = dict(selection)
 
     def compute() -> dict:
+        with _dicom_decoder_precondition():
+            return _import_selection()
+
+    def _import_selection() -> dict:
         # One step per object, so the progress reflects the whole import and each loader's
         # own progress advances it by that step's share.
         steps = 1 + bool(sel.get("struct_file")) + bool(sel.get("load_dose"))
@@ -996,6 +1121,478 @@ def prepare_import_dicom(session: Any, importer: Any, selection: Mapping[str, An
         return data
 
     return Operation("import_dicom", "Importing DICOM data", compute, session._commit_loaded)
+
+
+# ----------------------------------------------------------------------
+# Voxelplan / KonRad
+# ----------------------------------------------------------------------
+
+VOXELPLAN_DOSE_NAMES = {
+    "dc": "KonRad dose",
+    "bc_dc": "KonRad best case",
+    "wc_dc": "KonRad worst case",
+    "dos": "KonRad dose (.dos)",
+}
+
+
+def _stf_machines(files: Mapping[int, str]) -> list[str]:
+    """Machine names in the headers of the ``.stf`` files of a plan (without reading rows)."""
+    names: list[str] = []
+    for path in files.values():
+        try:
+            with open(path, encoding="latin-1") as handle:
+                for line in handle:
+                    text = line.strip()
+                    if text.startswith("#"):
+                        key, _, value = text[1:].strip().partition(":")
+                        if key == "Machinename" and value.strip() not in names:
+                            names.append(value.strip())
+                    elif text:
+                        break
+        except OSError:
+            continue
+    return names
+
+
+def _plan_doses(files: Mapping[str, Any]) -> list[str]:
+    from pyRadPlan.io.voxelplan._scan import _hed_modality  # noqa: PLC0415
+
+    pair = bool(files.get("hed") and files.get("dos") and _hed_modality(files["hed"]) == "dose")
+    kinds = ["dc"] if files.get("dc_h5") or pair else []
+    kinds += [kind for kind in ("bc_dc", "wc_dc") if files.get(f"{kind}_h5")]
+    if pair and files.get("dc_h5"):
+        kinds.append("dos")
+    return kinds
+
+
+def _dij_bytes(files: Mapping[str, Any]) -> int:
+    total = 0
+    for path in files["dij"].values():
+        try:
+            total += os.path.getsize(path)
+        except OSError:
+            continue
+    return total
+
+
+def _plan_entry(number: str, files: Mapping[str, Any]) -> dict[str, Any]:
+    fields = set(files["stf"]) | set(files["bwf"]) | set(files["dij"])
+    return {
+        "plan": number,
+        "has_pln": bool(files.get("pln")),
+        "stf": len(files["stf"]),
+        "bwf": len(files["bwf"]),
+        "has_steering": bool(fields),
+        "dij": len(files["dij"]),
+        "has_dij": fields <= set(files["dij"]) and bool(fields),
+        "dij_mb": round(_dij_bytes(files) / 2**20),
+        "machines": _stf_machines(files["stf"]),
+        "doses": _plan_doses(files),
+        "has_dvh": bool(files.get("dvh")),
+        "has_cst": bool(files.get("cst")),
+        "has_voi": bool(files.get("voi")),
+        "complete": bool(files.get("pln") and fields),
+    }
+
+
+def _series_entry(number: str, files: Mapping[str, Any]) -> dict[str, Any]:
+    from pyRadPlan.io.voxelplan._readers import read_hed  # noqa: PLC0415
+
+    entry: dict[str, Any] = {
+        "series": number,
+        "has_cst": bool(files.get("cst")),
+        "has_vdx": bool(files.get("vdx")),
+        "size": None,
+    }
+    try:
+        hed = read_hed(files["hed"])
+        entry["size"] = [int(hed[key]) for key in ("dimx", "dimy", "dimz")]
+    except Exception:  # noqa: BLE001 - the header is only described
+        pass
+    return entry
+
+
+def _structure_files(patient: Mapping[str, Any]) -> list[dict[str, str]]:
+    found: list[tuple[str, str, str]] = []
+    for number, files in sorted(patient["series"].items()):
+        if files.get("vdx"):
+            found.append((files["vdx"], "vdx", f"series {number}"))
+        if files.get("voi"):
+            found.append((files["voi"], "voi", f"series {number}"))
+    for kind in ("voibits", "voi"):
+        if patient.get(kind):
+            found.append((patient[kind], kind, "patient"))
+    for number, files in sorted(patient["plans"].items()):
+        if files.get("voi"):
+            found.append((files["voi"], "voi", f"plan {number}"))
+    return [
+        {"path": path, "kind": kind, "origin": origin, "label": os.path.basename(path)}
+        for path, kind, origin in found
+    ]
+
+
+def _constraint_files(patient: Mapping[str, Any]) -> list[dict[str, str]]:
+    found = [
+        (f"series {number}", files["cst"])
+        for number, files in sorted(patient["series"].items())
+        if files.get("cst")
+    ]
+    found += [
+        (f"plan {number}", files["cst"])
+        for number, files in sorted(patient["plans"].items())
+        if files.get("cst")
+    ]
+    return [
+        {"path": path, "origin": origin, "label": os.path.basename(path)} for origin, path in found
+    ]
+
+
+def voxelplan_catalog(importer: Any, patient: Optional[str] = None) -> dict[str, Any]:
+    """Describe the patients of a Voxelplan folder (from file names and headers only).
+
+    Returns ``patients`` (one entry per patient with its CT ``series``, its ``plans``, the
+    ``structures`` files and the ``constraints`` (.cst) files it offers) and ``patient``,
+    the name of the one to preselect (*patient* if the folder has it, else the first).
+    """
+    entries = []
+    for found in importer.list_patients():
+        entries.append(
+            {
+                "patient": found["patient"],
+                "series": [
+                    _series_entry(number, files)
+                    for number, files in sorted(found["series"].items())
+                    if files.get("hed") and files.get("ctx")
+                ],
+                "plans": [
+                    _plan_entry(number, files) for number, files in sorted(found["plans"].items())
+                ],
+                "structures": _structure_files(found),
+                "constraints": _constraint_files(found),
+            }
+        )
+    names = [entry["patient"] for entry in entries]
+    if patient not in names:
+        from pyRadPlan.io.voxelplan._importer import _has_image_data  # noqa: PLC0415
+
+        with_images = [p["patient"] for p in importer.list_patients() if _has_image_data(p)]
+        patient = (with_images or names or [None])[0]
+    return {"patients": entries, "patient": patient}
+
+
+def voxelplan_file_choice(path: Any, catalog: Optional[dict] = None) -> dict[str, Optional[str]]:
+    """Folder, patient and plan or series selected by a Voxelplan file.
+
+    With the scanned catalog, distinguish CT series from plans. Before the scan, return
+    the file number as ``plan``; the file name alone cannot distinguish a CT header from
+    a plan's header.
+    """
+    from pyRadPlan.io.voxelplan._scan import classify_file  # noqa: PLC0415
+
+    path = os.fspath(path)
+    info = classify_file(os.path.basename(path))
+    patient = None if info is None else info["base"]
+    number = None if info is None else info["num"]
+    is_series = any(
+        s["series"] == number
+        for p in (catalog or {}).get("patients", [])
+        if p["patient"] == patient
+        for s in p["series"]
+    )
+    return {
+        "directory": os.path.dirname(os.path.abspath(path)),
+        "patient": patient,
+        "plan": None if is_series else number,
+        "series": number if is_series else None,
+    }
+
+
+def is_voxelplan_file(path: Any) -> bool:
+    """Whether *path* is a file the Voxelplan import reads (by name), which Load File routes."""
+    from pyRadPlan.io._factory import format_for_path  # noqa: PLC0415
+
+    path = os.fspath(path)
+    return (
+        format_for_path(path) == "voxelplan" and voxelplan_file_choice(path)["patient"] is not None
+    )
+
+
+def _require_voxelplan() -> None:
+    reason = voxelplan_missing()
+    if reason:
+        raise PreconditionError(reason, "not_available")
+
+
+def prepare_scan_voxelplan(
+    session: Any, directory: Any, patient: Optional[str] = None
+) -> Operation:
+    """Scan a Voxelplan folder; the commit returns ``{"importer": ..., "catalog": ...}``.
+
+    The importer goes with the user's choice to :func:`prepare_import_voxelplan`;
+    *patient* is the one the catalog preselects (see :func:`voxelplan_catalog`).
+    """
+    from pyRadPlan.io.voxelplan import VoxelplanImporter  # noqa: PLC0415
+
+    _require_voxelplan()
+    importer = VoxelplanImporter(os.fspath(directory))
+    return Operation(
+        "scan_voxelplan",
+        "Scanning Voxelplan folder",
+        lambda: voxelplan_catalog(importer, patient),
+        lambda catalog: {"importer": importer, "catalog": catalog},
+    )
+
+
+def _voxelplan_machine(machine: Any) -> Any:
+    if machine is None or not isinstance(machine, (str, os.PathLike)):
+        return machine
+    text = os.fspath(machine)
+    if text.lower().endswith(".mat"):
+        from pyRadPlan.machines import load_machine  # noqa: PLC0415
+
+        return load_machine(text)
+    return text
+
+
+def prepare_import_voxelplan(
+    session: Any, importer: Any, selection: Mapping[str, Any]
+) -> Operation:
+    """Import the chosen CT, structures, plan and doses of a scanned Voxelplan folder.
+
+    *selection*: ``patient`` and ``series`` (``None``: the first), ``plan`` (a plan number or
+    file; ``None``: CT and structures only), ``structures`` (``None`` none, ``"auto"`` the
+    importer's choice for the plan, or a structure file), ``constraints`` (``None`` or
+    ``"auto"``: those of the plan, or a ``.cst`` file), ``load_plan`` (steering information,
+    plan and weights), ``radiation_mode`` (``None``: from the energies), ``machine``
+    (``None``: Generic, a machine name or the path of a machine ``.mat``),
+    ``energy_tolerance``, ``isocenter`` (``"auto"``, ``"pln"``, ``"dij"`` or a world vector, see
+    ``VoxelplanImporter.load_plan``), ``load_dij`` (also the dose influence matrix of the plan, with
+    ``load_plan``; large) and ``doses`` (kinds among ``dc``, ``bc_dc``, ``wc_dc`` and
+    ``dos``). The doses become results of their own (:data:`VOXELPLAN_DOSE_NAMES`). A plan or
+    dose that cannot be imported is reported and does not fail the rest. Merged as a load is.
+    """
+    from pyRadPlan.io.voxelplan import VoxelplanImporter  # noqa: PLC0415
+
+    _require_voxelplan()
+    sel = dict(selection)
+    path = importer.path
+    plan = sel.get("plan")
+    structures = sel.get("structures", "auto")
+    constraints = sel.get("constraints")
+    constraints = None if constraints == "auto" else constraints
+    kinds = list(sel.get("doses") or []) if plan is not None else []
+    with_plan = plan is not None and bool(sel.get("load_plan"))
+    with_dij = with_plan and bool(sel.get("load_dij"))
+
+    def compute() -> dict:
+        notes: list[str] = []
+        data: dict[str, Any] = {LOAD_NOTES_KEY: notes}
+        reader = VoxelplanImporter(path, patient=sel.get("patient"), series=sel.get("series"))
+        steps = 1 + (structures is not None) + with_plan + with_dij + len(kinds)
+        with reader.progress("Importing Voxelplan", total=steps) as step:
+            ct = reader.load_ct()
+            data["ct"] = ct
+            step.advance()
+            if structures is not None:
+                cst = reader.load_cst(
+                    ct,
+                    plan=plan,
+                    structures=None if structures == "auto" else structures,
+                    constraints=constraints,
+                )
+                if cst is not None:
+                    data["cst"] = cst
+                step.advance()
+            if with_plan:
+                try:
+                    imported = reader.load_plan(
+                        plan,
+                        ct=ct,
+                        radiation_mode=sel.get("radiation_mode"),
+                        machine=_voxelplan_machine(sel.get("machine")),
+                        energy_tolerance=float(
+                            1.0 if sel.get("energy_tolerance") is None else sel["energy_tolerance"]
+                        ),
+                        isocenter=sel.get("isocenter") or "auto",
+                    )
+                except Exception as exc:  # noqa: BLE001 - the plan must not fail the import
+                    notes.append(f"The plan {plan} was not imported: {exc}")
+                else:
+                    data["stf"], data["pln"] = imported["stf"], imported["pln"]
+                    if imported["result"] is not None:
+                        data["result"] = imported["result"]
+                    else:
+                        notes.append(f"Plan {plan} has no weights matching its steering files.")
+                step.advance()
+                if with_dij and "stf" in data:
+                    try:
+                        data["dij"] = reader.load_dij(plan, ct=ct, imported=imported)
+                    except Exception as exc:  # noqa: BLE001 - the dij must not fail the import
+                        notes.append(f"The dose influence matrix was not imported: {exc}")
+                    step.advance()
+            doses: dict[str, Any] = {}
+            for kind in kinds:
+                name = VOXELPLAN_DOSE_NAMES[kind]
+                try:
+                    dose = reader.load_dose(plan, kind=kind, ct=ct)
+                except Exception as exc:  # noqa: BLE001 - a dose must not fail the import
+                    notes.append(f"The {name} was not imported: {exc}")
+                else:
+                    if dose is None:
+                        notes.append(f"Plan {plan} has no {name}.")
+                    else:
+                        doses[name] = dose
+                step.advance()
+            if doses:
+                data["doses"] = doses
+        return data
+
+    return Operation(
+        "import_voxelplan",
+        "Importing Voxelplan data",
+        lambda: collect_load_notes(compute),
+        session._commit_loaded,
+    )
+
+
+# ----------------------------------------------------------------------
+# DICOM folder upload (the browser's Load Folder)
+# ----------------------------------------------------------------------
+
+
+@dataclass
+class DicomUpload:
+    """An uploaded DICOM folder kept on the session between ``scan`` and ``import``."""
+
+    directory: str
+    importer: Any
+    #: File name in the upload folder -> path, for the files the catalog names.
+    files: dict[str, str]
+
+
+def _upload_file_names(names: Sequence[str]) -> list[str]:
+    """Flat, unique, safe file names for uploaded paths (``a/b.dcm`` -> ``b.dcm``)."""
+    taken: set[str] = set()
+    out = []
+    for name in names:
+        base = _upload_name(name)
+        if base in (".", ".."):
+            base = "upload"
+        stem, ext = os.path.splitext(base)
+        candidate, i = base, 2
+        while candidate.lower() in taken:
+            candidate = f"{stem}_{i}{ext}"
+            i += 1
+        taken.add(candidate.lower())
+        out.append(candidate)
+    return out
+
+
+def dicom_upload(session: Any) -> Optional[DicomUpload]:
+    """Return the DICOM upload awaiting its import on *session*, if any."""
+    return getattr(session, "_dicom_upload", None)
+
+
+def discard_dicom_upload(session: Any) -> None:
+    """Drop the uploaded DICOM folder of *session* and delete its files."""
+    upload = dicom_upload(session)
+    session._dicom_upload = None
+    if upload is not None:
+        shutil.rmtree(upload.directory, ignore_errors=True)
+
+
+def _catalog_payload(catalog: Mapping[str, list], files: Mapping[str, str]) -> dict:
+    name_of = {path: name for name, path in files.items()}
+    return {
+        "series": [
+            {
+                "series_uid": s["series_uid"],
+                "description": s["description"],
+                "num_slices": s["num_slices"],
+            }
+            for s in catalog["series"]
+        ],
+        "structs": [
+            {
+                "file": name_of[s["path"]],
+                "modality": s["modality"],
+                "label": s["label"],
+                "structure_names": list(s["structure_names"]),
+            }
+            for s in catalog["structs"]
+        ],
+        "doses": [
+            {
+                "file": name_of[d["path"]],
+                "summation": d["summation"],
+                "description": d["description"],
+            }
+            for d in catalog["doses"]
+        ],
+    }
+
+
+def prepare_scan_dicom_upload(session: Any, files: Sequence[Mapping[str, Any]]) -> Operation:
+    """Write uploaded files (``{name, data}``) into a folder and scan it as DICOM.
+
+    The commit keeps the upload on the session for :func:`prepare_import_dicom_upload`
+    (a previous one is discarded) and returns the catalog with the CT series, structure sets
+    and doses; structure sets and doses are named by their file name in the upload.
+    """
+    from pyRadPlan.io.dicom import DicomImporter  # noqa: PLC0415
+
+    _require_dicom()
+    if not files:
+        raise ValueError("No files were given")
+    names = _upload_file_names([str(f.get("name", "")) for f in files])
+    payloads = [f.get("data") for f in files]
+
+    def compute() -> dict:
+        directory = tempfile.mkdtemp(prefix="pyradplan-dicom-")
+        try:
+            paths = {}
+            for name, data in zip(names, payloads):
+                path = os.path.join(directory, name)
+                with open(path, "wb") as handle:
+                    handle.write(memoryview(np.ascontiguousarray(data)).cast("B"))
+                paths[name] = path
+            importer = DicomImporter(directory)
+            catalog = dicom_catalog(importer)
+        except BaseException:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+        if not (catalog["series"] or catalog["structs"] or catalog["doses"]):
+            shutil.rmtree(directory, ignore_errors=True)
+            raise PreconditionError(
+                "No DICOM CT series, structure set or dose was found in the chosen files",
+                "no_dicom",
+            )
+        return {"upload": DicomUpload(directory, importer, paths), "catalog": catalog}
+
+    def commit(value: dict) -> dict:
+        discard_dicom_upload(session)
+        session._dicom_upload = value["upload"]
+        return _catalog_payload(value["catalog"], value["upload"].files)
+
+    return Operation("scan_dicom", "Scanning DICOM files", compute, commit)
+
+
+def prepare_import_dicom_upload(session: Any, selection: Mapping[str, Any]) -> Operation:
+    """Import the chosen objects of the uploaded DICOM folder (see :func:`prepare_import_dicom`).
+
+    *selection* names structure set and dose by their file name in the catalog.
+    """
+    upload = dicom_upload(session)
+    if upload is None:
+        raise PreconditionError("No DICOM folder was loaded; choose one first", "no_dicom_upload")
+    sel = dict(selection)
+    for key in ("struct_file", "dose_file"):
+        name = sel.get(key)
+        if name is not None:
+            if name not in upload.files:
+                raise ValueError(f"{name!r} is not a file of the chosen DICOM folder")
+            sel[key] = upload.files[name]
+    return prepare_import_dicom(session, upload.importer, sel)
 
 
 # ----------------------------------------------------------------------
