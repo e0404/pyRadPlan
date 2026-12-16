@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from pyRadPlan.core.xp_utils import cupy_available, to_numpy
+from pyRadPlan.dose.engines._lateral_tail_sampler import LateralTailSampler
 from pyRadPlan.dose.engines.kernels._tail_sampling_kernel import (
     GOLDEN_RATIO_FRACTION,
     _select_tail_samples,
@@ -174,3 +175,154 @@ def test_range_shifts_extend_the_envelope():
     assert np.isin(keep, keep_shifted).all()
     assert keep_shifted.size > keep.size
     assert np.all(envelope_shifted[np.isin(keep_shifted, keep)] >= envelope)
+
+
+def test_numba_kernels_match_generic_reference():
+    """The loops of the numba kernels, run as plain Python where numba does not trace them."""
+    numba_kernels = pytest.importorskip(
+        "pyRadPlan.dose.engines.kernels._tail_sampling_kernel_numba"
+    )
+    shifts = (np.array([0.95, 1.0, 1.05]), np.array([-3.0, 0.0, 3.0]))
+    candidates = _candidates(3000)
+    args = (*candidates, GRID, CORE_SQ, SLOPE, *shifts, QUERY_SHIFT, 0.3, MIN_PROBABILITY)
+    expected = _thin_tail_candidates.generic(*args)
+    keep, numbers, envelope = numba_kernels._thin_tail_candidates_njit.py_func(
+        *args[:11], numba_kernels._ENVELOPE_MARGIN * MIN_PROBABILITY
+    )
+    assert 0 < keep.size < candidates[1].size
+    common, in_actual, in_expected = np.intersect1d(keep, expected[0], return_indices=True)
+    assert common.size >= max(keep.size, expected[0].size) - 5
+    np.testing.assert_allclose(envelope[in_actual], expected[2][in_expected], rtol=1e-4)
+    np.testing.assert_allclose(numbers[in_actual], expected[1][in_expected], rtol=1e-4, atol=1e-6)
+
+    args = (
+        candidates[2][keep], candidates[3][keep], numbers, envelope, GRID, 0.6 * CORE_SQ, SLOPE,
+        FAC, QUERY_SHIFT, 0.7, MIN_PROBABILITY, 2.0, 120.0,
+    )  # fmt: skip
+    expected = _select_tail_samples.generic(*args)
+    indices, weights = numba_kernels._select_tail_samples_njit.py_func(*args)
+    assert 0 < indices.size < keep.size
+    common, in_actual, in_expected = np.intersect1d(indices, expected[0], return_indices=True)
+    assert common.size >= max(indices.size, expected[0].size) - 5
+    np.testing.assert_allclose(weights[in_actual], expected[1][in_expected], rtol=1e-4)
+
+    # A single depth node leaves nothing to interpolate: the generic code takes over
+    single = (GRID[:1], CORE_SQ[:1], SLOPE[:1])
+    assert numba_kernels._thin_tail_candidates_numpy(*candidates, *single) is NotImplemented
+    assert numba_kernels._select_tail_samples_numpy(*candidates, *single) is NotImplemented
+
+
+def _ray(candidates, phases=1):
+    _, ix, rad_depths, radial_dist_sq = candidates
+    return {
+        "ix": [ix.copy() for _ in range(phases)],
+        "rad_depths": [rad_depths.copy() for _ in range(phases)],
+        "radial_dist_sq": [radial_dist_sq.copy() for _ in range(phases)],
+        "geo_depths": [rad_depths.copy() for _ in range(phases)],
+        "rad_depth_offset": [QUERY_SHIFT] * phases,
+    }
+
+
+def _sampler(candidates, **kwargs):
+    return LateralTailSampler(
+        candidates[0].size, min_probability=MIN_PROBABILITY, seed=5, xp=np, **kwargs
+    )
+
+
+TABLES = {
+    "wide": (GRID, np.sqrt(CORE_SQ), SLOPE),
+    "narrow": (GRID[1:4] + 2.0, 0.5 * np.sqrt(CORE_SQ[1:4]), 3.0 * SLOPE[1:4]),
+}
+
+
+def test_sampler_thins_a_ray_to_the_envelope_of_its_bixels():
+    candidates = _candidates()
+    requested = []
+
+    def tables_of(key):
+        requested.append(key)
+        return TABLES[key]
+
+    sampler = _sampler(candidates)
+    rays = {keys: _ray(candidates, phases=2) for keys in [("wide",), ("narrow",)]}
+    for keys, ray in rays.items():
+        sampler.thin_ray(ray, keys, tables_of)
+    both = _ray(candidates, phases=2)
+    sampler.thin_ray(both, ["narrow", "wide", "wide"], tables_of)
+    # The envelope of a set of tables is built once
+    sampler.thin_ray(_ray(candidates), ["wide", "narrow"], tables_of)
+    assert sorted(requested) == ["narrow", "narrow", "wide", "wide"]
+    sampler.clear_tables()
+    sampler.thin_ray(_ray(candidates), ["wide"], tables_of)
+    assert requested[-1] == "wide" and len(requested) == 5
+
+    kept = both["ix"][0]
+    assert 0 < kept.size < candidates[1].size
+    for phase in range(2):
+        assert all(
+            both[key][phase].shape[0] == kept.size
+            for key in ("ix", "rad_depths", "radial_dist_sq", "geo_depths")
+        )
+        assert both["tail_v"][phase].shape == both["tail_envelope"][phase].shape == kept.shape
+    # A ray with both bixels keeps a voxel at least as likely as a ray with one of them
+    for ray in rays.values():
+        single = np.zeros(candidates[0].size)
+        single[ray["ix"][0]] = ray["tail_envelope"][0]
+        assert np.all(both["tail_envelope"][0] >= single[kept] * (1 - 1e-6))
+        assert np.any(single[kept] == 0)
+
+
+def test_sampler_rotates_the_numbers_from_ray_to_ray():
+    candidates = _candidates()
+    sampler = _sampler(candidates)
+    first, second = _ray(candidates), _ray(candidates)
+    sampler.thin_ray(first, ["wide"], TABLES.get)
+    sampler.thin_ray(second, ["wide"], TABLES.get)
+    assert not np.array_equal(first["ix"][0], second["ix"][0])
+
+    again = _ray(candidates)
+    _sampler(candidates).thin_ray(again, ["wide"], TABLES.get)
+    np.testing.assert_array_equal(again["ix"][0], first["ix"][0])
+
+
+def test_sampler_covers_the_range_shifts():
+    candidates = _candidates()
+    nominal, shifted = _ray(candidates), _ray(candidates)
+    _sampler(candidates).thin_ray(nominal, ["wide"], TABLES.get)
+    _sampler(candidates, range_shifts=[(5.0, 0.1), (-5.0, -0.1)]).thin_ray(
+        shifted, ["wide"], TABLES.get
+    )
+    assert np.isin(nominal["ix"][0], shifted["ix"][0]).all()
+    assert shifted["ix"][0].size > nominal["ix"][0].size
+
+
+def test_sampler_selects_the_bixels_of_a_ray_without_bias():
+    num = 400_000
+    candidates = _candidates(num, seed=11)
+    sampler = _sampler(candidates)
+    ray = _ray(candidates)
+    sampler.thin_ray(ray, ["wide"], TABLES.get)
+    ray = {key: value[0] for key, value in ray.items()}
+    # Narrower than the envelope of the ray, so the bixels reject some of its voxels
+    tables = {"grid": GRID, "core_sq": 0.5 * CORE_SQ, "slope": SLOPE, "fac": FAC}
+
+    rad_depths, radial_dist_sq = candidates[2], candidates[3]
+    query = rad_depths.astype(np.float64) + QUERY_SHIFT
+    probability = np.exp(
+        (np.interp(query, GRID, 0.5 * CORE_SQ) - radial_dist_sq) * np.interp(query, GRID, SLOPE)
+    )
+    eligible = (
+        (probability >= MIN_PROBABILITY)
+        & (rad_depths >= 2.0)
+        & (rad_depths <= 120.0)
+        & (query >= GRID[0])
+        & (query <= GRID[-1])
+    )
+    expected = np.where(probability >= 1.0, 1.0, np.interp(query, GRID, FAC))[eligible].sum()
+
+    selections = []
+    for bixel_index in range(3):
+        indices, weights = sampler.select(ray, tables, QUERY_SHIFT, bixel_index, 2.0, 120.0)
+        assert weights.sum() == pytest.approx(expected, rel=0.02)
+        selections.append(indices)
+    assert not np.array_equal(selections[0], selections[1])

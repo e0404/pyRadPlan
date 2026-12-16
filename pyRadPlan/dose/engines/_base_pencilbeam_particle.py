@@ -35,11 +35,7 @@ from ._base_pencilbeam import PencilBeamEngineAbstract
 from ...core.xp_utils.compat import interp1d as array_interp
 from ...core.xp_utils import ArrayBackend1DInterpolator, to_namespace, to_numpy
 from ._particle_cutoff import CutoffQuadrature, evaluate_cutoff, evaluate_tail_sampling
-from .kernels._tail_sampling_kernel import (
-    GOLDEN_RATIO_FRACTION,
-    select_tail_samples,
-    thin_tail_candidates,
-)
+from ._lateral_tail_sampler import LateralTailSampler
 
 logger = logging.getLogger(__name__)
 
@@ -144,9 +140,7 @@ class ParticlePencilBeamEngineAbstract(PencilBeamEngineAbstract):
         self._energy_index_cache = {}
         self._depth_interpolator_cache = {}
         self._focus_interpolator_cache = {}
-        self._tail_offsets = None
-        self._tail_counter = 0
-        self._tail_range_shifts = None
+        self._tail_sampler: Optional[LateralTailSampler] = None
 
         super().__init__(pln)
 
@@ -236,6 +230,14 @@ class ParticlePencilBeamEngineAbstract(PencilBeamEngineAbstract):
 
         # Compute Bixel
         self._calc_particle_bixel(bixel)
+
+        # Every influence quantity of a sampled voxel carries the weight of its acceptance,
+        # whichever engine computed it
+        sample_weight = bixel.get("sample_weight")
+        if sample_weight is not None:
+            for name in self._computed_quantities:
+                if name in bixel:
+                    bixel[name] = bixel[name] * sample_weight
 
         return bixel
 
@@ -463,22 +465,11 @@ class ParticlePencilBeamEngineAbstract(PencilBeamEngineAbstract):
                 tail["grid"] = cut_off_info["depths"] + kernel["offset"]
                 tail["depth_min"] = float(cut_off_info["depths"][0])
                 tail["depth_max"] = float(kernel["depths"][-1])
-            # The acceptance only needs the radial distance and the depth, so rejected
-            # voxels never reach the kernel evaluation. Among the voxels that passed
-            # the envelope of the ray, the bixels decide with numbers rotated from
-            # bixel to bixel, which decorrelates the energies.
-            curr_ix, sample_weight = select_tail_samples(
-                curr_ray["rad_depths"],
-                curr_ray["radial_dist_sq"],
-                curr_ray["tail_v"],
-                curr_ray["tail_envelope"],
-                tail["grid"],
-                tail["core_sq"],
-                tail["slope"],
-                tail["fac"],
+            curr_ix, sample_weight = self._tail_sampler.select(
+                curr_ray,
+                tail,
                 curr_bixel["rad_depth_offset"],
-                (curr_bixel["bixel_index"] * GOLDEN_RATIO_FRACTION) % 1.0,
-                self.tail_sampling_min_probability,
+                curr_bixel["bixel_index"],
                 tail["depth_min"] + tmp_offset,
                 tail["depth_max"] + tmp_offset,
             )
@@ -614,24 +605,16 @@ class ParticlePencilBeamEngineAbstract(PencilBeamEngineAbstract):
 
         self._effective_lateral_cutoff = self.geometric_lateral_cutoff
 
-        self._tail_counter = 0
-        self._tail_offsets = None
+        self._tail_sampler = None
         if self._samples_lateral_tail:
-            # The Array API has no random number generation: drawn once on the host
-            rng = np.random.default_rng(self.tail_sampling_seed)
-            self._tail_offsets = self.xp.asarray(
-                rng.random(self.dose_grid.num_voxels, dtype=np.float32), device=self.device
-            )
-            # The rays are thinned once for all range shifts of the scenarios
-            shifts = {(0.0, 0.0)}
-            for scenario in self._scenarios:
-                shift = scenario.values.get("range")
-                if shift is not None:
-                    shifts.add((float(shift[0]), float(shift[1])))
-            shifts = np.asarray(sorted(shifts), dtype=np.float64)
-            self._tail_range_shifts = (
-                self.xp.asarray(1.0 + shifts[:, 1], dtype=self.xp.float64, device=self.device),
-                self.xp.asarray(shifts[:, 0], dtype=self.xp.float64, device=self.device),
+            range_shifts = (scenario.values.get("range") for scenario in self._scenarios)
+            self._tail_sampler = LateralTailSampler(
+                self.dose_grid.num_voxels,
+                min_probability=self.tail_sampling_min_probability,
+                seed=self.tail_sampling_seed,
+                range_shifts=[shift for shift in range_shifts if shift is not None],
+                xp=self.xp,
+                device=self.device,
             )
 
         return dij
@@ -1090,8 +1073,15 @@ class ParticlePencilBeamEngineAbstract(PencilBeamEngineAbstract):
         else:
             ray["rad_depth_offset"] = [0] * len(ray["SSD"])
 
-        if self._samples_lateral_tail:
-            self._thin_ray_for_tail_sampling(ray, xp)
+        if self._tail_sampler is not None:
+            self._tail_sampler.thin_ray(
+                ray,
+                (
+                    (beamlet["energy"], float(beamlet["range_shifter"]["eq_thickness"]))
+                    for beamlet in ray["beamlets"]
+                ),
+                self._tail_sampling_tables,
+            )
 
         # Reference LQ parameters of the voxels found by the ray tracer, keyed by CT phase.
         # The parameter arrays hold one column per voxel parameter set of the scenario set,
@@ -1110,92 +1100,23 @@ class ParticlePencilBeamEngineAbstract(PencilBeamEngineAbstract):
 
         return ray
 
-    def _thin_ray_for_tail_sampling(self, ray: dict, xp) -> None:
-        """Draw the sampling numbers of a ray and drop voxels no bixel on it can accept.
-
-        The bixels of a ray share one random number per voxel. A voxel can only be
-        accepted by a bixel if this number is below the envelope of the acceptance
-        probabilities of all bixels on the ray (largest core radius and slowest
-        fall-off per depth). Voxels above the envelope are removed once, so the bixels
-        only handle a set of about the size of a hard cut-off cone.
-        """
-        tables = self._tail_envelope_tables(ray, xp)
-
-        # Per-voxel offsets rotated by the golden ratio from ray to ray: the acceptances
-        # of a voxel spread evenly over the rays reaching it, which lowers the noise
-        # compared to independent draws.
-        self._tail_counter += 1
-        rotation = (self._tail_counter * GOLDEN_RATIO_FRACTION) % 1.0
-        ray["tail_v"] = []
-        ray["tail_envelope"] = []
-        for phase in range(len(ray["ix"])):
-            keep, numbers, envelope = thin_tail_candidates(
-                self._tail_offsets,
-                ray["ix"][phase],
-                ray["rad_depths"][phase],
-                ray["radial_dist_sq"][phase],
-                *tables,
-                *self._tail_range_shifts,
-                float(ray["rad_depth_offset"][phase]),
-                rotation,
-                self.tail_sampling_min_probability,
-            )
-            ray["tail_v"].append(numbers)
-            ray["tail_envelope"].append(envelope)
-            for key in (
-                "ix",
-                "radial_dist_sq",
-                "lat_dists",
-                "iso_lat_dists",
-                "geo_depths",
-                "rad_depths",
-            ):
-                ray[key][phase] = xp.take(ray[key][phase], keep, axis=0)
-
-    def _tail_envelope_tables(self, ray: dict, xp) -> tuple:
-        """Envelope of the sampling tables of all bixels on a ray, cached per bixel set."""
-        keys = frozenset(
-            (beamlet["energy"], float(beamlet["range_shifter"]["eq_thickness"]))
-            for beamlet in ray["beamlets"]
+    def _tail_sampling_tables(self, key: tuple[float, float]) -> tuple:
+        """Depth nodes, core radius and fall-off of an energy behind a range shifter."""
+        energy, thickness = key
+        kernel = self._machine.get_kernel_by_energy(energy)
+        cut_off = kernel.lateral_cut_off
+        return (
+            cut_off.depths + float(kernel.offset) - thickness,
+            cut_off.core_cut_off,
+            cut_off.tail_slope,
         )
-        # Cleared together with the kernels the tables derive from
-        cache_key = ("tail_envelope", keys)
-        tables = self._depth_interpolator_cache.get(cache_key)
-        if tables is not None:
-            return tables
-        # Depth axes of the sampling tables, without the offset of the ray
-        axes = []
-        for energy, thickness in keys:
-            kernel = self._machine.get_kernel_by_energy(energy)
-            cut_off = kernel.lateral_cut_off
-            axes.append(
-                (
-                    cut_off.depths + float(kernel.offset) - thickness,
-                    cut_off.core_cut_off**2,
-                    cut_off.tail_slope,
-                )
-            )
-        # On the union of all nodes the interpolated maximum (minimum) of the piecewise
-        # linear tables bounds every single table from above (below)
-        grid = np.unique(np.concatenate([axis for axis, _, _ in axes]))
-        core_sq = np.zeros_like(grid)
-        slope = np.full_like(grid, 1e30)
-        for axis, table_core_sq, table_slope in axes:
-            core_sq = np.maximum(
-                core_sq, np.interp(grid, axis, table_core_sq, left=0.0, right=0.0)
-            )
-            slope = np.minimum(slope, np.interp(grid, axis, table_slope, left=1e30, right=1e30))
-        tables = tuple(
-            xp.asarray(table, dtype=xp.float64, device=self.device)
-            for table in (grid, core_sq, slope)
-        )
-        self._depth_interpolator_cache[cache_key] = tables
-        return tables
 
     def _clear_kernel_cache(self) -> None:
         """Invalidate converted kernels and their prepared interpolation together."""
         self._kernel_cache.clear()
         self._depth_interpolator_cache.clear()
+        if self._tail_sampler is not None:
+            self._tail_sampler.clear_tables()
 
     def _init_geometry_group(self) -> None:
         # Cached kernels carry lateral cutoffs computed for an earlier geometry (SSDs)

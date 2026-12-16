@@ -408,6 +408,31 @@ def test_tail_sampling_tables_of_a_gaussian(xp, method):
     np.testing.assert_allclose(probability_at_outer, min_probability, rtol=1e-10)
 
 
+@pytest.mark.parametrize("method", ["integral", "relative"])
+def test_tail_sampling_tables_of_a_profile_wider_than_the_quadrature(xp, method):
+    """Without a radius at the requested level everything is core, with finite tables."""
+    _, _, host_grid = _inputs("single")
+    grid = host_grid.to_namespace(xp)
+    sigma_sq = (2.0 * float(to_numpy(grid.radii)[-1])) ** 2
+    tables = to_numpy(
+        evaluate_tail_sampling(
+            xp.asarray([0.0, 1.0]),
+            grid,
+            lambda batch, quadrature: xp.broadcast_to(
+                xp.exp(-quadrature.radial_dist_sq / (2 * sigma_sq))[None, :],
+                (batch.shape[0], quadrature.radii.shape[0]),
+            ),
+            core=0.9999,
+            min_probability=1e-2,
+            method=method,
+        )
+    )
+    assert np.all(np.isfinite(tables))
+    np.testing.assert_array_equal(tables[:, 0], to_numpy(grid.radii)[-1])
+    np.testing.assert_array_equal(tables[:, 1], tables[:, 0])
+    np.testing.assert_array_equal(tables[:, 3], 1.0)
+
+
 @pytest.mark.parametrize(
     "kwargs", [{"core": 0.0}, {"core": 1.0}, {"min_probability": 0.0}, {"method": "invalid"}]
 )

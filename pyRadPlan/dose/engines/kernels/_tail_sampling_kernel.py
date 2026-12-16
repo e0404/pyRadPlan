@@ -98,7 +98,7 @@ def _select_tail_samples(  # noqa: PLR0913, PLR0917 - flat kernel signature
     return indices, xp.astype(weight, radial_dist_sq.dtype, copy=False)
 
 
-def _build_cupy_kernel():
+def _build_cupy_kernel():  # pragma: no cover - needs a GPU
     if not cupy_available():
         return None
     import cupy as cp  # noqa: PLC0415
@@ -147,7 +147,7 @@ def _build_cupy_kernel():
 _select_tail_samples_cupy_kernel = _LazyKernel(_build_cupy_kernel, "CuPy")
 
 
-def _build_cupy_thinning_kernel():
+def _build_cupy_thinning_kernel():  # pragma: no cover - needs a GPU
     if not cupy_available():
         return None
     import cupy as cp  # noqa: PLC0415
@@ -194,6 +194,10 @@ def _build_cupy_thinning_kernel():
 
 
 _thin_tail_candidates_cupy_kernel = _LazyKernel(_build_cupy_thinning_kernel, "CuPy")
+
+
+def _runs_cupy_kernel(array: Array) -> bool:
+    return array_api_compat.is_cupy_array(array) and array.shape[0] > 0
 
 
 def thin_tail_candidates(  # noqa: PLR0913, PLR0917 - flat kernel signature
@@ -255,7 +259,7 @@ def thin_tail_candidates(  # noqa: PLR0913, PLR0917 - flat kernel signature
         float(rotation),
         float(min_probability),
     )
-    if array_api_compat.is_cupy_array(rad_depths) and rad_depths.shape[0] > 0:
+    if _runs_cupy_kernel(rad_depths):  # pragma: no cover - needs a GPU
         xp = array_api_compat.array_namespace(rad_depths)
         keep, numbers, envelope = _thin_tail_candidates_cupy_kernel(
             *args[:9],
@@ -327,7 +331,7 @@ def select_tail_samples(  # noqa: PLR0913, PLR0917 - flat kernel signature
         float(depth_min),
         float(depth_max),
     )
-    if array_api_compat.is_cupy_array(rad_depths) and rad_depths.shape[0] > 0:
+    if _runs_cupy_kernel(rad_depths):  # pragma: no cover - needs a GPU
         xp = array_api_compat.array_namespace(rad_depths)
         keep, weight = _select_tail_samples_cupy_kernel(*args[:8], grid.shape[0], *args[8:])
         indices = xp.nonzero(keep)[0]

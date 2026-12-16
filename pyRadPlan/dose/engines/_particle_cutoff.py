@@ -303,6 +303,8 @@ def evaluate_tail_sampling(
         else:
             in_tail = profile <= (1 - core) * xp.max(profile, axis=1, keepdims=True)
         ix_core = xp.argmax(xp.astype(in_tail, xp.int32), axis=1)
+        # A profile that does not reach the level within the quadrature is all core
+        ix_core = xp.where(xp.any(in_tail, axis=1), ix_core, radii.shape[0] - 1)
         d_core = xp.take_along_axis(profile, ix_core[:, None], axis=1)
         beyond = xp.arange(radii.shape[0], device=device)[None, :] > ix_core[:, None]
         ix_outer = xp.argmax(
@@ -323,6 +325,13 @@ def evaluate_tail_sampling(
         )
         result[start:stop, 0] = r_core
         result[start:stop, 1] = r_outer
-        result[start:stop, 2] = -math.log(min_probability) / (r_outer**2 - r_core**2)
+        # Without a tail (core up to the last radius) any finite fall-off will do
+        width_sq = r_outer**2 - r_core**2
+        has_tail = width_sq > 0
+        result[start:stop, 2] = xp.where(
+            has_tail,
+            -math.log(min_probability) / xp.where(has_tail, width_sq, xp.ones_like(width_sq)),
+            xp.full_like(width_sq, 1e30),
+        )
         result[start:stop, 3] = factor
     return result
