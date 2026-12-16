@@ -10,7 +10,9 @@ from __future__ import annotations
 import os
 from typing import Any, Optional
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -18,20 +20,29 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
-    QHBoxLayout,
+    QMessageBox,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
     QWidget,
 )
 
-from pyRadPlan.app._io import VOXELPLAN_DOSE_NAMES, voxelplan_catalog
+from pyRadPlan.app._io import voxelplan_catalog, voxelplan_dose_entry
 
 _BROWSE = "__browse__"
+_CURRENT_CT = "__current_ct__"
 _RADIATION_MODES = ("photons", "protons", "helium", "carbon")
-_DOSE_LABELS = {
-    "dc": "Nominal dose",
-    "bc_dc": "Best case",
-    "wc_dc": "Worst case",
-    "dos": ".dos dose",
+_DOSE_TYPES = {
+    "dc": "Nominal (_dc.h5)",
+    "bc_dc": "Best case (_bc_dc.h5)",
+    "wc_dc": "Worst case (_wc_dc.h5)",
+    "dos": "Dose cube (.dos)",
 }
+_PATH_ROLE = Qt.ItemDataRole.UserRole
+_MANUAL_ROLE = Qt.ItemDataRole.UserRole + 1
+_ENTRY_ROLE = Qt.ItemDataRole.UserRole + 2
+_DOSE_ROWS = 6
 _TOLERANCE_HINT = (
     "Largest accepted difference between a particle energy of the plan and a machine energy. "
     "Plans of the 'siemens' machine need about 5 MeV/u on the Generic proton machine; a "
@@ -48,7 +59,7 @@ def plan_label(entry: dict) -> str:
         parts = [f"{fields} field{'s' if fields != 1 else ''} ({details})"]
     else:
         parts = ["no steering files"]
-    if entry["doses"]:
+    if entry["has_dose"]:
         parts.append("dose")
     if entry["has_dvh"]:
         parts.append("DVH")
@@ -72,6 +83,13 @@ class VoxelplanImportDialog(QDialog):
         The plan to preselect, if the patient has it.
     series : str, optional
         The CT series to preselect, if the patient has it.
+    has_ct : bool
+        Whether the workspace has a CT: offers "Current CT", which imports only doses, onto
+        that CT.
+    dose : str, optional
+        A dose file (e.g. the ``.dos`` of Load File) to check, added to the table if the
+        catalog does not list it. With *has_ct*, the current CT is preselected, and the file
+        is the only dose checked at first.
     """
 
     def __init__(
@@ -82,10 +100,14 @@ class VoxelplanImportDialog(QDialog):
         patient: Optional[str] = None,
         plan: Optional[str] = None,
         series: Optional[str] = None,
+        has_ct: bool = False,
+        dose: Optional[str] = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Import Voxelplan / KonRad")
-        self.resize(620, 200)
+        self.resize(680, 460)
+        self._has_ct = has_ct
+        self._manual: dict[str, dict] = {}
 
         if catalog is None:
             catalog = voxelplan_catalog(importer, patient)
@@ -139,16 +161,7 @@ class VoxelplanImportDialog(QDialog):
         self._tolerance.setToolTip(_TOLERANCE_HINT)
         self._form.addRow("Energy tolerance:", self._tolerance)
 
-        doses = QWidget()
-        row = QHBoxLayout(doses)
-        row.setContentsMargins(0, 0, 0, 0)
-        self._dose_checks: dict[str, QCheckBox] = {}
-        for kind, label in _DOSE_LABELS.items():
-            check = QCheckBox(label)
-            check.setToolTip(f"Imported as the result '{VOXELPLAN_DOSE_NAMES[kind]}'")
-            self._dose_checks[kind] = check
-            row.addWidget(check)
-        self._form.addRow("KonRad dose:", doses)
+        self._form.addRow("Doses:", self._build_dose_widget())
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -160,6 +173,7 @@ class VoxelplanImportDialog(QDialog):
         self._plan_combo.currentIndexChanged.connect(lambda _: self._plan_changed())
         self._mode_combo.currentIndexChanged.connect(lambda _: self._fill_machines())
         self._import_plan.toggled.connect(lambda _: self._update_enabled())
+        self._series_combo.currentIndexChanged.connect(lambda _: self._update_enabled())
         for combo, title, pattern in (
             (
                 self._structures_combo,
@@ -179,13 +193,49 @@ class VoxelplanImportDialog(QDialog):
             index = self._series_combo.findData(series)
             if index >= 0:
                 self._series_combo.setCurrentIndex(index)
+        if dose is not None:
+            self._select_dose(dose, only=True)
+            if has_ct:
+                self._series_combo.setCurrentIndex(self._series_combo.findData(_CURRENT_CT))
+
+    def _build_dose_widget(self) -> QWidget:
+        """Return the dose table with the button to add files."""
+        self._dose_table = QTableWidget(0, 3)
+        self._dose_table.setHorizontalHeaderLabels(["File", "Plan", "Type"])
+        self._dose_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._dose_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._dose_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._dose_table.verticalHeader().setVisible(False)
+        self._dose_table.horizontalHeader().setStretchLastSection(True)
+        self._dose_table.setColumnWidth(0, 300)
+        self._dose_table.setColumnWidth(1, 60)
+        self._dose_table.setFixedHeight(
+            self._dose_table.horizontalHeader().sizeHint().height()
+            + _DOSE_ROWS * self._dose_table.verticalHeader().defaultSectionSize()
+            + 2 * self._dose_table.frameWidth()
+        )
+        self._add_dose_button = QPushButton("Add .dos files…")
+        self._add_dose_button.setToolTip(
+            "Add dose files of KonRad (.dos, with the header .hed of the same name next to it)"
+        )
+        self._add_dose_button.clicked.connect(self._add_dose_files)
+        doses = QWidget()
+        column = QVBoxLayout(doses)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addWidget(self._dose_table)
+        column.addWidget(self._add_dose_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        return doses
 
     # ------------------------------------------------------------------ filling
 
     def _fill_patient(self, plan: Optional[str]) -> None:
         self._entry = self._patients.get(self._patient_combo.currentData(), {})
         series = self._entry.get("series", [])
+        keep_ct = self._keep_ct()
+        self._series_combo.blockSignals(True)
         self._series_combo.clear()
+        if self._has_ct:
+            self._series_combo.addItem("Current CT (import doses only)", _CURRENT_CT)
         for item in series:
             size = item["size"]
             text = (
@@ -194,7 +244,12 @@ class VoxelplanImportDialog(QDialog):
             self._series_combo.addItem(text, item["series"])
         if not series:
             self._series_combo.addItem("Cube of the plan", None)
-        self._series_combo.setEnabled(len(series) > 1)
+        if keep_ct:
+            self._series_combo.setCurrentIndex(0)
+        elif self._has_ct:
+            self._series_combo.setCurrentIndex(1)
+        self._series_combo.blockSignals(False)
+        self._series_combo.setEnabled(len(series) > 1 or self._has_ct)
 
         self._plan_combo.blockSignals(True)
         self._plan_combo.clear()
@@ -226,6 +281,7 @@ class VoxelplanImportDialog(QDialog):
             ],
         )
         self._fill_machines()
+        self._fill_doses()
         self._plan_changed()
 
     def _fill_files(self, combo: QComboBox, leading: list, files: list) -> None:
@@ -251,32 +307,108 @@ class VoxelplanImportDialog(QDialog):
         combo.setCurrentIndex(0)
         self._previous[combo] = 0
 
+    def _plan_entry(self) -> Optional[dict]:
+        plan = self._plan_combo.currentData()
+        return next((p for p in self._entry.get("plans", []) if p["plan"] == plan), None)
+
     def _plan_changed(self) -> None:
         plan = self._plan_combo.currentData()
-        entry = next((p for p in self._entry.get("plans", []) if p["plan"] == plan), None)
+        entry = self._plan_entry()
         self._import_plan.setChecked(bool(entry and entry["has_steering"]))
-        self._import_plan.setEnabled(bool(entry and entry["has_steering"]))
-        has_dij = bool(entry and entry["has_dij"])
         size = entry["dij_mb"] if entry else 0
         self._import_dij.setText(f"Import dose influence matrix (.dij, ~{size} MB)")
         self._import_dij.setChecked(False)
-        self._import_dij.setEnabled(has_dij)
-        for kind, check in self._dose_checks.items():
-            present = bool(entry and kind in entry["doses"])
-            check.setEnabled(present)
-            check.setChecked(present and kind == "dc")
+        for row in range(self._dose_table.rowCount()):
+            item = self._dose_table.item(row, 0)
+            if item.data(_MANUAL_ROLE):
+                continue
+            dose = item.data(_ENTRY_ROLE)
+            wanted = plan is not None and dose["plan"] == plan and dose["primary"]
+            item.setCheckState(Qt.CheckState.Checked if wanted else Qt.CheckState.Unchecked)
         self._update_enabled()
 
+    def _keep_ct(self) -> bool:
+        return self._series_combo.currentData() == _CURRENT_CT
+
     def _update_enabled(self) -> None:
+        keep_ct = self._keep_ct()
+        entry = self._plan_entry()
+        steering = bool(entry and entry["has_steering"])
+        for widget in (self._structures_combo, self._constraints_combo, self._plan_combo):
+            widget.setEnabled(not keep_ct)
+        self._import_plan.setEnabled(steering and not keep_ct)
         on = self._import_plan.isChecked() and self._import_plan.isEnabled()
-        self._import_dij.setEnabled(on and self._has_dij())
+        self._import_dij.setEnabled(on and bool(entry and entry["has_dij"]))
         for widget in (self._mode_combo, self._machine_combo, self._tolerance):
             widget.setEnabled(on)
 
-    def _has_dij(self) -> bool:
-        plan = self._plan_combo.currentData()
-        entry = next((p for p in self._entry.get("plans", []) if p["plan"] == plan), None)
-        return bool(entry and entry["has_dij"])
+    # ------------------------------------------------------------------ doses
+
+    def _dose_row(self, path: str) -> Optional[int]:
+        target = _norm(path)
+        for row in range(self._dose_table.rowCount()):
+            if _norm(self._dose_table.item(row, 0).data(_PATH_ROLE)) == target:
+                return row
+        return None
+
+    def _append_dose(self, entry: dict, checked: bool, manual: bool) -> None:
+        file_item = QTableWidgetItem(entry["label"])
+        file_item.setFlags(
+            Qt.ItemFlag.ItemIsEnabled
+            | Qt.ItemFlag.ItemIsSelectable
+            | Qt.ItemFlag.ItemIsUserCheckable
+        )
+        file_item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+        file_item.setData(_PATH_ROLE, entry["path"])
+        file_item.setData(_ENTRY_ROLE, entry)
+        file_item.setData(_MANUAL_ROLE, manual)
+        file_item.setToolTip(f"{entry['path']}\nImported as the result '{entry['name']}'")
+        row = self._dose_table.rowCount()
+        self._dose_table.insertRow(row)
+        self._dose_table.setItem(row, 0, file_item)
+        for column, text in ((1, entry["plan"] or "—"), (2, _DOSE_TYPES[entry["kind"]])):
+            cell = QTableWidgetItem(text)
+            cell.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            self._dose_table.setItem(row, column, cell)
+
+    def _fill_doses(self) -> None:
+        """List the doses of the patient, followed by the doses added by hand."""
+        was_checked = {
+            _norm(item.data(_PATH_ROLE)): item.checkState() == Qt.CheckState.Checked
+            for item in (
+                self._dose_table.item(row, 0) for row in range(self._dose_table.rowCount())
+            )
+        }
+        self._dose_table.setRowCount(0)
+        for entry in self._entry.get("doses", []):
+            self._append_dose(entry, False, False)
+        for key, entry in self._manual.items():
+            if self._dose_row(entry["path"]) is None:
+                self._append_dose(entry, was_checked.get(key, True), True)
+
+    def _add_dose_files(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Add KonRad dose files", "", "KonRad dose (*.dos *.DOS)"
+        )
+        for path in paths:
+            self._select_dose(path)
+
+    def _select_dose(self, path: str, only: bool = False) -> None:
+        """Check the dose *path*, adding it to the table if needed; with *only*, no other."""
+        row = self._dose_row(path)
+        if row is None:
+            try:
+                entry = voxelplan_dose_entry(path)
+            except ValueError as exc:
+                QMessageBox.warning(self, "Import Voxelplan", str(exc))
+                return
+            self._manual[_norm(path)] = entry
+            self._append_dose(entry, True, True)
+            row = self._dose_table.rowCount() - 1
+        if only:
+            for other in range(self._dose_table.rowCount()):
+                self._dose_table.item(other, 0).setCheckState(Qt.CheckState.Unchecked)
+        self._dose_table.item(row, 0).setCheckState(Qt.CheckState.Checked)
 
     # ------------------------------------------------------------------ browsing
 
@@ -306,15 +438,19 @@ class VoxelplanImportDialog(QDialog):
             ``patient``, ``series``, ``plan`` (``None``: CT and structures only),
             ``structures`` (``"auto"``, ``None`` or a path), ``constraints`` (``"auto"`` or a
             path), ``load_plan``, ``radiation_mode``, ``machine`` (``None`` for Generic, a name
-            or the path of a ``.mat``), ``energy_tolerance``, ``load_dij`` and ``doses`` (the checked kinds).
+            or the path of a ``.mat``), ``energy_tolerance``, ``load_dij``, ``doses`` (the
+            paths of the checked doses, in the order of the table) and ``keep_ct`` (import only
+            the doses, onto the CT of the workspace: then ``series``, ``plan`` and
+            ``structures`` are ``None`` and nothing but the doses is loaded).
         """
-        plan = self._plan_combo.currentData()
+        keep_ct = self._keep_ct()
+        plan = None if keep_ct else self._plan_combo.currentData()
         load_plan = plan is not None and self._import_plan.isChecked()
         return {
             "patient": self._patient_combo.currentData(),
-            "series": self._series_combo.currentData(),
+            "series": None if keep_ct else self._series_combo.currentData(),
             "plan": plan,
-            "structures": self._structures_combo.currentData(),
+            "structures": None if keep_ct else self._structures_combo.currentData(),
             "constraints": self._constraints_combo.currentData(),
             "load_plan": load_plan,
             "radiation_mode": self._mode_combo.currentData(),
@@ -324,8 +460,13 @@ class VoxelplanImportDialog(QDialog):
             and self._import_dij.isEnabled()
             and self._import_dij.isChecked(),
             "doses": [
-                kind
-                for kind, check in self._dose_checks.items()
-                if plan is not None and check.isEnabled() and check.isChecked()
+                self._dose_table.item(row, 0).data(_PATH_ROLE)
+                for row in range(self._dose_table.rowCount())
+                if self._dose_table.item(row, 0).checkState() == Qt.CheckState.Checked
             ],
+            "keep_ct": keep_ct,
         }
+
+
+def _norm(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))

@@ -17,7 +17,7 @@ from pyRadPlan.io.voxelplan import _geometry as geo
 from pyRadPlan.io.voxelplan import _readers as rd
 from pyRadPlan.io.voxelplan._import_plan import select_isocenters
 from pyRadPlan.io.voxelplan._isocenter import dij_isocenter
-from pyRadPlan.io.voxelplan._scan import classify_file
+from pyRadPlan.io.voxelplan._scan import _hed_modality, classify_file, dose_header
 from pyRadPlan.dij import Dij
 from pyRadPlan.optimization.objectives import MaxDVH, SquaredOverdosing, SquaredUnderdosing
 from pyRadPlan.plan import IonPlan, PhotonPlan
@@ -53,6 +53,7 @@ from voxelplan_synthetic import (
     write_dataset,
     write_dij,
     write_dij_only_plan,
+    write_dose_pair,
     write_second_series,
 )
 
@@ -1107,6 +1108,64 @@ class TestDose:
         assert dose[5, 3, 2] == pytest.approx(4.5)
         assert imp.load_dose("200")[5, 3, 2] == pytest.approx(4.5)
 
+    def test_load_dose_file_of_a_dose_cube(self, importer, ct, dataset):
+        for kind in ("dc", "bc_dc"):
+            expected = importer.load_dose("105", kind, ct)
+            actual = importer.load_dose_file(dataset / f"synth105_{kind}.h5", ct=ct)
+            assert actual.GetSize() == ct.cube_hu.GetSize()
+            np.testing.assert_array_equal(
+                sitk.GetArrayFromImage(actual), sitk.GetArrayFromImage(expected)
+            )
+        spelled = dataset / ".." / dataset.name / "synth105_dc.h5"
+        assert importer.load_dose_file(spelled, ct=ct).GetSize() == ct.cube_hu.GetSize()
+
+    def test_load_dose_file_loads_the_ct_on_demand(self, dataset):
+        dose = VoxelplanImporter(dataset).load_dose_file(str(dataset / "synth105_dc.h5"))
+        assert dose.GetSize() == (DIM_X, DIM_Y, DIM_Z)
+
+    def test_load_dose_file_of_dos_files(self, dataset, tmp_path):
+        folder = tmp_path / "dos"
+        folder.mkdir()
+        for name in ("synth000.hed", "synth000.hed.xml", "synth000.ctx"):
+            (folder / name).write_bytes((dataset / name).read_bytes())
+        write_dose_pair(folder, "synth200", peak=4.5)
+        write_dose_pair(folder, "synth200_phys", peak=2.5)
+        write_dose_pair(folder, "mine", peak=1.5)
+        write_dose_pair(folder, "loud", peak=3.5, header_name="LOUD")
+        imp = VoxelplanImporter(folder)
+        for name, peak in (
+            ("synth200", 4.5),
+            ("synth200_phys", 2.5),
+            ("mine", 1.5),
+            ("loud", 3.5),
+        ):
+            dose = imp.load_dose_file(folder / f"{name}.dos")
+            assert dose.GetSize() == (DIM_X, DIM_Y, DIM_Z)
+            assert dose[5, 3, 2] == pytest.approx(peak)
+
+    def test_load_dose_file_refuses_what_is_no_dose(self, dataset, tmp_path):
+        folder = tmp_path / "bad"
+        folder.mkdir()
+        for name in ("synth000.hed", "synth000.hed.xml", "synth000.ctx"):
+            (folder / name).write_bytes((dataset / name).read_bytes())
+        write_dose_pair(folder, "orphan", header_name="elsewhere")
+        write_dose_pair(folder, "image", modality="ct")
+        imp = VoxelplanImporter(folder)
+        with pytest.raises(ValueError, match=r"orphan\.hed .* not found"):
+            imp.load_dose_file(folder / "orphan.dos")
+        with pytest.raises(ValueError, match="describes a CT"):
+            imp.load_dose_file(folder / "image.dos")
+        with pytest.raises(ValueError, match="neither a dose cube"):
+            imp.load_dose_file(folder / "synth000.ctx")
+        with pytest.raises(ValueError, match="neither a dose cube"):
+            VoxelplanImporter(dataset).load_dose_file(dataset / "synth105_ct.h5")
+
+    def test_dos_files_are_importable_extensions(self):
+        from pyRadPlan.io._factory import format_for_path  # noqa: PLC0415
+
+        assert ".dos" in VoxelplanImporter.extensions
+        assert format_for_path("x/quasimodo101.dos") == "voxelplan"
+
     def test_reference_dvh(self, importer):
         assert importer.load_reference_dvh("105")["names"] == ["BODY", "PTV"]
         assert importer.load_reference_dvh("106") is None
@@ -1126,6 +1185,87 @@ class TestScan:
         assert classify_file("quasimodo105.2009Dec22_141328.pln") is None
         assert classify_file("quasimodo000.ctx.gz.bak") is None
         assert classify_file("notes.txt") is None
+
+    def test_classify_is_case_insensitive(self):
+        info = classify_file("PAT000.HED")
+        assert (info["role"], info["base"], info["num"], info["kind"]) == (
+            "plain",
+            "PAT",
+            "000",
+            "hed",
+        )
+        assert classify_file("PAT000.CTX")["role"] == "ctx"
+        assert classify_file("PAT000.CTX.GZ")["role"] == "ctx"
+        assert classify_file("PAT000.HED.XML")["role"] == "xml"
+        info = classify_file("PAT101_BC_DC.H5")
+        assert (info["role"], info["kind"], info["base"]) == ("cube_h5", "bc_dc", "PAT")
+        info = classify_file("PAT101_1.DIJ.INFO")
+        assert (info["role"], info["kind"], info["field"]) == ("field", "dij.info", "1")
+        assert classify_file("PAT101.PLN")["kind"] == "pln"
+        assert classify_file("PAT10102.MLC_TH")["field"] == "02"
+        assert classify_file("PAT.VOIBITS")["kind"] == "voibits"
+        assert classify_file("PAT101.2009DEC22_141328.PLN") is None
+        assert classify_file("PAT000.CTX.GZ.BAK") is None
+
+    def test_upper_case_folder_is_scanned(self, dataset, tmp_path):
+        folder = tmp_path / "vms"
+        folder.mkdir()
+        for name in ("synth000.hed", "synth000.hed.xml", "synth000.ctx", "synth105.pln"):
+            upper = name.upper()
+            (folder / upper).write_bytes((dataset / name).read_bytes())
+        (folder / "SYNTH105_1.STF").write_bytes((dataset / "synth105_1.stf").read_bytes())
+        (patient,) = list_patients(folder)
+        assert patient["patient"] == "SYNTH"
+        assert list(patient["series"]) == ["000"]
+        assert set(patient["series"]["000"]) >= {"hed", "xml", "ctx"}
+        assert list(patient["plans"]) == ["105"]
+        assert set(patient["plans"]["105"]["stf"]) == {1}
+        assert VoxelplanImporter.handles_directory(folder)
+
+    def test_modality_beyond_the_eighth_line(self, tmp_path):
+        text = "".join(f"key{k} value\n" for k in range(11))
+        (tmp_path / "late.hed").write_text(text + "modality ct\nslice_no position\n")
+        assert _hed_modality(tmp_path / "late.hed") == "ct"
+        (tmp_path / "upper.hed").write_text(text + "MODALITY Dose\n")
+        assert _hed_modality(tmp_path / "upper.hed") == "dose"
+        (tmp_path / "table.hed").write_text("version 1\nslice_no a b\nmodality ct\n")
+        assert _hed_modality(tmp_path / "table.hed") is None
+        assert _hed_modality(tmp_path / "missing.hed") is None
+
+    def test_late_modality_makes_a_ct_series(self, tmp_path):
+        text = "".join(f"key{k} value\n" for k in range(11)) + "modality ct\n"
+        (tmp_path / "late000.hed").write_text(text)
+        (patient,) = list_patients(tmp_path)
+        assert list(patient["series"]) == ["000"] and patient["plans"] == {}
+
+    def test_extra_dose_files(self, tmp_path):
+        info = classify_file("quasimodo101_phys.dos")
+        assert (info["role"], info["kind"], info["base"], info["num"], info["name"]) == (
+            "extra",
+            "dos",
+            "quasimodo",
+            "101",
+            "phys",
+        )
+        assert classify_file("QUASIMODO101_PHYS.DOS")["kind"] == "dos"
+        assert classify_file("quasimodo101_dc.dos")["name"] == "dc"
+        (tmp_path / "quasimodo101.pln").write_text("x")
+        (tmp_path / "quasimodo101.dos").write_text("x")
+        (tmp_path / "quasimodo101_phys.dos").write_text("x")
+        (tmp_path / "quasimodo101_phys.hed").write_text("x")
+        plan = list_patients(tmp_path)[0]["plans"]["101"]
+        assert plan["dos"].endswith("quasimodo101.dos")
+        assert sorted(plan["extra"]) == ["phys.dos", "phys.hed"]
+
+    def test_dose_header(self, tmp_path):
+        (tmp_path / "PAT101.HED").write_text("x")
+        (tmp_path / "pat101.dos").write_text("x")
+        (tmp_path / "other.dos").write_text("x")
+        assert dose_header(tmp_path / "pat101.dos") == str(tmp_path / "PAT101.HED")
+        assert dose_header(str(tmp_path / "PAT101.DOS")) == str(tmp_path / "PAT101.HED")
+        assert dose_header(tmp_path / "other.dos") is None
+        assert dose_header(tmp_path / "pat101.hed") is None
+        assert dose_header(tmp_path / "missing" / "pat101.dos") is None
 
     def test_classify_patient_names_with_digits(self):
         info = classify_file("0000000000_PATIENT3_PATIENT3000.hed")

@@ -2,25 +2,33 @@
 
 import shutil
 import warnings
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 import pytest
 import SimpleITK as sitk
-from voxelplan_synthetic import write_dataset, write_dij_only_plan, write_second_series
+from voxelplan_synthetic import (
+    write_dataset,
+    write_dij_only_plan,
+    write_dose_pair,
+    write_second_series,
+)
 
-from pyRadPlan.app import Session
+from pyRadPlan.app import PreconditionError, Session
 from pyRadPlan.app import _io
 from pyRadPlan.app._io import (
     FOLDER_KINDS,
     collect_load_notes,
     folder_kind,
+    folder_kinds,
     import_formats,
     is_voxelplan_file,
     load_filter,
     load_path_data,
     summarize_notes,
     voxelplan_catalog,
+    voxelplan_dose_entry,
     voxelplan_file_choice,
 )
 from pyRadPlan.app._results import loaded_results
@@ -72,7 +80,19 @@ class TestFolderKind:
             shutil.copy(path, folder / path.name)
         assert VoxelplanImporter.handles_directory(folder)
         assert folder_kind(folder) == "dicom"
+        assert folder_kinds(folder)[:2] == ["dicom", "voxelplan"]
         assert detect_format(folder) == "dcm"
+
+    def test_kinds_lists_every_match_in_priority_order(self, dataset, tmp_path):
+        assert folder_kinds(dataset) == ["voxelplan"]
+        assert folder_kinds(tmp_path) == []
+        folder = tmp_path / "mixed"
+        shutil.copytree(dataset, folder)
+        sitk.WriteImage(sitk.Image(4, 4, 2, sitk.sitkInt16), str(folder / "extra.nii.gz"))
+        assert folder_kinds(folder) == ["voxelplan", "images"]
+        (folder / "stray.dcm").write_bytes(b"\0" * 128 + b"DICM")
+        assert folder_kinds(folder) == ["dicom", "voxelplan", "images"]
+        assert folder_kind(folder) == "dicom"
 
     def test_images(self, tmp_path):
         image = sitk.Image(4, 4, 2, sitk.sitkInt16)
@@ -101,9 +121,9 @@ class TestCatalog:
         p105 = plans["105"]
         assert p105["has_pln"] and p105["stf"] == 2 and p105["bwf"] == 2
         assert p105["machines"] == ["siemens"]
-        assert p105["doses"] == ["dc", "bc_dc"]
+        assert p105["has_dose"] and "doses" not in p105
         assert p105["has_dvh"] and p105["has_cst"] and p105["has_voi"] and p105["complete"]
-        assert plans["107"]["machines"] == ["hcl"] and plans["107"]["doses"] == []
+        assert plans["107"]["machines"] == ["hcl"] and not plans["107"]["has_dose"]
         assert plans["108"]["stf"] == 0 and plans["108"]["bwf"] == 2
         assert not plans["109"]["has_pln"] and not plans["109"]["complete"]
 
@@ -127,6 +147,7 @@ class TestCatalog:
             "patient": "synth",
             "plan": "105",
             "series": None,
+            "dose": None,
         }
         assert is_voxelplan_file(dataset / "synth105.pln")
         assert is_voxelplan_file(dataset / "synth000.hed")
@@ -144,6 +165,122 @@ class TestCatalog:
         for suffix in (".pln", ".hed"):
             choice = voxelplan_file_choice(folder / f"synth105{suffix}", catalog)
             assert choice["plan"] == "105" and choice["series"] is None
+
+    def test_doses_of_the_dataset(self, dataset):
+        (patient,) = voxelplan_catalog(VoxelplanImporter(dataset))["patients"]
+        assert [
+            (d["plan"], d["label"], d["kind"], d["name"], d["primary"]) for d in patient["doses"]
+        ] == [
+            ("105", "synth105_bc_dc.h5", "bc_dc", "synth105_bc_dc", False),
+            ("105", "synth105_dc.h5", "dc", "synth105_dc", True),
+        ]
+        assert patient["doses"][0]["path"] == str(dataset / "synth105_bc_dc.h5")
+
+    def test_dose_files_of_plans_series_and_the_folder(self, dataset, tmp_path):
+        folder = tmp_path / "doses"
+        shutil.copytree(dataset, folder)
+        write_dose_pair(folder, "synth105")
+        write_dose_pair(folder, "synth105_phys")
+        write_dose_pair(folder, "synth106")
+        write_dose_pair(folder, "synth107", modality="ct")
+        (folder / "synth108.dos").write_bytes(b"no header")
+        write_dose_pair(folder, "synth000_ser")
+        write_dose_pair(folder, "mine")
+        (folder / "orphan.dos").write_bytes(b"no header")
+        catalog = voxelplan_catalog(VoxelplanImporter(folder))
+        (patient,) = catalog["patients"]
+        assert [
+            (d["plan"], d["label"], d["kind"], d["name"], d["primary"]) for d in patient["doses"]
+        ] == [
+            (None, "mine.dos", "dos", "mine", False),
+            (None, "synth000_ser.dos", "dos", "synth000_ser", False),
+            ("105", "synth105.dos", "dos", "synth105", False),
+            ("105", "synth105_bc_dc.h5", "bc_dc", "synth105_bc_dc", False),
+            ("105", "synth105_dc.h5", "dc", "synth105_dc", True),
+            ("105", "synth105_phys.dos", "dos", "synth105_phys", False),
+            ("106", "synth106.dos", "dos", "synth106", True),
+        ]
+        plans = {p["plan"]: p for p in patient["plans"]}
+        assert plans["105"]["has_dose"] and plans["106"]["has_dose"]
+        assert not plans["107"]["has_dose"] and not plans["108"]["has_dose"]
+
+    def test_unclaimed_dose_files_are_offered_to_every_patient(self, dataset, tmp_path):
+        folder = tmp_path / "two"
+        folder.mkdir()
+        for name in ("synth000.hed", "synth000.ctx"):
+            (folder / name).write_bytes((dataset / name).read_bytes())
+            (folder / name.replace("synth", "other")).write_bytes((dataset / name).read_bytes())
+        write_dose_pair(folder, "mine")
+        write_dose_pair(folder, "other101")
+        catalog = voxelplan_catalog(VoxelplanImporter(folder))
+        offered = {p["patient"]: [d["label"] for d in p["doses"]] for p in catalog["patients"]}
+        assert offered == {"other": ["mine.dos", "other101.dos"], "synth": ["mine.dos"]}
+
+    def test_upper_case_dose_files(self, dataset, tmp_path):
+        folder = tmp_path / "vms"
+        folder.mkdir()
+        for name in ("synth000.hed", "synth000.ctx", "synth105.pln"):
+            (folder / name.upper()).write_bytes((dataset / name).read_bytes())
+        write_dose_pair(folder, "SYNTH105")
+        (patient,) = voxelplan_catalog(VoxelplanImporter(folder))["patients"]
+        assert [(d["plan"], d["label"], d["primary"]) for d in patient["doses"]] == [
+            ("105", "SYNTH105.dos", True)
+        ]
+
+    def test_dose_entry_of_a_hand_picked_file(self, dataset, tmp_path):
+        folder = tmp_path / "hand"
+        folder.mkdir()
+        path = write_dose_pair(folder, "quasimodo101_phys")
+        assert voxelplan_dose_entry(path) == {
+            "path": str(path),
+            "label": "quasimodo101_phys.dos",
+            "kind": "dos",
+            "plan": None,
+            "name": "quasimodo101_phys",
+            "primary": False,
+        }
+        write_dose_pair(folder, "image", modality="ct")
+        (folder / "headerless.dos").write_bytes(b"x")
+        with pytest.raises(ValueError, match="not a .dos file"):
+            voxelplan_dose_entry(dataset / "synth105_dc.h5")
+        with pytest.raises(ValueError, match=r"headerless\.hed .* not found"):
+            voxelplan_dose_entry(folder / "headerless.dos")
+        with pytest.raises(ValueError, match="describes a CT"):
+            voxelplan_dose_entry(folder / "image.dos")
+
+    def test_dos_file_choice(self, dataset, tmp_path):
+        folder = tmp_path / "choice"
+        shutil.copytree(dataset, folder)
+        write_dose_pair(folder, "mine")
+        catalog = voxelplan_catalog(VoxelplanImporter(folder))
+        dos = folder / "synth105.dos"
+        assert voxelplan_file_choice(dos) == {
+            "directory": str(folder.resolve()),
+            "patient": "synth",
+            "plan": "105",
+            "series": None,
+            "dose": str(dos),
+        }
+        assert voxelplan_file_choice(dos, catalog)["plan"] == "105"
+        unplanned = voxelplan_file_choice(folder / "synth999.dos", catalog)
+        assert unplanned["patient"] == "synth" and unplanned["plan"] is None
+        assert unplanned["dose"] == str(folder / "synth999.dos")
+        assert voxelplan_file_choice(folder / "other105.dos", catalog)["plan"] is None
+        named = voxelplan_file_choice(folder / "mine.dos", catalog)
+        assert (named["patient"], named["plan"], named["series"]) == (None, None, None)
+        assert voxelplan_file_choice(folder / "synth105.pln")["dose"] is None
+
+    def test_dos_files_are_routed_to_the_import(self, dataset, tmp_path):
+        folder = tmp_path / "routing"
+        folder.mkdir()
+        write_dose_pair(folder, "quasimodo101")
+        write_dose_pair(folder, "mine")
+        (folder / "alone.dos").write_bytes(b"no header")
+        assert is_voxelplan_file(folder / "quasimodo101.dos")
+        assert is_voxelplan_file(folder / "QUASIMODO101.DOS")
+        assert is_voxelplan_file(folder / "mine.dos")
+        assert not is_voxelplan_file(folder / "alone.dos")
+        assert not is_voxelplan_file(folder / "mine.txt")
 
     def test_scan_operation_returns_importer_and_catalog(self, session, dataset):
         scan = _scan(session, dataset, "synth")
@@ -227,22 +364,170 @@ class TestImport:
             plan="105",
             structures="auto",
             load_plan=True,
-            doses=["dc", "bc_dc"],
+            doses=[str(dataset / "synth105_dc.h5"), str(dataset / "synth105_bc_dc.h5")],
         )
-        assert list(session.workspace.results) == ["current", "KonRad_dose", "KonRad_best_case"]
+        assert list(session.workspace.results) == ["current", "synth105_dc", "synth105_bc_dc"]
         assert session.workspace.active_result == "current"
-        dose = session.workspace.results["KonRad_dose"]["physical_dose"].values
+        dose = session.workspace.results["synth105_dc"]["physical_dose"].values
         assert dose.GetSize() == session.workspace.ct.cube_hu.GetSize()
 
     def test_doses_without_plan_import(self, session, dataset):
-        _import(session, dataset, plan="105", load_plan=False, doses=["dc"])
+        _import(
+            session, dataset, plan="105", load_plan=False, doses=[str(dataset / "synth105_dc.h5")]
+        )
         assert not session.workspace.has("stf")
-        assert list(session.workspace.results) == ["KonRad_dose"]
-        assert session.workspace.active_result == "KonRad_dose"
+        assert list(session.workspace.results) == ["synth105_dc"]
+        assert session.workspace.active_result == "synth105_dc"
 
-    def test_missing_dose_is_reported(self, session, dataset):
-        messages = _import(session, dataset, plan="105", load_plan=False, doses=["wc_dc"])
-        assert any("worst case" in message for message in messages)
+    def test_doses_do_not_need_a_plan(self, session, dataset):
+        _import(session, dataset, plan=None, doses=[str(dataset / "synth105_bc_dc.h5")])
+        assert not session.workspace.has("pln")
+        assert list(session.workspace.results) == ["synth105_bc_dc"]
+
+    def test_dos_files_from_any_folder_become_results(self, session, dataset, tmp_path):
+        other = tmp_path / "elsewhere"
+        other.mkdir()
+        mine = write_dose_pair(other, "mine", peak=2.0)
+        _import(session, dataset, doses=[str(mine)])
+        image = session.workspace.results["mine"]["physical_dose"].values
+        assert image.GetSize() == session.workspace.ct.cube_hu.GetSize()
+        assert image[5, 3, 2] == pytest.approx(2.0)
+
+    def test_dose_names_are_unique_within_the_import(self, session, dataset, tmp_path):
+        paths = []
+        for index in range(3):
+            folder = tmp_path / f"f{index}"
+            folder.mkdir()
+            paths.append(str(write_dose_pair(folder, "dose", peak=float(index + 1))))
+        _import(session, dataset, doses=[*paths, paths[0]])
+        results = session.workspace.results
+        assert list(results) == ["dose", "dose_2", "dose_3"]
+        peaks = [results[name]["physical_dose"].values[5, 3, 2] for name in results]
+        assert peaks == pytest.approx([1.0, 2.0, 3.0])
+
+    def test_a_dose_named_like_the_plan_result_is_renamed(self, session, dataset, tmp_path):
+        path = write_dose_pair(tmp_path, "current")
+        _import(session, dataset, doses=[str(path)])
+        assert list(session.workspace.results) == ["current_2"]
+
+    def test_missing_dose_is_reported(self, session, dataset, tmp_path):
+        messages = _import(
+            session,
+            dataset,
+            doses=[str(dataset / "synth105_wc_dc.h5"), str(tmp_path / "nowhere.dos")],
+        )
+        assert len(messages) == 2
+        assert messages[0].startswith("The dose synth105_wc_dc.h5 was not imported: ")
+        assert messages[1].startswith("The dose nowhere.dos was not imported: ")
+        assert session.workspace.has("ct") and not session.workspace.results
+
+    def test_a_failing_dose_keeps_the_others(self, session, dataset, tmp_path):
+        bad = write_dose_pair(tmp_path, "bad", header_name="elsewhere")
+        messages = _import(session, dataset, doses=[str(bad), str(dataset / "synth105_dc.h5")])
+        assert len(messages) == 1 and "bad.hed" in messages[0]
+        assert list(session.workspace.results) == ["synth105_dc"]
+
+    def test_keep_ct_adds_the_doses_to_the_workspace(self, session, dataset, tmp_path):
+        _import(
+            session,
+            dataset,
+            plan="105",
+            structures="auto",
+            load_plan=True,
+            doses=[str(dataset / "synth105_dc.h5")],
+        )
+        ws = session.workspace
+        ct, cst, pln = ws.ct, ws.cst, ws.pln
+        mine = write_dose_pair(tmp_path, "mine", peak=3.0)
+        messages = _import(
+            session,
+            dataset,
+            keep_ct=True,
+            series=None,
+            plan=None,
+            structures=None,
+            doses=[str(mine), str(dataset / "synth105_dc.h5")],
+        )
+        assert messages == []
+        assert ws.ct is ct and ws.cst is cst and ws.pln is pln
+        assert list(ws.results) == ["current", "synth105_dc", "mine", "synth105_dc_2"]
+        assert ws.active_result == "current"
+        assert ws.results["mine"]["physical_dose"].values[5, 3, 2] == pytest.approx(3.0)
+
+    def test_keep_ct_ignores_everything_but_the_doses(self, session, dataset):
+        _import(session, dataset, structures=None)
+        ct = session.workspace.ct
+        _import(
+            session,
+            dataset,
+            keep_ct=True,
+            plan="105",
+            structures="auto",
+            load_plan=True,
+            load_dij=True,
+            doses=[str(dataset / "synth105_dc.h5")],
+        )
+        ws = session.workspace
+        assert ws.ct is ct
+        assert not ws.has("cst", "stf", "pln", "dij")
+        assert list(ws.results) == ["synth105_dc"]
+
+    def test_keep_ct_without_doses_changes_nothing(self, session, dataset):
+        _import(session, dataset, structures=None)
+        messages = _import(session, dataset, keep_ct=True, doses=[])
+        assert messages == ["No dose was selected."]
+        assert session.workspace.present() == {"ct"} and not session.workspace.results
+
+    def test_keep_ct_needs_a_ct(self, session, dataset):
+        scan = _scan(session, dataset)
+        with pytest.raises(PreconditionError) as error:
+            session.prepare(
+                "import_voxelplan",
+                importer=scan["importer"],
+                selection={"keep_ct": True, "doses": [str(dataset / "synth105_dc.h5")]},
+            )
+        assert error.value.code == "no_ct"
+
+    @pytest.mark.parametrize(
+        "selection, total",
+        [
+            ({"plan": None, "structures": None}, 1),
+            ({"plan": "105", "load_plan": True, "doses": ["dc"]}, 4),
+            ({"plan": "107", "load_plan": True, "load_dij": True, "doses": ["dc", "bc"]}, 6),
+            ({"plan": "105", "load_plan": True, "machine": "NoSuchMachine", "load_dij": True}, 4),
+            ({"keep_ct": True, "doses": ["dc", "bc", "missing"]}, 3),
+        ],
+    )
+    def test_progress_steps_add_up(self, session, dataset, monkeypatch, selection, total):
+        warnings.simplefilter("ignore")
+        names = {"dc": "synth105_dc.h5", "bc": "synth105_bc_dc.h5", "missing": "none.dos"}
+        selection = {
+            "structures": "auto",
+            **selection,
+            "doses": [str(dataset / names[d]) for d in selection.get("doses", [])],
+        }
+        if selection.get("keep_ct"):
+            _import(session, dataset, structures=None)
+        seen = []
+        original = VoxelplanImporter.progress
+
+        @contextmanager
+        def spy(self, name, total=None, **kwargs):
+            counter = {"total": total, "advanced": 0}
+            seen.append(counter)
+            with original(self, name, total, **kwargs) as handle:
+
+                class Handle:
+                    def advance(self, n=1):
+                        counter["advanced"] += n
+                        handle.advance(n)
+
+                yield Handle()
+
+        monkeypatch.setattr(VoxelplanImporter, "progress", spy)
+        _import(session, dataset, **selection)
+        (counter,) = seen
+        assert counter["advanced"] == counter["total"]
 
     def test_failing_plan_keeps_ct_and_structures(self, session, dataset):
         events = []
@@ -287,7 +572,9 @@ class TestImport:
         assert seen == [used]
 
     def test_new_import_replaces_the_patient(self, session, dataset):
-        _import(session, dataset, plan="105", load_plan=True, doses=["dc"])
+        _import(
+            session, dataset, plan="105", load_plan=True, doses=[str(dataset / "synth105_dc.h5")]
+        )
         _import(session, dataset, plan=None)
         assert session.workspace.present() == {"ct", "cst"}
         assert not session.workspace.results
@@ -330,13 +617,14 @@ class TestLoadNotes:
 class TestFormats:
     def test_row(self):
         (row,) = [r for r in import_formats() if r["format"] == "voxelplan"]
-        assert row["label"].startswith("Voxelplan / KonRad")
-        assert row["extensions"] == [".pln", ".hed"]
+        assert row["label"] == "Voxelplan / KonRad plan, CT header or dose (*.pln, *.hed, *.dos)"
+        assert row["extensions"] == [".pln", ".hed", ".dos"]
         assert set(row["objects"]) == {"ct", "cst", "stf", "pln", "result", "dose"}
         assert row["available"] and "dialog" in row["note"]
 
     def test_load_filter_lists_it(self):
         assert "*.pln" in load_filter()
+        assert "*.dos" in load_filter() and "*.DOS" in load_filter()
 
     def test_available_in_the_browser_without_sitk_file_io(self, monkeypatch):
         """The browser uses Voxelplan readers, not SimpleITK file IO."""

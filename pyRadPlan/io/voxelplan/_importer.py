@@ -45,11 +45,12 @@ from ._readers import (
     read_voi,
     read_voibits,
 )
-from ._scan import classify_file, scan_folder
+from ._scan import classify_file, dose_header, scan_folder
 
 logger = logging.getLogger(__name__)
 
 _DOSE_KINDS = ("dc", "bc_dc", "wc_dc", "dos")
+_DOSE_CUBES = ("dc_h5", "bc_dc_h5", "wc_dc_h5")
 _SOURCES = ("auto", "vdx", "voibits", "voi", "plan_voi")
 
 
@@ -62,6 +63,10 @@ def _plan_key(plan: Union[int, str]) -> str:
 
 def _norm_folder(folder) -> str:
     return os.path.normcase(os.path.abspath(os.fspath(folder) or "."))
+
+
+def _norm_path(path) -> str:
+    return os.path.normcase(os.path.abspath(os.fspath(path)))
 
 
 def _has_image_data(patient: dict) -> bool:
@@ -97,7 +102,7 @@ class VoxelplanImporter(BaseImporter):
 
     format: ClassVar[str] = "voxelplan"
     name: ClassVar[str] = "Voxelplan Importer"
-    extensions: ClassVar[tuple[str, ...]] = (".hed", ".ctx", ".pln", ".vdx")
+    extensions: ClassVar[tuple[str, ...]] = (".hed", ".ctx", ".pln", ".vdx", ".dos")
 
     def __init__(self, path, patient: Optional[str] = None, series: Union[int, str, None] = None):
         super().__init__(path)
@@ -122,6 +127,11 @@ class VoxelplanImporter(BaseImporter):
         if info is not None:
             self._patient_name = self._patient_name or info["base"]
             self._file_number = info["num"]
+
+    @property
+    def folder(self) -> str:
+        """The folder the importer reads: its path, or the folder of the file it was given."""
+        return self._folder
 
     @classmethod
     def handles_directory(cls, path) -> bool:
@@ -737,6 +747,53 @@ class VoxelplanImporter(BaseImporter):
             ct = self._ct if self._ct is not None else self.load_ct()
         return _resample_dose_to_ct(dose, ct)
 
+    def load_dose_file(self, path: Union[str, os.PathLike], ct: Optional[CT] = None) -> sitk.Image:
+        """Load a dose file resampled onto the CT grid.
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            A dose cube (``S_dc.h5``, ``S_bc_dc.h5`` or ``S_wc_dc.h5``) of a plan of the
+            selected patient, or a ``.dos`` file with its header ``.hed`` (same name, same
+            folder, matched case-insensitively) in any folder; the header must not describe a
+            CT. A ``.dos`` is placed in the frame of the selected CT series.
+        ct : CT, optional
+            The CT; loaded if omitted.
+
+        Returns
+        -------
+        sitk.Image
+            The dose in Gy on the CT grid.
+
+        Raises
+        ------
+        ValueError
+            If the file is neither of the above, or the header of a ``.dos`` is missing or
+            describes a CT.
+        """
+        path = os.fspath(path)
+        owner = self._dose_cube_owner(path)
+        if owner is not None:
+            dose = self._dose_from_cube(*owner)
+        elif path.lower().endswith(".dos"):
+            dose = self._dose_from_dos_file(path)
+        else:
+            raise ValueError(
+                f"{path!r} is neither a dose cube (_dc.h5, _bc_dc.h5, _wc_dc.h5) of a plan of "
+                f"{self._patient()['patient']!r} nor a .dos file."
+            )
+        if ct is None:
+            ct = self._ct if self._ct is not None else self.load_ct()
+        return _resample_dose_to_ct(dose, ct)
+
+    def _dose_cube_owner(self, path: str) -> Optional[tuple[dict, str]]:
+        target = _norm_path(path)
+        for files in self._patient()["plans"].values():
+            for key in _DOSE_CUBES:
+                if files.get(key) and _norm_path(files[key]) == target:
+                    return files, key
+        return None
+
     def _dose_from_cube(self, files: dict, key: str) -> Optional[sitk.Image]:
         if not files.get(key):
             return None
@@ -744,14 +801,26 @@ class VoxelplanImporter(BaseImporter):
         _, iso, offset = self._plan_cube_context(files, cube_attrs)
         return geo.plan_cube_image(cube.astype(np.float32), cube_attrs, iso, offset)
 
+    def _dos_image(self, path: str, hed: dict) -> sitk.Image:
+        return geo.ct_image(read_raw_cube(path, hed), hed, self._frame()[0])
+
     def _dose_from_dos(self, files: dict) -> Optional[sitk.Image]:
         if not (files.get("hed") and files.get("dos")):
             return None
         hed = self._cached(read_hed, files["hed"])
         if str(hed.get("modality", "")).lower() != "dose":
             return None
-        cube = read_raw_cube(files["dos"], hed)
-        return geo.ct_image(cube, hed, self._frame()[0])
+        return self._dos_image(files["dos"], hed)
+
+    def _dose_from_dos_file(self, path: str) -> sitk.Image:
+        header = dose_header(path)
+        if header is None:
+            stem = os.path.splitext(os.path.basename(path))[0]
+            raise ValueError(f"The header {stem}.hed of {os.path.basename(path)} was not found.")
+        hed = self._cached(read_hed, header)
+        if str(hed.get("modality", "")).lower() == "ct":
+            raise ValueError(f"{os.path.basename(header)} describes a CT, not a dose.")
+        return self._dos_image(path, hed)
 
     def load_reference_dvh(
         self, plan: Union[int, str, os.PathLike, None] = None

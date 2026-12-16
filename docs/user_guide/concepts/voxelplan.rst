@@ -94,10 +94,13 @@ assumed from the stf energies (up to 25: photons, otherwise protons) unless give
 In the desktop GUI
 ------------------
 
-*Load Folder* detects a Voxelplan / KonRad folder (a folder that is also a DICOM folder is
-imported as DICOM, one that also holds image files as Voxelplan) and opens an import dialog;
-*Load File* with a ``.pln`` or ``.hed`` file opens the dialog of its folder with the patient
-and plan or CT series of the file preselected. The dialog offers:
+*Load Folder* detects a Voxelplan / KonRad folder and opens an import dialog (a folder that
+also holds image files is imported as Voxelplan; one that also holds DICOM files asks whether to
+import DICOM or Voxelplan / KonRad). Only the files directly in the folder are read, not those
+of subfolders. File names are matched without regard to case, so exports with upper-case names
+(``PAT000.HED``) work. *Load File* with a ``.pln``, ``.hed`` or ``.dos`` file opens the dialog
+of its folder with the patient and plan or CT series of the file preselected, and a ``.dos`` file
+checked as dose. The dialog offers:
 
 * the patient (if the folder has several) and the CT series;
 * the plan, described by what it has (``107 - 3 fields (stf+bwf, siemens), dose, DVH``), or
@@ -107,11 +110,19 @@ and plan or CT series of the file preselected. The dialog offers:
 * "Import plan and weights" with the radiation mode, the machine (those of the mode or a
   machine ``.mat`` file) and the energy tolerance (about 5 for ``siemens`` plans on the Generic
   proton machine, 0.5 for a HIT machine file);
-* the KonRad doses: nominal, best case, worst case and the ``.dos`` file, as far as the plan has
-  them.
+* a scrollable table of the doses of the patient: the nominal (``_dc.h5``), best case
+  (``_bc_dc.h5``) and worst case (``_wc_dc.h5``) cubes and the ``.dos`` files (``S.dos`` and
+  further ``S_<name>.dos`` of a plan, with their ``.hed``), each with its plan. The nominal dose
+  of the chosen plan is checked by default. "Add .dos files..." adds any ``.dos`` file with a
+  header ``.hed`` of the same name (e.g. a dose calculated for a worst case scenario) by hand;
+* "Current CT (import doses only)" as CT series, offered when a patient is already loaded: only
+  the checked doses are imported, onto the CT of the loaded patient and as further results,
+  and the structures, plan and dose influence matrix are left as they are.
 
 The plan result with the imported weights is the active result and each dose is a result of its
-own (``KonRad_dose``, ``KonRad_best_case``, ``KonRad_worst_case``, ``KonRad_dose_(.dos)``).
+own, named by its file (``quasimodo101_dc``, ``quasimodo101_bc_dc``, ``quasimodo101``, ...; a
+name used twice gets a suffix). Doses are independent of the plan: they are placed on the CT
+grid whichever plan, if any, is imported.
 A plan or dose that cannot be imported (for example particle energies further from the machine
 than the tolerance) does not stop the import: the rest is loaded and the reason is shown.
 
@@ -204,11 +215,13 @@ Plan-level files for a plan stem ``S = <base><plan>``
     ``S.pln``, ``S.cst``, ``S.voi``, ``S.ct`` + ``S.dif``, ``S_ct.h5``, ``S_dc.h5``,
     ``S_bc_dc.h5``, ``S_wc_dc.h5``, ``S_im.h5``, ``S_<n>.stf`` and ``S_<n>.bwf`` (field
     ``n = 1..N``), ``S<nn>.mlc_th`` (two-digit field), ``S.dvh``, and the dose header
-    ``S.hed`` (``modality dose``) with ``S.dos``. Further ``S_*.dvh`` and ``S_*.hed`` files
-    are collected as extras.
+    ``S.hed`` (``modality dose``) with ``S.dos``. Further ``S_*.dvh``, ``S_*.hed`` and ``S_*.dos``
+    files are collected as extras.
 
 Ignored files
     Backups (``S.2009Dec22_141328.pln``, ``*.bak``, ``*.gz.bak``) and subfolders.
+
+File names are matched case-insensitively (``PAT000.HED``); the patient name keeps its case.
 
 Plan files of a number that is also a series belong to the series. A ``.vdx`` of a number
 without image data is ignored.

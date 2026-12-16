@@ -28,6 +28,21 @@ _READABLE = _TEXT | {
 }
 
 
+def _readable_info(filename: str) -> dict | None:
+    """Classification of a file the browser import can read, ``None`` for any other file.
+
+    Extra headers and doses (``<patient><n>_<name>.hed`` / ``.dos``) and any other ``.hed`` /
+    ``.dos`` (e.g. a hand-named dose, without a patient: ``base`` is empty) are readable.
+    """
+    info = classify_file(filename)
+    if info is None:
+        extension = os.path.splitext(filename)[1].lower()
+        return {"base": "", "kind": extension[1:]} if extension in (".hed", ".dos") else None
+    if info["role"] == "extra":
+        return info if info["kind"] in ("hed", "dos") else None
+    return info if info["kind"] in _READABLE else None
+
+
 def browser_files(files: list[dict]) -> dict:
     """Classify names and sizes without opening any file; ignore nested directories."""
     rows = []
@@ -38,8 +53,8 @@ def browser_files(files: list[dict]) -> dict:
         parts = name.split("/")
         if len(parts) > 2 or any(p in ("", ".", "..") for p in parts):
             continue
-        info = classify_file(parts[-1])
-        if info is None or info["role"] == "extra" or info["kind"] not in _READABLE:
+        info = _readable_info(parts[-1])
+        if info is None:
             continue
         size = int(file["size"])
         if size < 0:
@@ -96,6 +111,17 @@ def _cube_size(files: dict, key: str = "ct_h5") -> tuple[int, int]:
         raise ValueError(f"Invalid image dimensions: {shape}")
     n = math.prod(shape)
     return n, n * itemsize
+
+
+def _dose_size(reader, path: str) -> tuple[int, int] | None:
+    """Return the voxel count and decoded bytes of a dose file, ``None`` if it is refused."""
+    from pyRadPlan.io.voxelplan._scan import dose_header  # noqa: PLC0415
+
+    owner = reader._dose_cube_owner(path)
+    if owner is not None:
+        return _cube_size(*owner)
+    header = dose_header(path) if path.lower().endswith(".dos") else None
+    return _cube_size({"hed": header}, "hed") if header else None
 
 
 def _structure_memory(reader, plan: dict, selection: dict, ct_voxels: int) -> int:
@@ -203,37 +229,42 @@ def estimate_memory(
     reader = VoxelplanImporter(
         directory, patient=selection.get("patient"), series=selection.get("series")
     )
-    ct_files = reader._series()
-    if ct_files is None:
-        ct_files = next(
-            (
-                p["files"]
-                for p in reader.list_plans()
-                if p["files"].get("ct_h5") or (p["files"].get("ct") and p["files"].get("dif"))
-            ),
-            None,
-        )
-    if ct_files is None:
-        raise ValueError("No CT image series or plan cube selected.")
-    n, raw = _cube_size(ct_files)
-    # One float32 CT, conversion/model copy, and worker-to-viewer copy. Source bytes are
-    # transient: charge the larger of conversion peak and retained CT/viewer buffers.
-    parts = {"CT": max(raw + n * 8, n * 12)}
-    # Refuse an enormous source before scanning any structure payload.
-    if parts["CT"] > limit_bytes:
-        return parts
-    plan = reader._plan_files(selection["plan"]) if selection.get("plan") is not None else {}
+    keep_ct = bool(selection.get("keep_ct"))
+    if keep_ct:
+        if session.workspace.ct is None:
+            raise ValueError("Importing only the doses needs a CT in the workspace.")
+        n = math.prod(session.workspace.ct.cube_hu.GetSize())
+        parts = {"CT": 0}
+        plan = {}
+        selection = {**selection, "structures": None, "load_plan": False}
+    else:
+        ct_files = reader._series()
+        if ct_files is None:
+            ct_files = next(
+                (
+                    p["files"]
+                    for p in reader.list_plans()
+                    if p["files"].get("ct_h5") or (p["files"].get("ct") and p["files"].get("dif"))
+                ),
+                None,
+            )
+        if ct_files is None:
+            raise ValueError("No CT image series or plan cube selected.")
+        n, raw = _cube_size(ct_files)
+        # One float32 CT, conversion/model copy, and worker-to-viewer copy. Source bytes are
+        # transient: charge the larger of conversion peak and retained CT/viewer buffers.
+        parts = {"CT": max(raw + n * 8, n * 12)}
+        # Refuse an enormous source before scanning any structure payload.
+        if parts["CT"] > limit_bytes:
+            return parts
+        plan = reader._plan_files(selection["plan"]) if selection.get("plan") is not None else {}
     parts["structures"] = _structure_memory(reader, plan, selection, n)
     parts["doses"] = 0
-    for kind in dict.fromkeys(selection.get("doses") or []) if plan else []:
-        # As VoxelplanImporter.load_dose: "dos", or "dc" without its HDF5 cube, reads .hed + .dos.
-        key = "dos" if kind == "dos" or (kind == "dc" and not plan.get("dc_h5")) else f"{kind}_h5"
-        if key == "dos" and not (plan.get("hed") and plan.get("dos")):
-            continue
-        if key != "dos" and not plan.get(key):
-            continue
-        voxels, raw_dose = _cube_size(plan, key)
-        parts["doses"] += raw_dose + voxels * 8 + n * 8
+    for path in dict.fromkeys(os.fspath(p) for p in selection.get("doses") or []):
+        size = _dose_size(reader, path)
+        if size is not None:
+            voxels, raw_dose = size
+            parts["doses"] += raw_dose + voxels * 8 + n * 8
     parts["plan / matrix"] = _plan_memory(reader, plan, selection)
     existing = _existing_dij_bytes(session.workspace.dij)
     if session.workspace.ct is not None:

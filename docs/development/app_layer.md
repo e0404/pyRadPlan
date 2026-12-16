@@ -92,9 +92,13 @@ is refused) and returns the paths written; `import_image(path, mode, name=None)`
 `ct_replace`, `structures`, `dose`, the Qt Import Image choices), `import_binary(ct_file,
 selections)`, `scan_dicom(directory)` (returns the importer and the catalog) and
 `import_dicom(importer, selection)`, `scan_voxelplan(directory, patient=None)` and
-`import_voxelplan(importer, selection)` (the Voxelplan / KonRad folder import; the doses become
-results of their own and a failing plan is reported, not raised; `folder_kind` picks the import of
-a folder by the priority DICOM, Voxelplan, images). Loads put the user warnings of the importers
+`import_voxelplan(importer, selection)` (the Voxelplan / KonRad folder import; `selection["doses"]`
+are paths of dose files of the catalog (`voxelplan_catalog` lists them per patient as `doses`;
+`voxelplan_dose_entry(path)` makes the entry of a hand-picked `.dos`), each becoming a result of
+its own named by its file, independent of the plan; with `keep_ct` only the doses are imported,
+onto the workspace CT, and `PreconditionError(code="no_ct")` is raised without one; a failing plan
+or dose is reported, not raised; `folder_kind` picks the import of a folder by the priority DICOM,
+Voxelplan, images, and `folder_kinds` lists every kind it matches, for a frontend that asks). Loads put the user warnings of the importers
 into the loaded data (`LOAD_NOTES_KEY`), which the commit reports. Image imports need SimpleITK
 file IO and refuse with `PreconditionError(code="not_available")` without it. The Voxelplan
 browser prototype uses the same importer with read-only WORKERFS mounts. Its protocol methods
