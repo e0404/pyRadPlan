@@ -2,7 +2,7 @@
 // help, log console, dark mode, UI mode, splash) against the mock backend. Starts its own Vite dev
 // server on port 5203; screenshots go to e2e/screenshots/menus-*.png.
 // Usage: npm run e2e:menus [-- --headed] [-- --chromium]
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
@@ -289,6 +289,26 @@ try {
   await tid("message-box").waitFor();
   expect(((await tid("message-box").textContent()) ?? "").includes("SimpleITK"), "an image file explains why it cannot be loaded here");
   await shot("image-load-refused");
+  await tid("msg-ok").click();
+
+  await tid("file-input").setInputFiles({ name: "synth105.dos", mimeType: "application/octet-stream", buffer: bytes("x") });
+  await tid("message-box").waitFor();
+  const dosNote = (await tid("message-box").textContent()) ?? "";
+  expect(dosNote.includes("Load Folder") && dosNote.includes("Current CT"), "a single .dos file points to Load Folder and Current CT");
+  await tid("msg-ok").click();
+
+  // The mock backend cannot read Voxelplan folders: a folder of their files without DICOM says so instead of falling back to the DICOM import.
+  const voxelplanFolder = join(shots, "menus-voxelplan-folder");
+  mkdirSync(voxelplanFolder, { recursive: true });
+  writeFileSync(join(voxelplanFolder, "synth000.hed"), "modality ct\n");
+  const chooser = page.waitForEvent("filechooser");
+  await tid("btn-load-folder").click();
+  await tid("local-folder-choose").click();
+  await (await chooser).setFiles(voxelplanFolder);
+  await tid("folder-none-warning").waitFor();
+  const folderNote = (await tid("folder-none-warning").textContent()) ?? "";
+  expect(folderNote.includes("Voxelplan / KonRad folders are not supported by this backend"), "Load Folder explains that this backend has no Voxelplan support");
+  await shot("folder-voxelplan-unsupported");
   await tid("msg-ok").click();
 
   await chooseFile(() => tid("btn-load-dij").click(), { name: "nodij.mat", mimeType: "application/octet-stream", buffer: bytes("MATLAB") });

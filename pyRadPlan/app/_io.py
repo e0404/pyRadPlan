@@ -33,8 +33,8 @@ import numpy as np
 from ._profiles import running_in_pyodide
 from ._session import Operation, PreconditionError, dij_payload
 from ._results import full_quantities, result_components
-from ._stages import LOAD_NOTES_KEY
-from ._workspace import unique_result_name
+from ._stages import ADDED_RESULT_KEY, LOAD_NOTES_KEY
+from ._workspace import DEFAULT_RESULT_NAME, unique_result_name
 
 MIME_MAT = "application/x-matlab-data"
 MIME_BINARY = "application/octet-stream"
@@ -569,8 +569,8 @@ def import_formats(allow_pickle: bool = True) -> list[dict[str, Any]]:
         ),
         (
             "voxelplan",
-            "Voxelplan / KonRad plan or CT header (*.pln, *.hed)",
-            [".pln", ".hed"],
+            "Voxelplan / KonRad plan, CT header or dose (*.pln, *.hed, *.dos)",
+            [".pln", ".hed", ".dos"],
             ["ct", "cst", "stf", "pln", "result", "dose"],
             voxelplan_missing(),
             "Opens the import dialog of its folder; use Load Folder in the browser",
@@ -975,21 +975,30 @@ def _is_voxelplan_folder(directory: str) -> bool:
     return VoxelplanImporter.handles_directory(directory)
 
 
-#: What a folder can hold, in the order of priority: a folder that is several at once is
-#: imported as the first of its kinds (a DICOM folder may also hold image files).
+#: What a folder can hold, ordered by how common the format is: DICOM, then common image
+#: formats, then the in-house Voxelplan / KonRad format. :func:`folder_kind` takes the first
+#: of the kinds a folder has, :func:`folder_kinds` lists them all (a frontend asks which to
+#: import, offering the first).
 FOLDER_KINDS: tuple[tuple[str, Callable[[str], bool]], ...] = (
     ("dicom", _is_dicom_folder),
-    ("voxelplan", _is_voxelplan_folder),
     ("images", folder_has_images),
+    ("voxelplan", _is_voxelplan_folder),
 )
 
 
-def folder_kind(directory: Any) -> Optional[str]:
-    """Kind of a patient folder: the first of :data:`FOLDER_KINDS` it matches, else ``None``.
+def folder_kinds(directory: Any) -> list[str]:
+    """Kinds of a patient folder: all of :data:`FOLDER_KINDS` it matches, in their order.
 
-    ``"dicom"`` is a DICOM folder, ``"voxelplan"`` a Voxelplan / KonRad folder and
-    ``"images"`` a folder of image files.
+    ``"dicom"`` is a DICOM folder, ``"images"`` a folder of image files and ``"voxelplan"`` a
+    Voxelplan / KonRad folder. A frontend may ask which of several to import, offering the
+    first as the default.
     """
+    directory = os.fspath(directory)
+    return [kind for kind, matches in FOLDER_KINDS if matches(directory)]
+
+
+def folder_kind(directory: Any) -> Optional[str]:
+    """Kind of a patient folder: the first of :func:`folder_kinds`, else ``None``."""
     directory = os.fspath(directory)
     for kind, matches in FOLDER_KINDS:
         if matches(directory):
@@ -1127,12 +1136,7 @@ def prepare_import_dicom(session: Any, importer: Any, selection: Mapping[str, An
 # Voxelplan / KonRad
 # ----------------------------------------------------------------------
 
-VOXELPLAN_DOSE_NAMES = {
-    "dc": "KonRad dose",
-    "bc_dc": "KonRad best case",
-    "wc_dc": "KonRad worst case",
-    "dos": "KonRad dose (.dos)",
-}
+_VOXELPLAN_DOSE_CUBES = (("dc_h5", "dc"), ("bc_dc_h5", "bc_dc"), ("wc_dc_h5", "wc_dc"))
 
 
 def _stf_machines(files: Mapping[int, str]) -> list[str]:
@@ -1154,15 +1158,88 @@ def _stf_machines(files: Mapping[int, str]) -> list[str]:
     return names
 
 
-def _plan_doses(files: Mapping[str, Any]) -> list[str]:
-    from pyRadPlan.io.voxelplan._scan import _hed_modality  # noqa: PLC0415
+def _norm_path(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
 
-    pair = bool(files.get("hed") and files.get("dos") and _hed_modality(files["hed"]) == "dose")
-    kinds = ["dc"] if files.get("dc_h5") or pair else []
-    kinds += [kind for kind in ("bc_dc", "wc_dc") if files.get(f"{kind}_h5")]
-    if pair and files.get("dc_h5"):
-        kinds.append("dos")
-    return kinds
+
+def _dose_entry(
+    path: str, kind: str, plan: Optional[str], primary: bool = False
+) -> dict[str, Any]:
+    label = os.path.basename(path)
+    return {
+        "path": path,
+        "label": label,
+        "kind": kind,
+        "plan": plan,
+        "name": os.path.splitext(label)[0],
+        "primary": primary,
+    }
+
+
+def _is_dose_file(path: str) -> bool:
+    """Whether a ``.dos`` has a header that does not describe a CT."""
+    from pyRadPlan.io.voxelplan._scan import _hed_modality, dose_header  # noqa: PLC0415
+
+    header = dose_header(path)
+    return header is not None and _hed_modality(header) != "ct"
+
+
+def _dos_files(files: Mapping[str, Any]) -> list[str]:
+    """Return the ``.dos`` files of a plan or series: its plain one and the extra ones."""
+    paths = [files["dos"]] if files.get("dos") else []
+    paths += [path for key, path in sorted(files.get("extra", {}).items()) if key.endswith(".dos")]
+    return paths
+
+
+def _plan_doses(number: str, files: Mapping[str, Any]) -> list[dict[str, Any]]:
+    entries = [
+        _dose_entry(files[key], kind, number, primary=kind == "dc")
+        for key, kind in _VOXELPLAN_DOSE_CUBES
+        if files.get(key)
+    ]
+    entries += [
+        _dose_entry(
+            path, "dos", number, primary=path == files.get("dos") and not files.get("dc_h5")
+        )
+        for path in _dos_files(files)
+        if _is_dose_file(path)
+    ]
+    return entries
+
+
+def _series_doses(files: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [_dose_entry(path, "dos", None) for path in _dos_files(files) if _is_dose_file(path)]
+
+
+def _unclaimed_doses(folder: str, patients: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Return the ``.dos`` files of a folder that no patient owns (e.g. ``mydose.dos``)."""
+    claimed = {
+        _norm_path(path)
+        for patient in patients
+        for files in (*patient["series"].values(), *patient["plans"].values())
+        for path in _dos_files(files)
+    }
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return []
+    paths = [
+        os.path.join(folder, name)
+        for name in names
+        if name.lower().endswith(".dos") and os.path.isfile(os.path.join(folder, name))
+    ]
+    return [
+        _dose_entry(path, "dos", None)
+        for path in paths
+        if _norm_path(path) not in claimed and _is_dose_file(path)
+    ]
+
+
+def _unique_doses(entries: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        seen.setdefault(_norm_path(entry["path"]), entry)
+    return sorted(seen.values(), key=lambda entry: (entry["plan"] or "", entry["label"]))
 
 
 def _dij_bytes(files: Mapping[str, Any]) -> int:
@@ -1175,7 +1252,7 @@ def _dij_bytes(files: Mapping[str, Any]) -> int:
     return total
 
 
-def _plan_entry(number: str, files: Mapping[str, Any]) -> dict[str, Any]:
+def _plan_entry(number: str, files: Mapping[str, Any], has_dose: bool) -> dict[str, Any]:
     fields = set(files["stf"]) | set(files["bwf"]) | set(files["dij"])
     return {
         "plan": number,
@@ -1187,7 +1264,7 @@ def _plan_entry(number: str, files: Mapping[str, Any]) -> dict[str, Any]:
         "has_dij": fields <= set(files["dij"]) and bool(fields),
         "dij_mb": round(_dij_bytes(files) / 2**20),
         "machines": _stf_machines(files["stf"]),
-        "doses": _plan_doses(files),
+        "has_dose": has_dose,
         "has_dvh": bool(files.get("dvh")),
         "has_cst": bool(files.get("cst")),
         "has_voi": bool(files.get("voi")),
@@ -1195,7 +1272,33 @@ def _plan_entry(number: str, files: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _series_entry(number: str, files: Mapping[str, Any]) -> dict[str, Any]:
+def _series_grid(importer: Any, series: Optional[Mapping[str, Any]] = None) -> Optional[dict]:
+    """Grid of a series of *importer* (its selected one by default), ``None`` if not readable."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            return importer.ct_grid(series)
+        except Exception:  # noqa: BLE001 - an unreadable header only means no match
+            return None
+
+
+def voxelplan_series_matches(grid: Optional[Mapping[str, Any]], ct: Any) -> bool:
+    """Whether the grid of a Voxelplan series (``VoxelplanImporter.ct_grid``) is that of *ct*.
+
+    Size and direction agree and spacing and origin differ by at most 1e-3 mm. ``False``
+    without a grid or a CT, or if the CT is not a single 3D image.
+    """
+    from pyRadPlan.io.voxelplan._geometry import grid_matches  # noqa: PLC0415
+
+    image = getattr(ct, "cube_hu", None)
+    if grid is None or image is None:
+        return False
+    return grid_matches(grid, image)
+
+
+def _series_entry(
+    number: str, files: Mapping[str, Any], importer: Any = None, ct: Any = None
+) -> dict[str, Any]:
     from pyRadPlan.io.voxelplan._readers import read_hed  # noqa: PLC0415
 
     entry: dict[str, Any] = {
@@ -1203,12 +1306,15 @@ def _series_entry(number: str, files: Mapping[str, Any]) -> dict[str, Any]:
         "has_cst": bool(files.get("cst")),
         "has_vdx": bool(files.get("vdx")),
         "size": None,
+        "matches_ct": False,
     }
     try:
         hed = read_hed(files["hed"])
         entry["size"] = [int(hed[key]) for key in ("dimx", "dimy", "dimz")]
     except Exception:  # noqa: BLE001 - the header is only described
         pass
+    if importer is not None and ct is not None:
+        entry["matches_ct"] = voxelplan_series_matches(_series_grid(importer, files), ct)
     return entry
 
 
@@ -1247,45 +1353,94 @@ def _constraint_files(patient: Mapping[str, Any]) -> list[dict[str, str]]:
     ]
 
 
-def voxelplan_catalog(importer: Any, patient: Optional[str] = None) -> dict[str, Any]:
+def voxelplan_catalog(
+    importer: Any, patient: Optional[str] = None, ct: Any = None
+) -> dict[str, Any]:
     """Describe the patients of a Voxelplan folder (from file names and headers only).
 
     Returns ``patients`` (one entry per patient with its CT ``series``, its ``plans``, the
-    ``structures`` files and the ``constraints`` (.cst) files it offers) and ``patient``,
-    the name of the one to preselect (*patient* if the folder has it, else the first).
+    ``structures`` files, the ``constraints`` (.cst) files and the ``doses`` it offers) and
+    ``patient``, the name of the one to preselect (*patient* if the folder has it, else the
+    first).
+
+    A series is ``{series, has_cst, has_vdx, size, matches_ct}``; ``matches_ct`` tells
+    whether its CT grid (from the header, no voxels are read) equals that of *ct*, the CT of
+    the workspace: only then can structures, plan and dose influence of the folder, which
+    belong to that grid, be imported onto *ct*. It is ``False`` without a *ct*.
+
+    A dose is ``{path, label, kind, plan, name, primary}``: a dose cube (``kind`` ``"dc"``,
+    ``"bc_dc"`` or ``"wc_dc"``) or a ``.dos`` file (``"dos"``) with a header that does not
+    describe a CT, of a plan (``plan`` its number, else ``None``). ``name`` is the file name
+    without ending, which names the result of an import; ``primary`` marks the nominal dose of
+    its plan (``_dc.h5``, else its plain ``.dos``). Every ``.dos`` in the folder that has a
+    header but no patient (e.g. ``mydose.dos``) is offered to all patients.
     """
+    patients = importer.list_patients()
+    folder_doses = _unclaimed_doses(importer.folder, patients)
     entries = []
-    for found in importer.list_patients():
+    for found in patients:
+        plan_doses = {
+            number: _plan_doses(number, files) for number, files in found["plans"].items()
+        }
+        doses = [dose for number in sorted(plan_doses) for dose in plan_doses[number]]
+        for _, files in sorted(found["series"].items()):
+            doses += _series_doses(files)
         entries.append(
             {
                 "patient": found["patient"],
                 "series": [
-                    _series_entry(number, files)
+                    _series_entry(number, files, importer, ct)
                     for number, files in sorted(found["series"].items())
                     if files.get("hed") and files.get("ctx")
                 ],
                 "plans": [
-                    _plan_entry(number, files) for number, files in sorted(found["plans"].items())
+                    _plan_entry(number, files, bool(plan_doses[number]))
+                    for number, files in sorted(found["plans"].items())
                 ],
                 "structures": _structure_files(found),
                 "constraints": _constraint_files(found),
+                "doses": _unique_doses([*doses, *folder_doses]),
             }
         )
     names = [entry["patient"] for entry in entries]
     if patient not in names:
         from pyRadPlan.io.voxelplan._importer import _has_image_data  # noqa: PLC0415
 
-        with_images = [p["patient"] for p in importer.list_patients() if _has_image_data(p)]
+        with_images = [p["patient"] for p in patients if _has_image_data(p)]
         patient = (with_images or names or [None])[0]
     return {"patients": entries, "patient": patient}
 
 
+def voxelplan_dose_entry(path: Any) -> dict[str, Any]:
+    """Catalog entry of a ``.dos`` file picked by hand (``kind`` ``"dos"``, no plan, not primary).
+
+    Raises
+    ------
+    ValueError
+        If *path* is not a ``.dos`` file, has no header ``.hed`` of the same name next to it
+        or the header describes a CT.
+    """
+    from pyRadPlan.io.voxelplan._scan import _hed_modality, dose_header  # noqa: PLC0415
+
+    path = os.fspath(path)
+    name = os.path.basename(path)
+    if not name.lower().endswith(".dos"):
+        raise ValueError(f"{name} is not a .dos file.")
+    header = dose_header(path)
+    if header is None:
+        raise ValueError(f"The header {os.path.splitext(name)[0]}.hed of {name} was not found.")
+    if _hed_modality(header) == "ct":
+        raise ValueError(f"{os.path.basename(header)} describes a CT, not a dose.")
+    return _dose_entry(path, "dos", None)
+
+
 def voxelplan_file_choice(path: Any, catalog: Optional[dict] = None) -> dict[str, Optional[str]]:
-    """Folder, patient and plan or series selected by a Voxelplan file.
+    """Folder, patient and plan, series or dose selected by a Voxelplan file.
 
     With the scanned catalog, distinguish CT series from plans. Before the scan, return
     the file number as ``plan``; the file name alone cannot distinguish a CT header from
-    a plan's header.
+    a plan's header. ``dose`` is the path of a ``.dos`` file, else ``None``; the number of a
+    ``.dos`` is a plan only if the catalog has that plan of the patient.
     """
     from pyRadPlan.io.voxelplan._scan import classify_file  # noqa: PLC0415
 
@@ -1293,28 +1448,34 @@ def voxelplan_file_choice(path: Any, catalog: Optional[dict] = None) -> dict[str
     info = classify_file(os.path.basename(path))
     patient = None if info is None else info["base"]
     number = None if info is None else info["num"]
-    is_series = any(
-        s["series"] == number
-        for p in (catalog or {}).get("patients", [])
-        if p["patient"] == patient
-        for s in p["series"]
-    )
+    entries = [p for p in (catalog or {}).get("patients", []) if p["patient"] == patient]
+    is_series = any(s["series"] == number for p in entries for s in p["series"])
+    is_dose = path.lower().endswith(".dos")
+    if is_dose and catalog is not None:
+        is_plan = any(item["plan"] == number for p in entries for item in p["plans"])
+    else:
+        is_plan = not is_series
     return {
         "directory": os.path.dirname(os.path.abspath(path)),
         "patient": patient,
-        "plan": None if is_series else number,
+        "plan": number if is_plan else None,
         "series": number if is_series else None,
+        "dose": path if is_dose else None,
     }
 
 
 def is_voxelplan_file(path: Any) -> bool:
-    """Whether *path* is a file the Voxelplan import reads (by name), which Load File routes."""
+    """Whether Load File routes *path* to the Voxelplan import dialog.
+
+    Any existing file with an extension of the Voxelplan format (``.pln``, ``.hed``, ``.dos``,
+    in any case; ``format_for_path`` decides, no other format claims them), whatever its name:
+    a backup like ``synth105.2009Dec22_141328.pln`` opens the dialog on its folder, with the
+    default patient (see :func:`voxelplan_file_choice`).
+    """
     from pyRadPlan.io._factory import format_for_path  # noqa: PLC0415
 
     path = os.fspath(path)
-    return (
-        format_for_path(path) == "voxelplan" and voxelplan_file_choice(path)["patient"] is not None
-    )
+    return os.path.isfile(path) and format_for_path(path) == "voxelplan"
 
 
 def _require_voxelplan() -> None:
@@ -1329,16 +1490,18 @@ def prepare_scan_voxelplan(
     """Scan a Voxelplan folder; the commit returns ``{"importer": ..., "catalog": ...}``.
 
     The importer goes with the user's choice to :func:`prepare_import_voxelplan`;
-    *patient* is the one the catalog preselects (see :func:`voxelplan_catalog`).
+    *patient* is the one the catalog preselects. The CT series are compared with the CT of
+    the workspace (their ``matches_ct``, see :func:`voxelplan_catalog`).
     """
     from pyRadPlan.io.voxelplan import VoxelplanImporter  # noqa: PLC0415
 
     _require_voxelplan()
     importer = VoxelplanImporter(os.fspath(directory))
+    ct = session.workspace.ct
     return Operation(
         "scan_voxelplan",
         "Scanning Voxelplan folder",
-        lambda: voxelplan_catalog(importer, patient),
+        lambda: voxelplan_catalog(importer, patient, ct),
         lambda catalog: {"importer": importer, "catalog": catalog},
     )
 
@@ -1354,6 +1517,66 @@ def _voxelplan_machine(machine: Any) -> Any:
     return text
 
 
+def _import_voxelplan_plan(  # noqa: PLR0913 - the import context
+    reader: Any,
+    sel: Mapping[str, Any],
+    ct: Any,
+    with_dij: bool,
+    data: dict[str, Any],
+    notes: list[str],
+    step: Any,
+    keep_ct: bool = False,
+) -> None:
+    plan = sel["plan"]
+    try:
+        imported = reader.load_plan(
+            plan,
+            ct=ct,
+            radiation_mode=sel.get("radiation_mode"),
+            machine=_voxelplan_machine(sel.get("machine")),
+            energy_tolerance=float(
+                1.0 if sel.get("energy_tolerance") is None else sel["energy_tolerance"]
+            ),
+            isocenter=sel.get("isocenter") or "auto",
+        )
+    except Exception as exc:  # noqa: BLE001 - the plan must not fail the import
+        notes.append(f"The plan {plan} was not imported: {exc}")
+    else:
+        data["stf"], data["pln"] = imported["stf"], imported["pln"]
+        if imported["result"] is None:
+            notes.append(f"Plan {plan} has no weights matching its steering files.")
+        elif keep_ct:
+            data[ADDED_RESULT_KEY] = (reader.plan_name(plan), imported["result"])
+        else:
+            data["result"] = imported["result"]
+    step.advance()
+    if with_dij:
+        if "stf" in data:
+            try:
+                data["dij"] = reader.load_dij(plan, ct=ct, imported=imported)
+            except Exception as exc:  # noqa: BLE001 - the dij must not fail the import
+                notes.append(f"The dose influence matrix was not imported: {exc}")
+        step.advance()
+
+
+def _import_voxelplan_doses(
+    reader: Any, paths: Sequence[str], ct: Any, notes: list[str], step: Any
+) -> dict[str, Any]:
+    """Read the dose files *paths* on the grid of *ct*, named by their file names."""
+    doses: dict[str, Any] = {}
+    for dose_path in paths:
+        basename = os.path.basename(dose_path)
+        try:
+            dose = reader.load_dose_file(dose_path, ct=ct)
+        except Exception as exc:  # noqa: BLE001 - a dose must not fail the import
+            notes.append(f"The dose {basename} was not imported: {exc}")
+        else:
+            name = unique_name(os.path.splitext(basename)[0], {*doses, DEFAULT_RESULT_NAME})
+            doses[name] = dose
+        step.advance()
+    return doses
+
+
 def prepare_import_voxelplan(
     session: Any, importer: Any, selection: Mapping[str, Any]
 ) -> Operation:
@@ -1367,32 +1590,70 @@ def prepare_import_voxelplan(
     (``None``: Generic, a machine name or the path of a machine ``.mat``),
     ``energy_tolerance``, ``isocenter`` (``"auto"``, ``"pln"``, ``"dij"`` or a world vector, see
     ``VoxelplanImporter.load_plan``), ``load_dij`` (also the dose influence matrix of the plan, with
-    ``load_plan``; large) and ``doses`` (kinds among ``dc``, ``bc_dc``, ``wc_dc`` and
-    ``dos``). The doses become results of their own (:data:`VOXELPLAN_DOSE_NAMES`). A plan or
+    ``load_plan``; large) and ``doses`` (paths of dose files: dose cubes of the catalog's
+    ``doses`` or any ``.dos`` with its header, independent of the plan). Each dose becomes a
+    result of its own, named by its file name (suffixed if taken in this import). A plan or
     dose that cannot be imported is reported and does not fail the rest. Merged as a load is.
+
+    With ``keep_ct`` the CT of the workspace stays: no CT is imported, ``series`` only places
+    the files of the folder in its frame (``.dos``) and defines the grid that the structures,
+    plan and dose influence belong to, and ``structures`` is ``None`` (keep those of the
+    workspace) unless given. The doses are added as results, and so are the weights of the
+    plan: they become a result named after the plan (``<patient><number>``, suffixed if taken)
+    and the active result, while the existing results are kept; the dose influence matrix of
+    the workspace, which belongs to the previous steering information, is removed with a
+    new plan (see :func:`~pyRadPlan.app._stages.merge_loaded_data`). It raises
+    :class:`PreconditionError` ``"no_ct"`` if the workspace has no CT, and ``"grid_mismatch"``
+    if structures or a plan are selected and the CT grid of the series differs from the CT of
+    the workspace (size, direction, spacing or origin; see :func:`voxelplan_catalog`), as the
+    files of the folder belong to the grid of its CT. Importing only doses works for any CT.
     """
     from pyRadPlan.io.voxelplan import VoxelplanImporter  # noqa: PLC0415
 
     _require_voxelplan()
     sel = dict(selection)
     path = importer.path
+    keep_ct = bool(sel.get("keep_ct"))
+    kept = session.workspace.ct if keep_ct else None
+    if keep_ct and kept is None:
+        raise PreconditionError(
+            "Importing onto the current CT needs a CT in the workspace", "no_ct"
+        )
     plan = sel.get("plan")
-    structures = sel.get("structures", "auto")
+    structures = sel.get("structures") if keep_ct else sel.get("structures", "auto")
     constraints = sel.get("constraints")
     constraints = None if constraints == "auto" else constraints
-    kinds = list(sel.get("doses") or []) if plan is not None else []
+    dose_paths = list(dict.fromkeys(os.fspath(p) for p in sel.get("doses") or []))
     with_plan = plan is not None and bool(sel.get("load_plan"))
     with_dij = with_plan and bool(sel.get("load_dij"))
+    reader = VoxelplanImporter(path, patient=sel.get("patient"), series=sel.get("series"))
+    if keep_ct and (structures is not None or with_plan):
+        grid = reader.ct_grid()
+        if not voxelplan_series_matches(grid, kept):
+            reason = (
+                "The CT grid of the Voxelplan series differs from the CT in the workspace"
+                if grid is not None
+                else "The folder has no CT image series to compare with the CT in the workspace"
+            )
+            raise PreconditionError(
+                f"{reason}, so its structures and plan cannot be imported onto it; "
+                "only doses can.",
+                "grid_mismatch",
+            )
 
     def compute() -> dict:
         notes: list[str] = []
         data: dict[str, Any] = {LOAD_NOTES_KEY: notes}
-        reader = VoxelplanImporter(path, patient=sel.get("patient"), series=sel.get("series"))
-        steps = 1 + (structures is not None) + with_plan + with_dij + len(kinds)
-        with reader.progress("Importing Voxelplan", total=steps) as step:
-            ct = reader.load_ct()
-            data["ct"] = ct
-            step.advance()
+        steps = (structures is not None) + with_plan + with_dij + len(dose_paths)
+        if keep_ct and not steps:
+            notes.append("Nothing was selected to import.")
+            return data
+        with reader.progress("Importing Voxelplan", total=steps if keep_ct else steps + 1) as step:
+            ct = kept
+            if not keep_ct:
+                ct = reader.load_ct()
+                data["ct"] = ct
+                step.advance()
             if structures is not None:
                 cst = reader.load_cst(
                     ct,
@@ -1404,45 +1665,8 @@ def prepare_import_voxelplan(
                     data["cst"] = cst
                 step.advance()
             if with_plan:
-                try:
-                    imported = reader.load_plan(
-                        plan,
-                        ct=ct,
-                        radiation_mode=sel.get("radiation_mode"),
-                        machine=_voxelplan_machine(sel.get("machine")),
-                        energy_tolerance=float(
-                            1.0 if sel.get("energy_tolerance") is None else sel["energy_tolerance"]
-                        ),
-                        isocenter=sel.get("isocenter") or "auto",
-                    )
-                except Exception as exc:  # noqa: BLE001 - the plan must not fail the import
-                    notes.append(f"The plan {plan} was not imported: {exc}")
-                else:
-                    data["stf"], data["pln"] = imported["stf"], imported["pln"]
-                    if imported["result"] is not None:
-                        data["result"] = imported["result"]
-                    else:
-                        notes.append(f"Plan {plan} has no weights matching its steering files.")
-                step.advance()
-                if with_dij and "stf" in data:
-                    try:
-                        data["dij"] = reader.load_dij(plan, ct=ct, imported=imported)
-                    except Exception as exc:  # noqa: BLE001 - the dij must not fail the import
-                        notes.append(f"The dose influence matrix was not imported: {exc}")
-                    step.advance()
-            doses: dict[str, Any] = {}
-            for kind in kinds:
-                name = VOXELPLAN_DOSE_NAMES[kind]
-                try:
-                    dose = reader.load_dose(plan, kind=kind, ct=ct)
-                except Exception as exc:  # noqa: BLE001 - a dose must not fail the import
-                    notes.append(f"The {name} was not imported: {exc}")
-                else:
-                    if dose is None:
-                        notes.append(f"Plan {plan} has no {name}.")
-                    else:
-                        doses[name] = dose
-                step.advance()
+                _import_voxelplan_plan(reader, sel, ct, with_dij, data, notes, step, keep_ct)
+            doses = _import_voxelplan_doses(reader, dose_paths, ct, notes, step)
             if doses:
                 data["doses"] = doses
         return data

@@ -362,12 +362,15 @@ def _import_voxelplan(
 ) -> dict:
     from ._voxelplan_browser import check_memory  # noqa: PLC0415
 
-    # Browser imports never implicitly load structures, doses or a full matrix.
+    # Browser imports never implicitly load structures, doses or a full matrix. With keep_ct the
+    # selection carries the same fields (series, plan, structures, ...), and the import checks
+    # that the CT grid of the series is that of the workspace CT.
     selection = {
         "structures": None,
         "load_plan": False,
         "load_dij": False,
         "doses": [],
+        "keep_ct": False,
         **selection,
     }
     scanned = getattr(session, "_browser_voxelplan", None)
@@ -389,6 +392,9 @@ def _import_voxelplan(
         if value is not None and not (key in ("structures", "constraints") and value == "auto"):
             if value not in [e[field] for e in entries]:
                 raise ValueError(f"Unknown {key} in the scanned folder")
+    offered = {dose["path"] for dose in patient["doses"]}
+    if any(dose not in offered for dose in selection["doses"] or []):
+        raise ValueError("Unknown dose in the scanned folder")
     check_memory(scanned["importer"].path, selection, session, memory_context)
     session.execute(_io.prepare_import_voxelplan(session, scanned["importer"], selection))
     return session.state()

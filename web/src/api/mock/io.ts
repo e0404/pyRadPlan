@@ -219,11 +219,11 @@ export function mockCapabilities(runtime: MockRuntime): Capabilities {
     imp({ format: "meta", label: "MetaImage", extensions: [".mha", ".mhd"], objects: ["ct", "cst", "dose"], image: true }),
     imp({
       format: "voxelplan",
-      label: "Voxelplan / KonRad plan or CT header (*.pln, *.hed)",
-      extensions: [".pln", ".hed"],
+      label: "Voxelplan / KonRad plan, CT header or dose (*.pln, *.hed, *.dos)",
+      extensions: [".pln", ".hed", ".dos"],
       objects: ["ct", "cst", "stf", "pln", "result", "dose"],
       folder: true,
-      note: "Opens the import dialog of its folder (desktop only)",
+      note: "Opens the import dialog of its folder; use Load Folder in the browser",
     }),
   ];
   return { features, formats: { import: imports, export: exports } };
