@@ -26,6 +26,7 @@ change behavior of a running session::
     pyRadPlan.settings.xp.preferred_cpu_array_backend = "numpy"
 """
 
+import os
 from pathlib import Path
 from typing import Any, Literal, Optional
 
@@ -35,6 +36,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 #: Name of the ``.env`` file in the working directory consulted by all pyRadPlan
 #: settings classes (and of the per-user one in the data directory).
 ENV_FILE = ".env"
+
+#: The ``PYRADPLAN_*`` variables set from outside the process. Taken at import, because
+#: the settings editors and the ``.env`` loader of the AI agents write to ``os.environ``.
+EXTERNAL_ENV = frozenset(k.upper() for k in os.environ if k.upper().startswith("PYRADPLAN_"))
 
 
 def user_env_file() -> Path:
@@ -293,6 +298,11 @@ class GuiSettings(_PyRadPlanBaseSettings):
         radiation mode and beam angles in the plan editor) for teaching;
         ``"agentic"`` lets the planning agent create the plans, each shown in
         its own tab. Presentation only: hidden fields keep their values.
+    check_for_updates : bool
+        Whether the GUI asks GitHub for a newer pyRadPlan release when it starts (at most
+        once a day) and shows a notice if there is one. Off by default. Changing it in the
+        GUI's Preferences saves it to the per-user ``.env`` file. **Help > Check for
+        Updates** works regardless.
 
     Examples
     --------
@@ -318,6 +328,11 @@ class GuiSettings(_PyRadPlanBaseSettings):
         description="Presentation mode of the GUI widgets: 'default' shows every control, "
         "'educational' reduces the widgets to the basic operations for teaching, "
         "'agentic' lets the planning agent create the plans.",
+    )
+    check_for_updates: bool = Field(
+        default=False,
+        description="Ask GitHub for a newer pyRadPlan release when the GUI starts "
+        "(at most once a day).",
     )
 
 
