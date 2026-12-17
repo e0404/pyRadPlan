@@ -49,13 +49,28 @@ carries for them stay in the plan. What is still Qt-only logic is listed in
 form, which the web ports in `planModel.ts`.
 
 Voxelplan / KonRad folder import is available as a browser prototype through Load Folder
-with the Pyodide backend. As in Qt, DICOM takes priority: a folder with a `.dcm` file or a file
-with the DICOM preamble is imported as DICOM. A file checklist uses the shared filename classifier and offers
-only formats used by this import flow (reports, backups and nested folders are ignored).
-Files at least 128 MiB and all `.dij` / `.dij.info` files start unchecked. Selected files are
-mounted read-only through WORKERFS; their contents are read on demand, not uploaded or copied
-wholesale into MEMFS. CT, structures, plan/steering and optional doses/full matrices use the
-same app-layer importer as Qt. Doses, structures and full matrices require explicit selection.
+with the Pyodide backend. As in Qt, Load Folder takes both kinds into account: the Voxelplan
+files are classified by name first (the shared classifier, no bytes read), DICOM by a `.dcm` name
+or the preamble, and a folder with both asks which to import (DICOM, the more common format, is the default;
+before, DICOM won silently). A folder with neither explains why instead of falling back
+to the DICOM warning: the backend cannot read Voxelplan folders (mock backend), Voxelplan files
+exist only in subfolders (which are named, `nested_voxelplan`, so one of them can be chosen;
+only files directly in the folder are read) or nothing was recognized. A file checklist offers
+only formats used by this import flow (reports, backups and nested folders are ignored) and lists
+the `.hed` / `.dos` files whose names give no patient (a hand-named dose and its header) in a
+group of their own, available to every patient. Files at least 128 MiB and all `.dij` / `.dij.info` files start unchecked. Selected
+files are mounted read-only through WORKERFS; their contents are read on demand, not uploaded or
+copied wholesale into MEMFS. CT, structures, plan/steering and optional doses/full matrices use
+the same app-layer importer as Qt. The import dialog lists the doses of the patient in a table
+(file, plan, type, unchecked at first, with a button that checks the nominal dose of the chosen
+plan) and, with a CT loaded, offers "Current CT" as Qt does: "Current CT (keep patient)" if a
+series has the grid of the loaded CT (`matches_ct`), with structures ("Keep current structures"),
+constraints, plan and matrix, else "Current CT (import doses only)" with a hint; a
+`grid_mismatch` of the backend is shown as a warning. The Qt-only "Add .dos files" button is a
+documented gap: a browser dialog cannot add files from elsewhere after the folder was picked, so
+only doses among the files checked in the first dialog (with their `.hed`) are listed. Load File
+of a `.pln`, `.hed` or `.dos` tells the user to use Load Folder (a browser file input yields a
+single file, not its folder). Structures, doses and full matrices require explicit selection.
 Mounted files are released after cancellation, success or failure.
 
 The prototype refuses oversized text metadata and estimates decoded array/structure memory
@@ -74,11 +89,13 @@ without materializing their payloads. An explicitly checked `.dij` can provide s
 isocenter samples without loading the complete matrix. With it unchecked, plan import may
 fall back to the plan target or lack steering. The prototype exposes fewer plan settings than
 Qt (no machine, radiation-mode or isocenter override); the mock backend does not mount files.
-Qt also routes a selected `.hed`/`.pln` to its folder; the browser directs these to Load Folder.
+Qt also routes a selected `.pln`, `.hed` or `.dos` to its folder; the browser directs these to Load Folder.
 
 Real worker regression: build the Pyodide wheels, then run `node e2e/voxelplan.mjs` in `web/`
 (set `PYTHON` to the native test interpreter). It checks defaults, cancellation/unmount,
-CT/contours, HDF5 dose, plan metadata reads and explicitly enabled full matrix import.
+CT/contours, HDF5 dose (a row of the dose table), plan metadata reads, explicitly enabled full
+matrix import, the DICOM-or-Voxelplan question, the explanation for a folder with only nested
+or unrecognized files, "Current CT" (keep patient, with a plan and doses) and its grid mismatch.
 
 ## Runtime checks behind the stubs
 
@@ -143,7 +160,7 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | Save CST… format choice + "cannot store objectives" warning | `_file.py:87-89` → `_workflow_widget.py:1540-1616` | verified on Pyodide | impl: mat, pickle, HDF5, npz, DICOM RTSTRUCT / SEG (zip); label maps NIfTI/NRRD/MetaImage and the NRRD Slicer segmentation: stub (SimpleITK WriteImage) | `export.save {object:"cst"}`, `app.info.capabilities.formats` |
 | Save Result… (Save Result dialog, then image files) | `_file.py:90-91` → `_workflow_widget.py:1618-1701` | verified on Pyodide | impl with the browser-capable formats (npz, mat `resultGUI`, DICOM CT + RTDOSE + RT (Ion) Plan of the active result as zip; one file or zip); NIfTI/NRRD/MetaImage: stub (WriteImage). Qt asks "Image files" or DICOM first | `export.save {object:"result"}` |
 | Save Workspace… (HDF5 by default or pickle, incl. all results and the active name; requires CT; pending-edit check) | `_file.py:94-95` → `_workflow_widget.py:1489-1513` | verified on Pyodide | impl (HDF5, reloads in the browser; pickle: cross-runtime compatibility depends on the shim fix) | `export.save {object:"workspace"}` |
-| Export DICOM… / Export Binary… (parts dialog: DICOM CT, structures as RTSTRUCT or SEG, RT plan, doses, DVHs, anonymize; binary CT, masks, doses as NIfTI/NRRD/MetaImage) | `_file.py` → `_workflow_widget.py` `export_dicom`, `export_binary`, `_export_dialog.py` | verified on Pyodide (DICOM; `e2e:pyodide` stage `export`) | impl: DICOM as one zip; binary shown disabled with the reason (SimpleITK WriteImage) | `export.options`, `export.bundle` (v1 amendment 33) |
+| Export DICOM… / Export Binary… (parts dialog: DICOM CT, structures as RTSTRUCT or SEG, RT plan, doses, DVHs, anonymize; binary CT, masks, doses as NIfTI/NRRD/MetaImage) | `_file.py` → `_workflow_widget.py` `export_dicom`, `export_binary`, `_export_dialog.py` | verified on Pyodide (DICOM; `e2e:pyodide` stage `export`) | impl: DICOM as one zip (the doses of all results in one folder level, later bundles of the session reference the CT series and RTSTRUCT of earlier ones); binary shown disabled with the reason (SimpleITK WriteImage) | `export.options`, `export.bundle` (v1 amendment 33) |
 | UI Mode ▸ Agentic (the left column becomes an Agent tab plus one tab per plan of the planning agent; see "Agentic mode") | `_file.py:27-31,98-110`, `_main_win.py:179-330` | none (Qt only; `web/src/store/uiMode.ts` lists only default and educational) | stub: `pydantic_ai` not installed in Pyodide; needs provider keys and cross-origin network calls from the browser. Not offered in the web menu yet (open) | – |
 | UI Mode ▸ Default / Educational (exclusive, tooltips) | `_file.py:98-110,159-161` | verified on Pyodide | impl (frontend setting; plan form locks `advanced` fields) | `app.settings` (optional), descriptors `advanced` |
 | Exit | `_file.py:113-114` | n/a | n/a (closing the tab) | – |

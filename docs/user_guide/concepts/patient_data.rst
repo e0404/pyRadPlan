@@ -55,12 +55,31 @@ Both GUIs (the desktop application and the web version) export the loaded patien
 
 * **DICOM**: the CT series, the structure set (RTSTRUCT contours or SEG masks), the RT (Ion)
   Plan of the active result and the doses (RTDOSE, physical and RBE-weighted), written together
-  so that they reference each other. Doses of another result go to a subfolder of their own.
-  Options add DVHs to the RTDOSE files and anonymize the patient. The RT plan of an ion
-  plan needs the spot weights of an optimized result. Left out, the CT is not written but
-  still gives the other files its geometry and DICOM identifiers (patient, study, frame of
-  reference), so that they match a CT exported before; a structure set then references the
-  CT series the CT was imported from.
+  into one folder so that they reference each other. The doses of the active result are called
+  ``RTDOSE_<quantity>.dcm`` and reference the RT plan; the doses of another result are called
+  ``RTDOSE_<result>_<quantity>.dcm`` and reference none, as their weights are not those of the
+  plan. Options add DVHs to the RTDOSE files and anonymize the patient. The RT plan of an ion
+  plan needs the spot weights of an optimized result.
+
+  Study and frame of reference identify the patient's CT, so they stay the same for all exports
+  of it: they are taken from the CT's DICOM information, and a CT without them (a phantom, a
+  Voxelplan, matRad or NIfTI import) gets those of its first export (saved with the workspace).
+  Left out, the CT is not written but still gives the other files its geometry and
+  identifiers, so that they match a CT exported before. The session also remembers the CT
+  series and the RTSTRUCT it wrote, until the application closes: a structure set exported
+  later without the CT references that series, an RT plan the RTSTRUCT, also in another folder
+  or as the next web download. An anonymized export is self-contained: it gets identifiers
+  of its own and neither uses nor leaves any.
+
+  Exporting the CT replaces all DICOM files of the folder (the dialog lists them first).
+  Exporting the structures without the CT keeps the CT series of the folder and replaces the
+  other DICOM files, which depend on the structures. Without either, an export of the RT plan
+  and doses adds to the folder instead: only files of the same names are replaced, and a dose
+  that references an RT plan being replaced is removed with it, as it would belong to a plan
+  that no longer exists. An export without the CT is refused for a folder holding DICOM files
+  of another study (e.g. another patient, or this one exported in an earlier session without a
+  saved workspace): choose another folder or export the CT too.
+
 * **Binary images**: ``ct.<ext>``, one binary mask per structure in ``masks/`` and one image
   per dose in ``doses/``, as NIfTI, NRRD or MetaImage. Import Binary Patient reads such a
   folder back. Not available in the web version, which cannot write image files.

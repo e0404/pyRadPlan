@@ -92,14 +92,30 @@ is refused) and returns the paths written; `import_image(path, mode, name=None)`
 `ct_replace`, `structures`, `dose`, the Qt Import Image choices), `import_binary(ct_file,
 selections)`, `scan_dicom(directory)` (returns the importer and the catalog) and
 `import_dicom(importer, selection)`, `scan_voxelplan(directory, patient=None)` and
-`import_voxelplan(importer, selection)` (the Voxelplan / KonRad folder import; the doses become
-results of their own and a failing plan is reported, not raised; `folder_kind` picks the import of
-a folder by the priority DICOM, Voxelplan, images). Loads put the user warnings of the importers
+`import_voxelplan(importer, selection)` (the Voxelplan / KonRad folder import; `selection["doses"]`
+are paths of dose files of the catalog (`voxelplan_catalog` lists them per patient as `doses`;
+`voxelplan_dose_entry(path)` makes the entry of a hand-picked `.dos`), each becoming a result of
+its own named by its file, independent of the plan; with `keep_ct` the import goes onto the
+workspace CT (`PreconditionError(code="no_ct")` without one): the doses always, and `structures`,
+`plan` (steering information, weights, with `load_dij` the matrix) only if the CT grid of the
+`series` equals that of the CT (`VoxelplanImporter.ct_grid`, size and direction exact, spacing and
+origin to 1e-3 mm; the catalog tells it per series as `matches_ct`, from `scan_voxelplan`, which
+compares with the workspace CT), else `PreconditionError(code="grid_mismatch")`; the weights are
+added under `plan_name` (`<patient><number>`, made unique) as the active result by the loaded-data
+key `ADDED_RESULT_KEY` of `merge_loaded_data`, which also removes the matrix of the workspace when
+a load brings steering information without one; a failing plan or dose is reported, not raised;
+`is_voxelplan_file(path)` is true for any existing file with a Voxelplan extension (`.pln`,
+`.hed`, `.dos`), whatever its name, which Load File routes to the import dialog, and
+`voxelplan_file_choice(path)` preselects the patient, plan, series or dose its name gives, if any;
+`folder_kind` picks the import of a folder by how common the format is: DICOM, images, Voxelplan, and
+`folder_kinds` lists every kind it matches in that order, for a frontend that asks with the first as the default). Loads put the user warnings of the importers
 into the loaded data (`LOAD_NOTES_KEY`), which the commit reports. Image imports need SimpleITK
 file IO and refuse with `PreconditionError(code="not_available")` without it. The Voxelplan
 browser prototype uses the same importer with read-only WORKERFS mounts. Its protocol methods
-classify file names and sizes, scan a selected subset, check decoded allocation estimates, and
-import into the session (`_voxelplan_browser` holds the shared selection/memory policy).
+classify file names and sizes (`browser_files`: the readable files directly in the folder, and
+`nested_voxelplan`, the directories below it that hold patient-named files, which are not read), scan a
+selected subset, check decoded allocation estimates, and import into the session
+(`_voxelplan_browser` holds the shared selection/memory policy).
 The frontend owns and releases the mount on completion, failure or cancellation. DICOM import
 uses pydicom and also works under the Pyodide stand-in,
 through the browser's folder-upload operations. `load_path` reads a dose-only `.npz` as a bare dose, as
@@ -222,6 +238,21 @@ viewer stays enabled); its edit is kept with `call_when_idle` and written when t
 instead of into the structure set the run is using. The status line is refreshed when any
 operation ends, also one that writes nothing (a save used to leave "Saving workspace…" until
 the next workspace change).
+
+**DICOM export identifiers.** All selected doses go into one `DicomExporter.save` call; the
+active result's reference the plan, the others (`results=`) none. The compute step runs on the
+worker and returns what the exporter wrote (`DicomExporter.exported`); the commit applies it on
+the workspace's thread: the study and frame of reference UIDs the CT's `dicom_info` lacks
+(`CT.fill_dicom_uids`) and, in `Session.dicom_records` (`DicomExportRecords`, keyed by the
+identity of the CT and structure set and dropped with them), the UIDs of the CT series and the
+RTSTRUCT written. `_capture` reads them for the next export (`export_path` and the web
+`export_bundle`) as `references=`; anonymized exports neither read nor write them. A folder
+export without CT and structures adds to the folder, one of the structures without the CT keeps
+the folder's CT series (`DicomExporter.replaced_files` gives the files `existing_files` lists for
+the `exists` question); for an export without the CT into a folder of another study
+`prepare_export_path` raises `PreconditionError` `foreign_folder`, which the Qt widget shows
+as a warning like every code but `exists`. The web version downloads a zip of a fresh
+temporary folder, so it never meets either.
 
 **Plan form.** `PlanWidget` keeps its widgets, option bookkeeping (the combo entries of the
 `BioSelection` that `select_bio_model` returns after a mode, machine or engine change or for a

@@ -48,7 +48,7 @@ from .typing import (
 
 from .helpers import dlpack_to_backend_device
 
-from .jittable import jittable, JittableKernel
+from .jittable import jittable, JittableKernel, torch_script
 
 from .compat import (
     quantile,
@@ -288,6 +288,7 @@ __all__ = [
     "observe_backend_imports",
     "JittableKernel",
     "jittable",
+    "torch_script",
     "DLPACK_CPU",
     "DLPACK_CUDA",
     "choose_array_api_namespace",

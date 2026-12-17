@@ -91,14 +91,45 @@ def make_image(array_zyx: np.ndarray, spacing, origin) -> sitk.Image:
     return image
 
 
-def ct_image(cube_zyx: np.ndarray, hed: dict, offset: np.ndarray) -> sitk.Image:
-    """Image of a ``.ctx`` cube: the world position of voxel (0, 0, 0) is the pixel centre."""
+def ct_grid(hed: dict, offset: np.ndarray) -> dict:
+    """Grid of a ``.ctx`` cube from its header: the voxels are not needed.
+
+    Returns ``size`` ``(x, y, z)``, ``spacing`` and ``origin`` (world position of voxel
+    (0, 0, 0), the pixel centre) as tuples and the identity ``direction``; :func:`ct_image` has
+    exactly this grid.
+    """
     ps = float(hed["pixel_size"])
     z_table = hed["z_table"]
     z0 = float(z_table[0, 1]) if len(z_table) else 0.0
     dz = slice_spacing(z_table[:, 1], float(hed.get("slice_distance", 1.0)))
     origin = np.array([0.5 * ps, 0.5 * ps, z0]) + offset
-    return make_image(cube_zyx.astype(np.float32), (ps, ps, dz), origin)
+    return {
+        "size": tuple(int(hed[key]) for key in ("dimx", "dimy", "dimz")),
+        "spacing": (ps, ps, dz),
+        "origin": tuple(float(o) for o in origin),
+        "direction": (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0),
+    }
+
+
+def grid_matches(grid: dict, image: sitk.Image, tolerance: float = 1e-3) -> bool:
+    """Whether a grid of :func:`ct_grid` is that of a 3D *image*.
+
+    The size and the direction must agree (direction to 1e-6); spacing and origin may differ
+    by *tolerance* (mm).
+    """
+    if image.GetDimension() != 3 or tuple(image.GetSize()) != tuple(grid["size"]):
+        return False
+    return (
+        np.allclose(image.GetSpacing(), grid["spacing"], rtol=0.0, atol=tolerance)
+        and np.allclose(image.GetOrigin(), grid["origin"], rtol=0.0, atol=tolerance)
+        and np.allclose(image.GetDirection(), grid["direction"], rtol=0.0, atol=1e-6)
+    )
+
+
+def ct_image(cube_zyx: np.ndarray, hed: dict, offset: np.ndarray) -> sitk.Image:
+    """Image of a ``.ctx`` cube: the world position of voxel (0, 0, 0) is the pixel centre."""
+    grid = ct_grid(hed, offset)
+    return make_image(cube_zyx.astype(np.float32), grid["spacing"], grid["origin"])
 
 
 def cube_dimensions(attrs: dict) -> dict:

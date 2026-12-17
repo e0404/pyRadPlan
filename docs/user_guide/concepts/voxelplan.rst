@@ -94,10 +94,16 @@ assumed from the stf energies (up to 25: photons, otherwise protons) unless give
 In the desktop GUI
 ------------------
 
-*Load Folder* detects a Voxelplan / KonRad folder (a folder that is also a DICOM folder is
-imported as DICOM, one that also holds image files as Voxelplan) and opens an import dialog;
-*Load File* with a ``.pln`` or ``.hed`` file opens the dialog of its folder with the patient
-and plan or CT series of the file preselected. The dialog offers:
+*Load Folder* detects a Voxelplan / KonRad folder and opens an import dialog. A folder that
+also holds DICOM or image files (NIfTI, NRRD, MetaImage) asks which to import; the more common
+formats come first and DICOM, else the image files, is the default. Only the files directly in
+the folder are read, not those of subfolders. File names are matched without regard to case, so exports with upper-case names
+(``PAT000.HED``) work. *Load File* with a ``.pln``, ``.hed`` or ``.dos`` file opens the dialog
+of its folder, whatever the file is called: the patient and plan or CT series of the file are
+preselected if its name has the form ``<patient><number>.<ext>``, and a ``.dos`` file is checked
+as dose. A file with another name, such as the backup ``quasimodo105.2009Dec22_141328.pln``,
+opens the dialog on the first patient of the folder (the message "No Voxelplan data found" appears
+if the folder has none). The dialog offers:
 
 * the patient (if the folder has several) and the CT series;
 * the plan, described by what it has (``107 - 3 fields (stf+bwf, siemens), dose, DVH``), or
@@ -107,11 +113,31 @@ and plan or CT series of the file preselected. The dialog offers:
 * "Import plan and weights" with the radiation mode, the machine (those of the mode or a
   machine ``.mat`` file) and the energy tolerance (about 5 for ``siemens`` plans on the Generic
   proton machine, 0.5 for a HIT machine file);
-* the KonRad doses: nominal, best case, worst case and the ``.dos`` file, as far as the plan has
-  them.
+* a scrollable table of the doses of the patient: the nominal (``_dc.h5``), best case
+  (``_bc_dc.h5``) and worst case (``_wc_dc.h5``) cubes and the ``.dos`` files (``S.dos`` and
+  further ``S_<name>.dos`` of a plan, with their ``.hed``), each with its plan. The nominal dose
+  of the chosen plan is checked by default. "Add .dos files..." adds any ``.dos`` file with a
+  header ``.hed`` of the same name (e.g. a dose calculated for a worst case scenario) by hand;
+* "Current CT" as CT series, offered when a patient is already loaded: the loaded CT and patient
+  are kept and the import is added to them. The doses are always added, as further results.
+  Structures, plan and dose influence matrix are stored for the CT grid of the folder, so they
+  can only be imported if a CT series of the folder has the same grid as the loaded CT (size,
+  spacing and origin, compared from the headers to 1e-3 mm). Then the entry reads "Current CT
+  (keep patient)" and the structures (by default "Keep current structures"), constraints, plan,
+  weights, matrix, radiation mode, machine and tolerance are offered as for a new patient. If no
+  series matches, the entry reads "Current CT (import doses only)", only doses can be imported,
+  and the dialog says that the grid of the loaded CT differs from the CT of the folder.
+  *Load File* of a ``.dos`` file preselects "Current CT" and imports only that dose (no plan
+  unless chosen), that of a ``.pln`` file does so if a series matches, and that of a ``.hed``
+  file selects the series of the file (a new patient).
 
 The plan result with the imported weights is the active result and each dose is a result of its
-own (``KonRad_dose``, ``KonRad_best_case``, ``KonRad_worst_case``, ``KonRad_dose_(.dos)``).
+own, named by its file (``quasimodo101_dc``, ``quasimodo101_bc_dc``, ``quasimodo101``, ...; a
+name used twice gets a suffix). Onto the current CT, the weights do not replace the active
+result: they are added as a result named after the plan (``quasimodo105``, with a suffix if
+taken) and become the active one, and the existing results stay. A plan imported without its
+dose influence matrix removes the matrix of the previous plan, which belongs to other beamlets. Doses are independent of the plan: they are placed on the CT
+grid whichever plan, if any, is imported.
 A plan or dose that cannot be imported (for example particle energies further from the machine
 than the tolerance) does not stop the import: the rest is loaded and the reason is shown.
 
@@ -119,11 +145,19 @@ In the browser (prototype)
 --------------------------
 
 Use *Load Folder*, choose a patient, and check the files to make available to the importer.
-As in the desktop GUI, a folder that also holds DICOM files is imported as DICOM.
+As in the desktop GUI, a folder that holds DICOM files as well as Voxelplan data asks which of
+the two to import (DICOM is the default). A folder with neither says why: only files directly in the chosen folder are
+read, so if the data is in subfolders the message names them and you choose one of them instead.
 Only recognized input files in that folder are offered; backups, reports and nested folders
-are ignored. Files of 128 MiB or more, and all ``.dij`` / ``.dij.info`` files, start unchecked.
-The next dialog selects the CT series, structures, plan and doses. Structures, doses and
-full dose-influence matrices require explicit selection.
+are ignored. A ``.hed`` / ``.dos`` file whose name gives no patient (a dose named by hand with
+its header) is offered with every patient. Files of 128 MiB or more, and all ``.dij`` /
+``.dij.info`` files, start unchecked.
+The next dialog selects the CT series, structures, plan and doses. The doses are listed in a
+table, unchecked at first, and only those among the files checked before are listed: a browser
+cannot add a ``.dos`` file from elsewhere, so keep it (with its ``.hed``) in the folder. With a CT
+already loaded, "Current CT" works as in the desktop GUI (see above). Structures, doses and full
+dose-influence matrices require explicit selection. *Load File* of a ``.pln``, ``.hed`` or
+``.dos`` file points to *Load Folder*, as the browser gives the dialog only that file.
 
 Files stay on your computer and are accessed read-only, on demand. Checking a ``.dij`` file
 lets the importer read its steering metadata and isocenter samples; loading the complete
@@ -204,11 +238,13 @@ Plan-level files for a plan stem ``S = <base><plan>``
     ``S.pln``, ``S.cst``, ``S.voi``, ``S.ct`` + ``S.dif``, ``S_ct.h5``, ``S_dc.h5``,
     ``S_bc_dc.h5``, ``S_wc_dc.h5``, ``S_im.h5``, ``S_<n>.stf`` and ``S_<n>.bwf`` (field
     ``n = 1..N``), ``S<nn>.mlc_th`` (two-digit field), ``S.dvh``, and the dose header
-    ``S.hed`` (``modality dose``) with ``S.dos``. Further ``S_*.dvh`` and ``S_*.hed`` files
-    are collected as extras.
+    ``S.hed`` (``modality dose``) with ``S.dos``. Further ``S_*.dvh``, ``S_*.hed`` and ``S_*.dos``
+    files are collected as extras.
 
 Ignored files
     Backups (``S.2009Dec22_141328.pln``, ``*.bak``, ``*.gz.bak``) and subfolders.
+
+File names are matched case-insensitively (``PAT000.HED``); the patient name keeps its case.
 
 Plan files of a number that is also a series belong to the series. A ``.vdx`` of a number
 without image data is ignored.
