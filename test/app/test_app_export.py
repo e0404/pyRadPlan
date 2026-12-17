@@ -9,8 +9,10 @@ import pydicom
 import pytest
 import SimpleITK as sitk
 
-from pyRadPlan.app import PreconditionError
-from pyRadPlan.app._export import export_options, selection_defaults
+from pyRadPlan import validate_ct
+from pyRadPlan.app import PreconditionError, Session
+from pyRadPlan.app._export import export_bundle, export_options, selection_defaults
+from pyRadPlan.cst import validate_cst
 from pyRadPlan.app._io import binary_folder_files
 
 
@@ -140,26 +142,340 @@ def test_ion_plan_needs_spot_weights(client):
         session.prepare("export_path", selection={"kind": "dicom", "parts": ["plan"]}, path=".")
 
 
-def test_dicom_doses_of_another_result_go_to_a_subfolder(client_factory, coarse_plan, tmp_path):
-    client = client_factory()
-    client.session = client.ok("session.create", session=False)["result"]["session"]
-    for method, params in (
-        ("data.load_phantom", {"name": "TG119"}),
-        ("plan.set", coarse_plan),
-        ("workflow.generate_stf", {}),
-        ("workflow.calc_dose_influence", {}),
-        ("workflow.optimize", {"solver": "scipy", "max_iter": 5}),
-        ("workflow.snapshot", {"tag": "first"}),
-    ):
-        client.ok(method, params)
-    session = client.manager.get(client.session)
+def _copy_session(source, others=("first",), plain_ct=False):
+    """A session of its own with the objects of *source*, its result also under *others*."""
+    ws = source.workspace
+    session = Session(auto_plan=False)
+    ct, cst = ws.ct, ws.cst
+    if plain_ct:
+        ct = validate_ct(cube_hu=ct.cube_hu)
+        cst = validate_cst(cst, ct)
+        assert cst.ct_image is ct and ct.dicom_info is None
+    session.workspace.set_many(ct=ct, cst=cst, pln=ws.pln, stf=ws.stf, result=ws.result)
+    for name in others:
+        session.workspace.add_result(name, ws.result)
+    return session
+
+
+def _read(path, **kwargs):
+    return pydicom.dcmread(path, stop_before_pixels=True, **kwargs)
+
+
+def _by_name(folder):
+    return {p.name: _read(p) for p in sorted(folder.glob("*.dcm"))}
+
+
+def _plan_references(dataset):
+    return [item.ReferencedSOPInstanceUID for item in dataset.get("ReferencedRTPlanSequence", [])]
+
+
+def _export_to(session, folder, selection, overwrite=False):
+    return session.execute(
+        session.prepare("export_path", selection=selection, path=folder, overwrite=overwrite)
+    )
+
+
+def _files_in_error(session, folder, selection):
+    with pytest.raises(PreconditionError) as err:
+        session.prepare("export_path", selection=selection, path=folder)
+    assert err.value.code == "exists"
+    return sorted(os.path.basename(p) for p in err.value.data["files"])
+
+
+def test_dicom_doses_of_all_results_go_to_one_folder(pipeline, tmp_path):
+    _, source = pipeline
+    session = _copy_session(source)
     spec = _kind(session, "dicom")
-    keys = [d["key"] for d in spec["doses"]]
-    assert keys == ["physical_dose", "first/physical_dose"]
-    target, written = _export(session, tmp_path, selection_defaults(spec))
-    assert written == [str(target), str(target / "first")]
-    assert _modalities(target / "first") == ["CT", "RTDOSE"]
-    client.manager.close_all()
+    assert [d["key"] for d in spec["doses"]] == ["physical_dose", "first/physical_dose"]
+    selection = selection_defaults(spec)
+    selection["options"]["dvh"] = True
+    target, written = _export(session, tmp_path, selection)
+    assert written == [str(target)]
+    assert not [p for p in target.iterdir() if p.is_dir()]
+    files = _by_name(target)
+    assert sorted(n for n in files if n.startswith("CT")) == [
+        f"CT_{i + 1:04d}.dcm" for i in range(session.workspace.ct.size[2])
+    ]
+    assert {n for n in files if not n.startswith("CT")} == {
+        "RTPLAN.dcm",
+        "RTSTRUCT.dcm",
+        "RTDOSE_physical_dose.dcm",
+        "RTDOSE_first_physical_dose.dcm",
+    }
+    assert len({ds.SeriesInstanceUID for n, ds in files.items() if n.startswith("CT")}) == 1
+    assert len({(ds.StudyInstanceUID, ds.FrameOfReferenceUID) for ds in files.values()}) == 1
+
+    plan = files["RTPLAN.dcm"].SOPInstanceUID
+    assert _plan_references(files["RTDOSE_physical_dose.dcm"]) == [plan]
+    assert _plan_references(files["RTDOSE_first_physical_dose.dcm"]) == []
+    dose_paths = [target / "RTDOSE_physical_dose.dcm", target / "RTDOSE_first_physical_dose.dcm"]
+    for path in dose_paths:
+        dose = pydicom.dcmread(path)
+        assert len(dose.DVHSequence) == len(session.workspace.cst.vois)
+
+
+def test_a_ct_without_dicom_info_gets_the_exported_study_and_frame(pipeline, tmp_path):
+    _, source = pipeline
+    session = _copy_session(source, plain_ct=True)
+    ct = session.workspace.ct
+    target, _ = _export(session, tmp_path, {"kind": "dicom", "parts": ["ct", "cst"]})
+    ds = _read(next(target.glob("CT*.dcm")))
+    assert ct.dicom_info.study_instance_uid == ds.StudyInstanceUID
+    assert ct.dicom_info.frame_of_reference_uid == ds.FrameOfReferenceUID
+    assert ct.dicom_info.series_instance_uid is None
+
+    again, _ = _export(session, tmp_path, {"kind": "dicom", "parts": ["ct"]}, name="again")
+    again_ds = _read(next(again.glob("CT*.dcm")))
+    assert again_ds.StudyInstanceUID == ds.StudyInstanceUID
+    assert again_ds.FrameOfReferenceUID == ds.FrameOfReferenceUID
+    assert again_ds.SeriesInstanceUID != ds.SeriesInstanceUID
+
+
+def test_existing_study_and_frame_are_kept(pipeline, tmp_path):
+    _, source = pipeline
+    session = _copy_session(source)
+    info = session.workspace.ct.dicom_info.model_copy()
+    target, _ = _export(session, tmp_path, selection_defaults(_kind(session, "dicom")))
+    assert session.workspace.ct.dicom_info == info
+    assert {ds.StudyInstanceUID for ds in _by_name(target).values()} == {info.study_instance_uid}
+
+    partial = _copy_session(source, plain_ct=True)
+    partial.workspace.ct.fill_dicom_uids("1.2.3", "")
+    target, _ = _export(partial, tmp_path, {"kind": "dicom", "parts": ["ct"]}, name="partial")
+    new_info = partial.workspace.ct.dicom_info
+    assert new_info.study_instance_uid == "1.2.3"
+    assert (
+        new_info.frame_of_reference_uid == _read(next(target.glob("CT*.dcm"))).FrameOfReferenceUID
+    )
+
+
+def test_later_exports_add_to_the_folder_and_link_to_the_earlier_ones(pipeline, tmp_path):
+    _, source = pipeline
+    session = _copy_session(source, plain_ct=True)
+    folder = tmp_path / "a"
+    everything = selection_defaults(_kind(session, "dicom"))
+    _export_to(session, folder, everything)
+    first = _by_name(folder)
+    series = {ds.SeriesInstanceUID for n, ds in first.items() if n.startswith("CT")}
+
+    # Only doses: the files of the same names are replaced, the rest stays.
+    doses = {"kind": "dicom", "parts": ["doses"]}
+    assert _files_in_error(session, folder, doses) == [
+        "RTDOSE_first_physical_dose.dcm",
+        "RTDOSE_physical_dose.dcm",
+    ]
+    _export_to(session, folder, doses, overwrite=True)
+    second = _by_name(folder)
+    assert set(second) == set(first)
+    for name in first:
+        same = name.startswith(("CT", "RTSTRUCT", "RTPLAN"))
+        assert (second[name].SOPInstanceUID == first[name].SOPInstanceUID) is same
+        assert second[name].StudyInstanceUID == first[name].StudyInstanceUID
+        assert second[name].FrameOfReferenceUID == first[name].FrameOfReferenceUID
+
+    # With the plan, the new RTPLAN references the RTSTRUCT of the first export.
+    with_plan = {"kind": "dicom", "parts": ["plan", "doses"]}
+    _export_to(session, folder, with_plan, overwrite=True)
+    third = _by_name(folder)
+    plan = third["RTPLAN.dcm"]
+    struct_uid = first["RTSTRUCT.dcm"].SOPInstanceUID
+    assert [i.ReferencedSOPInstanceUID for i in plan.ReferencedStructureSetSequence] == [
+        struct_uid
+    ]
+    assert plan.SOPInstanceUID != first["RTPLAN.dcm"].SOPInstanceUID
+    assert _plan_references(third["RTDOSE_physical_dose.dcm"]) == [plan.SOPInstanceUID]
+    assert third["RTSTRUCT.dcm"].SOPInstanceUID == struct_uid
+
+    # A new plan with the doses of another result only: the active dose still references the
+    # plan that is replaced, so it goes with it.
+    other_doses = {**with_plan, "doses": ["first/physical_dose"]}
+    assert _files_in_error(session, folder, other_doses) == [
+        "RTDOSE_first_physical_dose.dcm",
+        "RTDOSE_physical_dose.dcm",
+        "RTPLAN.dcm",
+    ]
+    _export_to(session, folder, other_doses, overwrite=True)
+    final = _by_name(folder)
+    assert set(final) == set(first) - {"RTDOSE_physical_dose.dcm"}
+    assert final["RTPLAN.dcm"].SOPInstanceUID != plan.SOPInstanceUID
+    assert {ds.SeriesInstanceUID for n, ds in final.items() if n.startswith("CT")} == series
+
+
+def test_another_folder_references_the_ct_series_written_before(pipeline, tmp_path):
+    _, source = pipeline
+    session = _copy_session(source, plain_ct=True)
+    folder_a = tmp_path / "a"
+    _export_to(session, folder_a, {"kind": "dicom", "parts": ["ct"]})
+    ct_files = sorted(folder_a.glob("CT*.dcm"))
+    ct_series = _read(ct_files[0]).SeriesInstanceUID
+    ct_sops = [_read(p).SOPInstanceUID for p in ct_files]
+
+    folder_b = tmp_path / "b"
+    _export_to(session, folder_b, {"kind": "dicom", "parts": ["cst"]})
+    assert sorted(p.name for p in folder_b.glob("*.dcm")) == ["RTSTRUCT.dcm"]
+    struct = pydicom.dcmread(folder_b / "RTSTRUCT.dcm")
+    ref = struct.ReferencedFrameOfReferenceSequence[0]
+    series = ref.RTReferencedStudySequence[0].RTReferencedSeriesSequence[0]
+    assert series.SeriesInstanceUID == ct_series
+    assert [i.ReferencedSOPInstanceUID for i in series.ContourImageSequence] == ct_sops
+    assert struct.StudyInstanceUID == _read(ct_files[0]).StudyInstanceUID
+
+
+def test_anonymized_exports_stay_self_contained(pipeline, tmp_path):
+    _, source = pipeline
+    for plain_ct in (False, True):
+        session = _copy_session(source, plain_ct=plain_ct)
+        info = session.workspace.ct.dicom_info
+        before = None if info is None else info.model_copy(deep=True)
+        selection = selection_defaults(_kind(session, "dicom"))
+        selection["options"]["anonymize"] = True
+        target, _ = _export(session, tmp_path, selection, name=f"anon{plain_ct}")
+        files = _by_name(target)
+        assert len({(ds.StudyInstanceUID, ds.FrameOfReferenceUID) for ds in files.values()}) == 1
+        assert {ds.PatientID for ds in files.values()} == {"ANON"}
+        assert session.workspace.ct.dicom_info == before
+        assert len(session.dicom_records) == 0
+        if before is not None:
+            assert files["RTSTRUCT.dcm"].StudyInstanceUID != before.study_instance_uid
+
+        # A second export of the session does not pick the anonymous identifiers up.
+        later, _ = _export(
+            session, tmp_path, {"kind": "dicom", "parts": ["cst"]}, name=f"later{plain_ct}"
+        )
+        ref = pydicom.dcmread(later / "RTSTRUCT.dcm").ReferencedFrameOfReferenceSequence[0]
+        assert "RTReferencedStudySequence" not in ref
+        assert (
+            _read(later / "RTSTRUCT.dcm").StudyInstanceUID
+            != files["RTSTRUCT.dcm"].StudyInstanceUID
+        )
+
+
+def test_adding_to_a_folder_of_another_study_is_refused(pipeline, tmp_path):
+    _, source = pipeline
+    session = _copy_session(source, plain_ct=True)
+    folder = tmp_path / "a"
+    _export_to(session, folder, selection_defaults(_kind(session, "dicom")))
+    before = _by_name(folder)
+
+    # The same patient in a new session has new study identifiers: another study.
+    other = _copy_session(source, plain_ct=True)
+    for overwrite in (False, True):
+        with pytest.raises(PreconditionError, match="another study") as err:
+            other.prepare(
+                "export_path",
+                selection={"kind": "dicom", "parts": ["doses"]},
+                path=folder,
+                overwrite=overwrite,
+            )
+        assert err.value.code == "foreign_folder"
+        assert len(err.value.data["files"]) == len(before)
+    assert _by_name(folder).keys() == before.keys()
+
+    # With the CT the folder is replaced as a whole.
+    selection = {"kind": "dicom", "parts": ["ct", "doses"]}
+    assert _files_in_error(other, folder, selection) == sorted(before)
+    _export_to(other, folder, selection, overwrite=True)
+    after = _by_name(folder)
+    assert not {"RTPLAN.dcm", "RTSTRUCT.dcm"} & set(after)
+    assert len({(ds.StudyInstanceUID, ds.FrameOfReferenceUID) for ds in after.values()}) == 1
+    assert after["RTDOSE_physical_dose.dcm"].StudyInstanceUID != (
+        before["RTDOSE_physical_dose.dcm"].StudyInstanceUID
+    )
+
+    # The structures alone keep the CT series they reference and replace the rest.
+    ct_files = sorted(name for name, ds in after.items() if ds.Modality == "CT")
+    _export_to(other, folder, {"kind": "dicom", "parts": ["cst"]}, overwrite=True)
+    final = _by_name(folder)
+    assert sorted(final) == sorted([*ct_files, "RTSTRUCT.dcm"])
+    assert all(final[name].SOPInstanceUID == after[name].SOPInstanceUID for name in ct_files)
+    struct = pydicom.dcmread(folder / "RTSTRUCT.dcm")
+    study = struct.ReferencedFrameOfReferenceSequence[0].RTReferencedStudySequence[0]
+    assert study.RTReferencedSeriesSequence[0].SeriesInstanceUID == (
+        after[ct_files[0]].SeriesInstanceUID
+    )
+
+
+def test_a_dicom_ct_adds_to_its_own_folder_in_a_later_session(pipeline, tmp_path):
+    _, source = pipeline
+    session = _copy_session(source, plain_ct=True)
+    folder = tmp_path / "a"
+    _export_to(session, folder, {"kind": "dicom", "parts": ["ct", "cst"]})
+
+    reloaded = Session(auto_plan=False)
+    reloaded.load_path(folder)
+    reloaded.workspace.set_many(pln=source.workspace.pln, stf=source.workspace.stf)
+    reloaded.workspace.set("result", source.workspace.result)
+    _export_to(reloaded, folder, {"kind": "dicom", "parts": ["plan", "doses"]})
+    assert {"RTPLAN.dcm", "RTDOSE_physical_dose.dcm"} <= set(_by_name(folder))
+
+
+def test_records_follow_the_lifetime_of_the_objects():
+    import gc
+
+    from pyRadPlan.app._export_records import DicomExportRecords
+    from pyRadPlan.io.dicom import DicomReferences
+
+    records = DicomExportRecords()
+    img = sitk.GetImageFromArray(np.zeros((3, 4, 5), dtype=np.float32))
+    ct = validate_ct(cube_hu=img)
+    cst = validate_cst([], ct=ct)
+    written = DicomReferences(
+        study_uid="1.1",
+        frame_of_reference_uid="1.2",
+        ct_series_uid="1.3",
+        ct_sop_uids=("1.4", "1.5", "1.6"),
+        structure_set_sop_uid="1.7",
+        structure_set_ct_series_uid="1.3",
+        plan_sop_uid="1.8",
+    )
+    records.record(ct, cst, written)
+    assert len(records) == 2
+    refs = records.references(ct, cst)
+    assert (refs.ct_series_uid, refs.structure_set_sop_uid) == ("1.3", "1.7")
+    assert refs.plan_sop_uid is None
+    only_ct = records.references(ct, None)
+    assert only_ct.ct_series_uid == "1.3" and only_ct.structure_set_sop_uid is None
+
+    # An edited CT is a new object, so there is no record of it.
+    assert records.references(validate_ct(cube_hu=img), None) is None
+    assert records.references(None, None) is None
+
+    del cst
+    gc.collect()
+    assert len(records) == 1
+    del ct
+    gc.collect()
+    assert len(records) == 0
+
+
+def test_bundles_of_a_session_link_to_each_other(pipeline):
+    _, source = pipeline
+    session = _copy_session(source, plain_ct=True)
+
+    def bundle(parts):
+        result = export_bundle(session, {"kind": "dicom", "parts": parts})
+        with zipfile.ZipFile(io.BytesIO(bytes(result["data"]))) as archive:
+            return {
+                n: pydicom.dcmread(io.BytesIO(archive.read(n)), stop_before_pixels=True)
+                for n in archive.namelist()
+            }
+
+    first = bundle(["ct", "cst"])
+    second = bundle(["plan", "doses"])
+    assert not [n for n in first if "/" in n] and not [n for n in second if "/" in n]
+    assert not any(n.startswith("CT") for n in second)
+    plan = second["RTPLAN.dcm"]
+    assert [i.ReferencedSOPInstanceUID for i in plan.ReferencedStructureSetSequence] == [
+        first["RTSTRUCT.dcm"].SOPInstanceUID
+    ]
+    assert {ds.StudyInstanceUID for ds in (*first.values(), *second.values())} == {
+        session.workspace.ct.dicom_info.study_instance_uid
+    }
+    assert set(second) == {
+        "RTPLAN.dcm",
+        "RTDOSE_physical_dose.dcm",
+        "RTDOSE_first_physical_dose.dcm",
+    }
 
 
 def test_binary_export_round_trips_through_binary_import(pipeline, tmp_path):

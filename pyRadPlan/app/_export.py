@@ -7,8 +7,14 @@ as a *selection* ``{"kind", "parts", "doses", "options"}``, written to a path by
 :func:`prepare_export_path` (Qt) or into a download by :func:`export_bundle` (web).
 
 - ``dicom``: CT series, structure set (RTSTRUCT or SEG), RT (Ion) Plan of the active result
-  and RTDOSE files, written together so they reference each other. Doses of another result
-  go to a subfolder of their own (with the CT), as their plan is not the active one.
+  and RTDOSE files, written together into one folder so they reference each other. The doses
+  of the active result reference the plan, those of other results are named
+  ``RTDOSE_<result>_<quantity>.dcm`` and reference none, as their weights are not the
+  plan's. An export without the CT keeps the folder's CT series, one without CT and
+  structures adds to the folder (see :func:`existing_files`). The study and frame of reference are kept on the CT's
+  ``dicom_info``, the UIDs of the written instances in the session
+  (:class:`~pyRadPlan.app._export_records.DicomExportRecords`), so that a later export of the
+  session links to an earlier one.
 - ``binary``: ``ct.<ext>``, one binary mask per structure in ``masks/`` and one image per
   dose in ``doses/`` (NIfTI, NRRD or MetaImage), the folder Import Binary Patient reads.
 - ``workspace``: the chosen workspace objects in one HDF5 or pickle file.
@@ -16,6 +22,7 @@ as a *selection* ``{"kind", "parts", "doses", "options"}``, written to a path by
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -36,6 +43,8 @@ from ._io import (
     sitk_missing,
 )
 from ._session import Operation, PreconditionError
+
+logger = logging.getLogger(__name__)
 
 EXPORT_KINDS = ("dicom", "binary", "workspace")
 
@@ -330,6 +339,8 @@ def _capture(session: Any, choice: Mapping[str, Any]) -> dict[str, Any]:
     if choice["kind"] == "dicom":
         data["plan"] = _dicom_plan(ws) if "plan" in parts else {"pln": ws.pln}
         data["active_name"] = ws.active_result
+        anonymize = choice["options"]["anonymize"]
+        data["references"] = None if anonymize else session.dicom_records.references(ws.ct, ws.cst)
     return data
 
 
@@ -379,13 +390,14 @@ def _write_binary(choice: Mapping[str, Any], data: Mapping[str, Any], folder: st
     return written
 
 
-def _write_dicom(
+def _dicom_export(
     choice: Mapping[str, Any], data: Mapping[str, Any], folder: str, overwrite: bool
-) -> list[str]:
-    """Write CT, structures, plan and the active result's doses into *folder*.
+) -> tuple[Any, dict[str, Any]]:
+    """Return the exporter of a DICOM selection into *folder* and the objects it saves.
 
-    Doses of other results go to ``<folder>/<result>/`` with the CT; their RTDOSE files
-    reference no plan.
+    The active result's doses reference the plan; those of the other results go in as
+    ``results`` and reference none. Unexported, the CT still gives the others geometry and
+    DICOM identifiers.
     """
     from pyRadPlan.io.dicom import DicomExporter  # noqa: PLC0415
     from pyRadPlan.quantities._display_names import split_result_key  # noqa: PLC0415
@@ -393,24 +405,12 @@ def _write_dicom(
 
     options = choice["options"]
     parts = choice["parts"]
-    ct = data["ct"]
     groups: dict[str, dict[str, Any]] = {}
     for key, image in data.get("doses", {}).items():
         tag, quantity = split_result_key(key)
         groups.setdefault(tag, {})[quantity] = image
 
-    def exporter(target: str, **kwargs: Any) -> Any:
-        # Unexported, the CT still gives the others geometry and DICOM identifiers.
-        return DicomExporter(
-            target,
-            structure_format=options["structure_format"],
-            anonymize=options["anonymize"],
-            overwrite=overwrite,
-            export_ct="ct" in parts,
-            **kwargs,
-        )
-
-    objects: dict[str, Any] = {"ct": ct}
+    objects: dict[str, Any] = {"ct": data["ct"]}
     if data.get("cst") is not None:
         objects["cst"] = data["cst"]
     if "plan" in parts:
@@ -419,20 +419,45 @@ def _write_dicom(
         objects["pln"] = data["plan"].get("pln")
     if "" in groups:
         objects["result"] = validate_result(groups.pop(""))
-    written = [folder]
-    if "ct" in parts or any(objects.get(k) is not None for k in ("cst", "result", "stf")):
-        exporter(folder, dvh=options["dvh"], export_plan="plan" in parts).save(**objects)
-    for tag, doses in groups.items():
-        sub = os.path.join(folder, _safe_name(tag))
-        sub_objects = {"ct": ct, "result": validate_result(doses), "pln": data["plan"].get("pln")}
-        exporter(sub, export_plan=False).save(**sub_objects)
-        written.append(sub)
-    return written
+    if groups:
+        objects["results"] = {tag: validate_result(doses) for tag, doses in groups.items()}
+    exporter = DicomExporter(
+        folder,
+        structure_format=options["structure_format"],
+        anonymize=options["anonymize"],
+        overwrite=overwrite,
+        export_ct="ct" in parts,
+        export_plan="plan" in parts,
+        dvh=options["dvh"],
+        references=data.get("references"),
+    )
+    return exporter, objects
+
+
+def _has_dicom_content(parts: Any, objects: Mapping[str, Any]) -> bool:
+    return "ct" in parts or any(
+        objects.get(key) is not None for key in ("cst", "result", "results", "stf")
+    )
+
+
+def _write_dicom(
+    choice: Mapping[str, Any], data: Mapping[str, Any], folder: str, overwrite: bool
+) -> tuple[list[str], Any]:
+    """Write CT, structures, plan and the doses of all selected results into *folder*.
+
+    Returns the paths written and what the exporter wrote (``DicomReferences``).
+    """
+    exporter, objects = _dicom_export(choice, data, folder, overwrite)
+    if not _has_dicom_content(choice["parts"], objects):
+        return [folder], None
+    exporter.save(**objects)
+    return [folder], exporter.exported
 
 
 def _write(
     choice: Mapping[str, Any], data: Mapping[str, Any], target: str, overwrite: bool
-) -> list[str]:
+) -> tuple[list[str], Any]:
+    """Write the selection; returns the paths written and, for DICOM, what was written."""
     kind = choice["kind"]
     if kind == "workspace":
         from pyRadPlan.io import save_data  # noqa: PLC0415
@@ -442,26 +467,72 @@ def _write(
         save_data(
             file_name=target, format=entry.format, exporter_options=options, **data["objects"]
         )
-        return [target]
+        return [target], None
     if kind == "binary":
-        return _write_binary(choice, data, target)
+        return _write_binary(choice, data, target), None
     return _write_dicom(choice, data, target, overwrite)
 
 
+def _record_export(session: Any, data: Mapping[str, Any], written: Any) -> None:
+    """Keep what a DICOM export wrote, on the thread owning the workspace (the commit).
+
+    The study and frame of reference go to the CT's ``dicom_info`` where it has none, the
+    instances to the session's records.
+    """
+    ct = data["ct"]
+    ct.fill_dicom_uids(written.study_uid, written.frame_of_reference_uid)
+    session.dicom_records.record(ct, data.get("cst"), written)
+
+
+def _committer(session: Any, choice: Mapping[str, Any], data: Mapping[str, Any]):
+    """Return the commit of an export operation, computing ``(result, written)``.
+
+    An anonymized export is self-contained: it records nothing.
+    """
+    keep = choice["kind"] == "dicom" and not choice["options"]["anonymize"]
+
+    def commit(outcome: tuple[Any, Any]) -> Any:
+        value, written = outcome
+        if keep and written is not None:
+            _record_export(session, data, written)
+        return value
+
+    return commit
+
+
 def existing_files(choice: Mapping[str, Any], data: Mapping[str, Any], target: str) -> list[str]:
-    """Return the files of a folder export into *target* that exist already (would be replaced)."""
+    """Return the files of a folder export into *target* that it would replace or remove.
+
+    A DICOM export of the CT replaces all DICOM files of the folder, one of the structures
+    without the CT all but its CT series; one of plan and doses only adds to the folder,
+    replacing the files of the same names and removing the doses of a replaced plan.
+
+    Raises
+    ------
+    PreconditionError
+        ``"foreign_folder"`` for an export without the CT into a folder holding DICOM files
+        of another study or frame of reference (the files are in ``data``).
+    """
     if choice["kind"] == "binary":
         return [p for p in binary_files(choice, data, target) if os.path.exists(p)]
     if choice["kind"] == "dicom":
-        from pyRadPlan.io.dicom import find_dicom_files  # noqa: PLC0415
-        from pyRadPlan.quantities._display_names import split_result_key  # noqa: PLC0415
+        from pyRadPlan.io.dicom import ForeignDicomFolderError  # noqa: PLC0415
 
-        folders = [target] + [
-            os.path.join(target, _safe_name(tag))
-            for tag in dict.fromkeys(split_result_key(k)[0] for k in data.get("doses", {}))
-            if tag
-        ]
-        return [path for folder in folders for path in find_dicom_files(folder)]
+        exporter, objects = _dicom_export(choice, data, target, False)
+        if not _has_dicom_content(choice["parts"], objects):
+            return []
+        try:
+            return exporter.replaced_files(**objects)
+        except ForeignDicomFolderError as exc:
+            raise PreconditionError(
+                f"The folder holds DICOM files of another study or frame of reference, so "
+                f"this export cannot be added to it:\n{target}\n\nChoose another folder, or "
+                "include the CT, which replaces the folder's DICOM files.",
+                "foreign_folder",
+                data={"files": exc.files},
+            ) from exc
+        except Exception:  # noqa: BLE001 - the export reports its errors when it runs
+            logger.debug("Could not list the files a DICOM export replaces", exc_info=True)
     return []
 
 
@@ -487,9 +558,11 @@ def prepare_export_path(
 ) -> Operation:
     """Export the selection to *path*: a folder (DICOM, binary) or a file (workspace).
 
-    A workspace file without an ending gets the format's. Files of an earlier export in the
-    folder raise :class:`PreconditionError` ``"exists"`` (with the files in ``data``) unless
-    *overwrite* is set. The commit returns the paths written.
+    A workspace file without an ending gets the format's. Files the export would replace or
+    remove (:func:`existing_files`) raise :class:`PreconditionError` ``"exists"`` (with the
+    files in ``data``) unless *overwrite* is set; an export that adds to a folder of another
+    study without the CT raises ``"foreign_folder"`` regardless. The commit returns the paths written and,
+    for DICOM, keeps what was written for later exports of the session.
     """
     choice = _resolve(session, selection)
     data = _capture(session, choice)
@@ -504,15 +577,18 @@ def prepare_export_path(
         existing = existing_files(choice, data, target)
         if existing and not overwrite:
             raise PreconditionError(
-                f"The folder already contains {len(existing)} file(s) of this export:\n{target}",
+                f"The folder already contains {len(existing)} file(s) that this export replaces "
+                f"or removes:\n{target}",
                 "exists",
                 data={"files": existing},
             )
 
-    def compute() -> list[str]:
+    def compute() -> tuple[list[str], Any]:
         return _write(choice, data, target, overwrite)
 
-    return Operation("export_path", _label(choice["kind"]), compute, lambda written: written)
+    return Operation(
+        "export_path", _label(choice["kind"]), compute, _committer(session, choice, data)
+    )
 
 
 def export_bundle(
@@ -524,7 +600,7 @@ def export_bundle(
     kind = choice["kind"]
     base = _safe_name(os.path.splitext(basename)[0]) if basename else None
 
-    def compute() -> dict[str, Any]:
+    def compute() -> tuple[dict[str, Any], Any]:
         folder = tempfile.mkdtemp(prefix="pyradplan-export-")
         try:
             if kind == "workspace":
@@ -533,15 +609,17 @@ def export_bundle(
                 target = os.path.join(folder, name)
                 _write(choice, data, target, False)
                 with open(target, "rb") as handle:
-                    return _file_result(name, entry.mime, handle.read())
+                    return _file_result(name, entry.mime, handle.read()), None
             target = os.path.join(folder, "export")
-            _write(choice, data, target, False)
+            _, written = _write(choice, data, target, False)
             payload, members = _zip_folder(target)
-            return _file_result(f"{base or kind}.zip", MIME_ZIP, payload, members)
+            return _file_result(f"{base or kind}.zip", MIME_ZIP, payload, members), written
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
-    return session.execute(Operation("export_bundle", _label(kind), compute, lambda v: v))
+    return session.execute(
+        Operation("export_bundle", _label(kind), compute, _committer(session, choice, data))
+    )
 
 
 def selection_defaults(spec: Mapping[str, Any]) -> dict[str, Any]:

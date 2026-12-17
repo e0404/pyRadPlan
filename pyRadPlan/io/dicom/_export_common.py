@@ -24,6 +24,8 @@ RT_STRUCT_STORAGE = "1.2.840.10008.5.1.4.1.1.481.3"
 RT_PLAN_STORAGE = "1.2.840.10008.5.1.4.1.1.481.5"
 RT_ION_PLAN_STORAGE = "1.2.840.10008.5.1.4.1.1.481.8"
 SEG_STORAGE = "1.2.840.10008.5.1.4.1.1.66.4"
+#: File name of the RT (Ion) Plan.
+RT_PLAN_FILE = "RTPLAN.dcm"
 #: Referenced from an RTSTRUCT's RTReferencedStudySequence to point back at the study.
 DETACHED_STUDY_MANAGEMENT = "1.2.840.10008.3.1.2.3.1"
 
@@ -92,6 +94,48 @@ class PlanReference:
         if self.beam_numbers is None:
             return beam_index + 1
         return int(self.beam_numbers[beam_index])
+
+
+@dataclass(frozen=True)
+class DicomReferences:
+    """Identifiers of DICOM instances written by an export, for later exports to reference.
+
+    ``DicomExporter.exported`` reports what a ``save`` wrote; passed as ``references=`` to
+    another exporter, it lets that export reference the instances it does not write itself
+    (the CT series, the RTSTRUCT). References only apply to an export with the same study and
+    frame of reference.
+
+    Parameters
+    ----------
+    study_uid, frame_of_reference_uid : str
+        Study and frame of reference the instances were written with.
+    ct_series_uid : str, optional
+        Series Instance UID of the CT series written (the first phase of a 4D CT).
+    ct_sop_uids : tuple of str, optional
+        SOP Instance UIDs of the slices of that series.
+    structure_set_sop_uid : str, optional
+        SOP Instance UID of the RTSTRUCT written.
+    structure_set_ct_series_uid : str, optional
+        CT series the RTSTRUCT references (``None`` if it references the frame of reference
+        only).
+    plan_sop_uid : str, optional
+        SOP Instance UID of the RT (Ion) Plan written. Reported only; no export references an
+        earlier plan.
+    """
+
+    study_uid: str
+    frame_of_reference_uid: str
+    ct_series_uid: Optional[str] = None
+    ct_sop_uids: tuple[str, ...] = ()
+    structure_set_sop_uid: Optional[str] = None
+    structure_set_ct_series_uid: Optional[str] = None
+    plan_sop_uid: Optional[str] = None
+
+    def ct_info(self) -> dict:
+        """Return the CT series for cross-referencing (empty if the CT was not written)."""
+        if not self.ct_series_uid or not self.ct_sop_uids:
+            return {}
+        return {"series_uid": self.ct_series_uid, "sop_instance_uids": list(self.ct_sop_uids)}
 
 
 #: ExportContext attribute -> DicomInfo field.

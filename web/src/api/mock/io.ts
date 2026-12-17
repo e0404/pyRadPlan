@@ -628,7 +628,7 @@ function mockExportFiles(kind: ExportKind, parts: string[], doses: string[], opt
   if (parts.includes("ct")) files.push("CT_0001.dcm");
   if (parts.includes("cst")) files.push(options.structure_format === "seg" ? "SEG.dcm" : "RTSTRUCT.dcm");
   if (parts.includes("plan")) files.push("RTPLAN.dcm");
-  for (const key of doses) files.push(key.includes("/") ? `${key.split("/")[0]}/RTDOSE_${key.split("/")[1]}.dcm` : `RTDOSE_${key}.dcm`);
+  for (const key of doses) files.push(`RTDOSE_${key.replace("/", "_")}.dcm`);
   return files;
 }
 

@@ -1,11 +1,12 @@
 """Export a dose distribution as a DICOM RTDOSE file."""
 
 import os
+import re
 import warnings
 
 import numpy as np
 import SimpleITK as sitk
-from typing import Optional, Sequence
+from typing import Any, Iterable, Optional, Sequence
 
 from pydicom.dataset import Dataset
 from pydicom.tag import Tag
@@ -183,6 +184,57 @@ def export_dose(  # noqa: PLR0913 - DICOM dose attributes
 RESULT_DOSE_TYPES = {"physical_dose": "PHYSICAL", "rbe_x_dose": "EFFECTIVE"}
 
 
+def _safe_label(name: str) -> str:
+    return re.sub(r"[^\w.+-]+", "_", name).strip("._") or "unnamed"
+
+
+def result_labels(names: Iterable[str]) -> dict[str, str]:
+    """Map result names to distinct labels that are safe in file names."""
+    labels: dict[str, str] = {}
+    taken: set[str] = set()
+    for name in names:
+        base = label = _safe_label(name)
+        i = 2
+        while label.lower() in taken:
+            label = f"{base}_{i}"
+            i += 1
+        taken.add(label.lower())
+        labels[name] = label
+    return labels
+
+
+def _dose_items(
+    result: PlanResult, per_beam: bool, skipped_beams: Sequence[int], name: Optional[str]
+) -> list[tuple[str, str, str, Optional[int], Any]]:
+    """List ``(file name, quantity, dose type, beam index or None, distribution)`` of a result."""
+    prefix = f"{_safe_label(name)}_" if name is not None else ""
+    items: list[tuple[str, str, str, Optional[int], Any]] = []
+    for quantity, dose_type in RESULT_DOSE_TYPES.items():
+        distribution = result.quantities.get(quantity)
+        if distribution is not None:
+            items.append(
+                (f"RTDOSE_{prefix}{quantity}.dcm", quantity, dose_type, None, distribution)
+            )
+    if per_beam:
+        for quantity, dose_type in RESULT_DOSE_TYPES.items():
+            for index, distribution in enumerate(result.beam_quantities.get(quantity, ())):
+                if index not in skipped_beams:
+                    file_name = f"RTDOSE_{prefix}{quantity}_beam{index + 1}.dcm"
+                    items.append((file_name, quantity, dose_type, index, distribution))
+    return items
+
+
+def result_dose_files(
+    result: PlanResult,
+    *,
+    per_beam: bool = False,
+    skipped_beams: Sequence[int] = (),
+    name: Optional[str] = None,
+) -> list[str]:
+    """Return the file names :func:`export_result` writes for *result* (same arguments)."""
+    return [item[0] for item in _dose_items(result, per_beam, skipped_beams, name)]
+
+
 def export_result(  # noqa: PLR0913 - export options
     result: PlanResult,
     directory: str,
@@ -193,6 +245,8 @@ def export_result(  # noqa: PLR0913 - export options
     plan_ref: Optional[PlanReference] = None,
     dvh: Optional[DvhExport] = None,
     skipped_beams: Sequence[int] = (),
+    name: Optional[str] = None,
+    series_number: int = 2,
 ) -> list[str]:
     """
     Write the dose quantities of a plan result as RTDOSE files.
@@ -203,23 +257,26 @@ def export_result(  # noqa: PLR0913 - export options
     beyond the nominal one. With ``per_beam``, the per-beam quantities are written as
     ``RTDOSE_<quantity>_beam<N>.dcm`` with Dose Summation Type ``BEAM``, except for the
     beams in ``skipped_beams`` (0-based, left out of the plan export). With ``dvh``, every
-    file also gets the RT DVH module.
+    file also gets the RT DVH module. With a result ``name``, the files are called
+    ``RTDOSE_<name>_<quantity>[_beam<N>].dcm`` (the name made safe for file names) and the
+    quantity in the Dose Comment is followed by the name, so that the doses of several
+    results can share a directory. ``series_number`` is the Series Number of the first file.
 
     Returns
     -------
     list of str
         The paths of the written files.
     """
-    names = {*result.quantities, *result.beam_quantities, *result.scenario_quantities}
-    skipped = sorted(name for name in names if name not in RESULT_DOSE_TYPES)
+    quantities = {*result.quantities, *result.beam_quantities, *result.scenario_quantities}
+    skipped = sorted(quantity for quantity in quantities if quantity not in RESULT_DOSE_TYPES)
     if skipped:
         warnings.warn(
             f"DICOM RTDOSE export skips non-dose quantities: {', '.join(skipped)}.",
             stacklevel=3,
         )
     if any(
-        sum(v is not None for v in result.scenario_quantities.get(name, ())) > 1
-        for name in RESULT_DOSE_TYPES
+        sum(v is not None for v in result.scenario_quantities.get(quantity, ())) > 1
+        for quantity in RESULT_DOSE_TYPES
     ):
         warnings.warn(
             "DICOM RTDOSE export writes the nominal scenario only; "
@@ -227,52 +284,35 @@ def export_result(  # noqa: PLR0913 - export options
             stacklevel=3,
         )
 
+    items = _dose_items(result, per_beam, skipped_beams, name)
+    if per_beam and not any(item[3] is not None for item in items):
+        warnings.warn("per_beam_doses requested, but the result has no per-beam doses.")
+    tag = f" ({name})" if name is not None else ""
     written = []
-    series_number = 2
-    for quantity, dose_type in RESULT_DOSE_TYPES.items():
-        distribution = result.quantities.get(quantity)
-        if distribution is not None:
-            image = distribution.values
-            written.append(
-                export_dose(
-                    image,
-                    directory,
-                    ctx,
-                    file_name=f"RTDOSE_{quantity}.dcm",
-                    dose_type=dose_type,
-                    summation_type=summation_type,
-                    comment=quantity,
-                    series_number=series_number,
-                    plan_ref=plan_ref,
-                    dvh=dvh,
-                )
+    for offset, (file_name, quantity, dose_type, index, distribution) in enumerate(items):
+        if index is None:
+            options: dict[str, Any] = {
+                "summation_type": summation_type,
+                "comment": f"{quantity}{tag}",
+            }
+        else:
+            number = plan_ref.beam_number(index) if plan_ref else index + 1
+            options = {
+                "summation_type": "BEAM",
+                "comment": f"{quantity} beam {index + 1}{tag}",
+                "beam_number": number,
+            }
+        written.append(
+            export_dose(
+                distribution.values,
+                directory,
+                ctx,
+                file_name=file_name,
+                dose_type=dose_type,
+                series_number=series_number + offset,
+                plan_ref=plan_ref,
+                dvh=dvh,
+                **options,
             )
-            series_number += 1
-    if per_beam:
-        found = False
-        for quantity, dose_type in RESULT_DOSE_TYPES.items():
-            for index, distribution in enumerate(result.beam_quantities.get(quantity, ())):
-                if index in skipped_beams:
-                    continue
-                image = distribution.values
-                found = True
-                number = plan_ref.beam_number(index) if plan_ref else index + 1
-                written.append(
-                    export_dose(
-                        image,
-                        directory,
-                        ctx,
-                        file_name=f"RTDOSE_{quantity}_beam{index + 1}.dcm",
-                        dose_type=dose_type,
-                        summation_type="BEAM",
-                        comment=f"{quantity} beam {index + 1}",
-                        series_number=series_number,
-                        plan_ref=plan_ref,
-                        beam_number=number,
-                        dvh=dvh,
-                    )
-                )
-                series_number += 1
-        if not found:
-            warnings.warn("per_beam_doses requested, but the result has no per-beam doses.")
+        )
     return written
