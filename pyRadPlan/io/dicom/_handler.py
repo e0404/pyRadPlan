@@ -25,6 +25,8 @@ class DicomHandler(DicomImporter, DicomExporter):
         per_beam_doses: bool = False,
         export_plan: bool = True,
         dvh: bool = False,
+        export_ct: bool = True,
+        references=None,
     ):
         DicomImporter.__init__(self, path)
         DicomExporter.__init__(
@@ -38,4 +40,6 @@ class DicomHandler(DicomImporter, DicomExporter):
             per_beam_doses=per_beam_doses,
             export_plan=export_plan,
             dvh=dvh,
+            export_ct=export_ct,
+            references=references,
         )

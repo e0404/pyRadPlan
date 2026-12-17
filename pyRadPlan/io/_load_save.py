@@ -294,14 +294,17 @@ def save_data(  # noqa: PLR0913 - convenience keyword arguments are intentional
     exporter_options : dict, optional
         Keyword arguments forwarded to the exporter's constructor, e.g.
         ``{"structure_format": "seg", "anonymize": True}`` for DICOM. DICOM refuses to
-        write into a directory that already contains DICOM files unless
+        replace DICOM files of the directory (all of them for an export of the CT or the
+        structures, only those of the same names for plan and doses) unless
         ``{"overwrite": True}`` is given. The ``"topas"`` and ``"fred"`` formats write
         Monte Carlo simulation inputs of ``ct``, ``pln``, ``stf`` and spot weights into a
         directory (e.g. ``{"num_histories": 1e6}``).
     **extra
         Further named objects passed through to the exporter. The DICOM exporter
         consumes ``pln`` (selects the Dose Summation Type from its ``dose_convention``),
-        ``stf`` and ``weights`` (RT (Ion) Plan; the weights default to ``result.fluence``).
+        ``stf`` and ``weights`` (RT (Ion) Plan; the weights default to ``result.fluence``)
+        and ``results``, a mapping of names to further results whose doses are written as
+        ``RTDOSE_<name>_<quantity>.dcm`` into the same directory.
 
     Returns
     -------

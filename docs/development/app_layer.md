@@ -239,6 +239,21 @@ instead of into the structure set the run is using. The status line is refreshed
 operation ends, also one that writes nothing (a save used to leave "Saving workspace…" until
 the next workspace change).
 
+**DICOM export identifiers.** All selected doses go into one `DicomExporter.save` call; the
+active result's reference the plan, the others (`results=`) none. The compute step runs on the
+worker and returns what the exporter wrote (`DicomExporter.exported`); the commit applies it on
+the workspace's thread: the study and frame of reference UIDs the CT's `dicom_info` lacks
+(`CT.fill_dicom_uids`) and, in `Session.dicom_records` (`DicomExportRecords`, keyed by the
+identity of the CT and structure set and dropped with them), the UIDs of the CT series and the
+RTSTRUCT written. `_capture` reads them for the next export (`export_path` and the web
+`export_bundle`) as `references=`; anonymized exports neither read nor write them. A folder
+export without CT and structures adds to the folder, one of the structures without the CT keeps
+the folder's CT series (`DicomExporter.replaced_files` gives the files `existing_files` lists for
+the `exists` question); for an export without the CT into a folder of another study
+`prepare_export_path` raises `PreconditionError` `foreign_folder`, which the Qt widget shows
+as a warning like every code but `exists`. The web version downloads a zip of a fresh
+temporary folder, so it never meets either.
+
 **Plan form.** `PlanWidget` keeps its widgets, option bookkeeping (the combo entries of the
 `BioSelection` that `select_bio_model` returns after a mode, machine or engine change or for a
 plan, the explicit scenario entry), per-field orange borders and dialogs. Apply and the default
