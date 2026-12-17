@@ -258,7 +258,7 @@ class OptimizerIpax(NonLinearOptimizer):
             logger.warning("ipax did not converge (%s): %s", result.status.value, result.message)
 
         x, objective_value = result.x, float(result.objective)
-        if self._last_iterate is not None:
+        if self._last_iterate is not None and result.status not in _SUCCESS_STATES:
             x, objective_value = self._last_iterate
         if backend_xp is not None:
             # Hand the solution back on the original compute backend/device.
