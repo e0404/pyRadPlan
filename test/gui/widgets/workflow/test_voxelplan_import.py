@@ -911,6 +911,44 @@ class TestRouting:
         assert ws.results["mine"]["physical_dose"].values[5, 3, 2] == pytest.approx(3.0)
         assert not warned
 
+    @pytest.mark.parametrize(
+        "answer", [QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No]
+    )
+    def test_a_dos_of_a_folder_without_patients_asks_to_add_it(
+        self, widget, dataset, tmp_path, monkeypatch, answer
+    ):
+        widget.session.execute(
+            widget.session.prepare(
+                "import_voxelplan",
+                importer=VoxelplanImporter(dataset),
+                selection={"patient": "synth", "structures": None, "doses": []},
+            )
+        )
+        ct = widget.session.workspace.ct
+        folder = tmp_path / "standalone"
+        folder.mkdir()
+        mine = write_dose_pair(folder, "mydose", peak=2.0)
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(mine), ""))
+        asked, warned = [], []
+        monkeypatch.setattr(wf.QMessageBox, "question", lambda *a: asked.append(a) or answer)
+        monkeypatch.setattr(wf.QMessageBox, "warning", lambda *a: warned.append(a))
+        widget._on_load_file()
+        assert len(asked) == 1 and "mydose.dos" in asked[0][2] and not warned
+        ws = widget.session.workspace
+        assert ws.ct is ct
+        expected = ["mydose"] if answer == QMessageBox.StandardButton.Yes else []
+        assert list(ws.results) == expected
+
+    def test_a_dos_of_a_folder_without_patients_needs_a_ct(self, widget, tmp_path, monkeypatch):
+        mine = write_dose_pair(tmp_path, "mydose")
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(mine), ""))
+        warned = []
+        monkeypatch.setattr(wf.QMessageBox, "warning", lambda *a: warned.append(a))
+        monkeypatch.setattr(wf.QMessageBox, "question", lambda *a: pytest.fail("asked"))
+        widget._on_load_file()
+        assert len(warned) == 1 and "Load the CT of the patient first" in warned[0][2]
+        assert widget.session.workspace.ct is None
+
     def test_a_dos_file_without_a_ct_starts_a_new_patient(
         self, widget, dataset, tmp_path, monkeypatch
     ):

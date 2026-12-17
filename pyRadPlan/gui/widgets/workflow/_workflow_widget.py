@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 from typing import Any, Callable, Optional
 
@@ -953,9 +954,12 @@ class WorkflowWidget(WorkspaceWidget):
         from ._voxelplan_import_dialog import VoxelplanImportDialog  # noqa: PLC0415
 
         if not catalog["patients"]:
-            QMessageBox.warning(
-                self, "Import Voxelplan", "No Voxelplan data found in this folder."
-            )
+            if dose is not None:
+                self._import_standalone_dose(importer, dose)
+            else:
+                QMessageBox.warning(
+                    self, "Import Voxelplan", "No Voxelplan data found in this folder."
+                )
             return
 
         series = None
@@ -980,6 +984,41 @@ class WorkflowWidget(WorkspaceWidget):
             "import_voxelplan",
             importer=importer,
             selection=dialog.selection(),
+        )
+        if operation is not None:
+            self._run_operation(operation, on_done=self._show_load_warnings)
+
+    def _import_standalone_dose(self, importer: Any, dose: str) -> None:
+        """Add a ``.dos`` of a folder without Voxelplan patients to the current patient."""
+        name = os.path.basename(dose)
+        if self._ws.ct is None:
+            QMessageBox.warning(
+                self,
+                "Import Voxelplan",
+                f"The folder of {name} holds no Voxelplan CT or plan. Load the CT of the "
+                "patient first; the dose is then added to it.",
+            )
+            return
+        answer = QMessageBox.question(
+            self,
+            "Import Voxelplan",
+            f"The folder of {name} holds no Voxelplan CT or plan. Add the dose to the current "
+            "patient, on its CT?",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        operation = self._prepare(
+            "Import Voxelplan",
+            "import_voxelplan",
+            importer=importer,
+            selection={
+                "patient": None,
+                "series": None,
+                "plan": None,
+                "structures": None,
+                "doses": [dose],
+                "keep_ct": True,
+            },
         )
         if operation is not None:
             self._run_operation(operation, on_done=self._show_load_warnings)

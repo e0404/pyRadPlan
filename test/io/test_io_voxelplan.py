@@ -1234,6 +1234,22 @@ class TestDose:
             assert dose.GetSize() == (DIM_X, DIM_Y, DIM_Z)
             assert dose[5, 3, 2] == pytest.approx(peak)
 
+    def test_load_dose_file_of_a_folder_without_patients(self, importer, tmp_path):
+        folder = tmp_path / "standalone"
+        folder.mkdir()
+        mine = write_dose_pair(folder, "mydose", peak=2.0)
+        ct = importer.load_ct()
+        imp = VoxelplanImporter(folder)
+        assert imp.list_patients() == []
+        dose = imp.load_dose_file(mine, ct=ct)
+        assert dose.GetSize() == ct.cube_hu.GetSize()
+        hed = rd.read_hed(folder / "mydose.hed")
+        ps = float(hed["pixel_size"])
+        image = imp._dos_image(str(mine), hed)
+        np.testing.assert_allclose(image.GetOrigin(), (0.5 * ps, 0.5 * ps, hed["z_table"][0, 1]))
+        with pytest.raises(ValueError, match="No Voxelplan data found"):
+            imp.load_dose_file(mine)
+
     def test_load_dose_file_refuses_what_is_no_dose(self, dataset, tmp_path):
         folder = tmp_path / "bad"
         folder.mkdir()

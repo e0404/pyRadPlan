@@ -786,7 +786,9 @@ class VoxelplanImporter(BaseImporter):
             A dose cube (``S_dc.h5``, ``S_bc_dc.h5`` or ``S_wc_dc.h5``) of a plan of the
             selected patient, or a ``.dos`` file with its header ``.hed`` (same name, same
             folder, matched case-insensitively) in any folder; the header must not describe a
-            CT. A ``.dos`` is placed in the frame of the selected CT series.
+            CT. A ``.dos`` is placed in the frame of the selected CT series; in a folder
+            without Voxelplan patients (only a dose and its header) it has no frame offset,
+            as for a patient without a CT series.
         ct : CT, optional
             The CT; loaded if omitted.
 
@@ -809,14 +811,16 @@ class VoxelplanImporter(BaseImporter):
             dose = self._dose_from_dos_file(path)
         else:
             raise ValueError(
-                f"{path!r} is neither a dose cube (_dc.h5, _bc_dc.h5, _wc_dc.h5) of a plan of "
-                f"{self._patient()['patient']!r} nor a .dos file."
+                f"{path!r} is neither a dose cube (_dc.h5, _bc_dc.h5, _wc_dc.h5) of a plan in "
+                f"{self._folder} nor a .dos file."
             )
         if ct is None:
             ct = self._ct if self._ct is not None else self.load_ct()
         return _resample_dose_to_ct(dose, ct)
 
     def _dose_cube_owner(self, path: str) -> Optional[tuple[dict, str]]:
+        if not self.list_patients():
+            return None
         target = _norm_path(path)
         for files in self._patient()["plans"].values():
             for key in _DOSE_CUBES:
@@ -832,7 +836,8 @@ class VoxelplanImporter(BaseImporter):
         return geo.plan_cube_image(cube.astype(np.float32), cube_attrs, iso, offset)
 
     def _dos_image(self, path: str, hed: dict) -> sitk.Image:
-        return geo.ct_image(read_raw_cube(path, hed), hed, self._frame()[0])
+        offset = self._frame()[0] if self.list_patients() else np.zeros(3)
+        return geo.ct_image(read_raw_cube(path, hed), hed, offset)
 
     def _dose_from_dos(self, files: dict) -> Optional[sitk.Image]:
         if not (files.get("hed") and files.get("dos")):

@@ -484,6 +484,24 @@ class TestImport:
         assert ws.active_result == "current"
         assert ws.results["mine"]["physical_dose"].values[5, 3, 2] == pytest.approx(3.0)
 
+    def test_keep_ct_adds_a_dose_of_a_folder_without_patients(self, session, dataset, tmp_path):
+        _import(session, dataset, structures=None)
+        ct = session.workspace.ct
+        folder = tmp_path / "standalone"
+        folder.mkdir()
+        mine = write_dose_pair(folder, "mydose", peak=2.0)
+        scan = _scan(session, folder)
+        assert scan["catalog"]["patients"] == []
+        session.execute(
+            session.prepare(
+                "import_voxelplan",
+                importer=scan["importer"],
+                selection={"patient": None, "keep_ct": True, "doses": [str(mine)]},
+            )
+        )
+        assert session.workspace.ct is ct
+        assert list(session.workspace.results) == ["mydose"]
+
     def test_keep_ct_without_a_selection_changes_nothing(self, session, dataset):
         _import(session, dataset, structures=None)
         messages = _import(session, dataset, keep_ct=True, doses=[])
