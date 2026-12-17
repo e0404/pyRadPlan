@@ -112,8 +112,10 @@ a load brings steering information without one; a failing plan or dose is report
 into the loaded data (`LOAD_NOTES_KEY`), which the commit reports. Image imports need SimpleITK
 file IO and refuse with `PreconditionError(code="not_available")` without it. The Voxelplan
 browser prototype uses the same importer with read-only WORKERFS mounts. Its protocol methods
-classify file names and sizes, scan a selected subset, check decoded allocation estimates, and
-import into the session (`_voxelplan_browser` holds the shared selection/memory policy).
+classify file names and sizes (`browser_files`: the readable files directly in the folder, and
+`nested_voxelplan`, the directories below it that hold patient-named files, which are not read), scan a
+selected subset, check decoded allocation estimates, and import into the session
+(`_voxelplan_browser` holds the shared selection/memory policy).
 The frontend owns and releases the mount on completion, failure or cancellation. DICOM import
 uses pydicom and also works under the Pyodide stand-in,
 through the browser's folder-upload operations. `load_path` reads a dose-only `.npz` as a bare dose, as

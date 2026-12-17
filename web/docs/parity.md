@@ -49,13 +49,28 @@ carries for them stay in the plan. What is still Qt-only logic is listed in
 form, which the web ports in `planModel.ts`.
 
 Voxelplan / KonRad folder import is available as a browser prototype through Load Folder
-with the Pyodide backend. As in Qt, DICOM takes priority: a folder with a `.dcm` file or a file
-with the DICOM preamble is imported as DICOM. A file checklist uses the shared filename classifier and offers
-only formats used by this import flow (reports, backups and nested folders are ignored).
-Files at least 128 MiB and all `.dij` / `.dij.info` files start unchecked. Selected files are
-mounted read-only through WORKERFS; their contents are read on demand, not uploaded or copied
-wholesale into MEMFS. CT, structures, plan/steering and optional doses/full matrices use the
-same app-layer importer as Qt. Doses, structures and full matrices require explicit selection.
+with the Pyodide backend. As in Qt, Load Folder takes both kinds into account: the Voxelplan
+files are classified by name first (the shared classifier, no bytes read), DICOM by a `.dcm` name
+or the preamble, and a folder with both asks which to import (Voxelplan / KonRad is the default;
+before, DICOM won silently). A folder with neither explains why instead of falling back
+to the DICOM warning: the backend cannot read Voxelplan folders (mock backend), Voxelplan files
+exist only in subfolders (which are named, `nested_voxelplan`, so one of them can be chosen;
+only files directly in the folder are read) or nothing was recognized. A file checklist offers
+only formats used by this import flow (reports, backups and nested folders are ignored) and lists
+the `.hed` / `.dos` files whose names give no patient (a hand-named dose and its header) in a
+group of their own, available to every patient. Files at least 128 MiB and all `.dij` / `.dij.info` files start unchecked. Selected
+files are mounted read-only through WORKERFS; their contents are read on demand, not uploaded or
+copied wholesale into MEMFS. CT, structures, plan/steering and optional doses/full matrices use
+the same app-layer importer as Qt. The import dialog lists the doses of the patient in a table
+(file, plan, type, unchecked at first, with a button that checks the nominal dose of the chosen
+plan) and, with a CT loaded, offers "Current CT" as Qt does: "Current CT (keep patient)" if a
+series has the grid of the loaded CT (`matches_ct`), with structures ("Keep current structures"),
+constraints, plan and matrix, else "Current CT (import doses only)" with a hint; a
+`grid_mismatch` of the backend is shown as a warning. The Qt-only "Add .dos files" button is a
+documented gap: a browser dialog cannot add files from elsewhere after the folder was picked, so
+only doses among the files checked in the first dialog (with their `.hed`) are listed. Load File
+of a `.pln`, `.hed` or `.dos` tells the user to use Load Folder (a browser file input yields a
+single file, not its folder). Structures, doses and full matrices require explicit selection.
 Mounted files are released after cancellation, success or failure.
 
 The prototype refuses oversized text metadata and estimates decoded array/structure memory
@@ -74,11 +89,13 @@ without materializing their payloads. An explicitly checked `.dij` can provide s
 isocenter samples without loading the complete matrix. With it unchecked, plan import may
 fall back to the plan target or lack steering. The prototype exposes fewer plan settings than
 Qt (no machine, radiation-mode or isocenter override); the mock backend does not mount files.
-Qt also routes a selected `.hed`/`.pln` to its folder; the browser directs these to Load Folder.
+Qt also routes a selected `.pln`, `.hed` or `.dos` to its folder; the browser directs these to Load Folder.
 
 Real worker regression: build the Pyodide wheels, then run `node e2e/voxelplan.mjs` in `web/`
 (set `PYTHON` to the native test interpreter). It checks defaults, cancellation/unmount,
-CT/contours, HDF5 dose, plan metadata reads and explicitly enabled full matrix import.
+CT/contours, HDF5 dose (a row of the dose table), plan metadata reads, explicitly enabled full
+matrix import, the DICOM-or-Voxelplan question, the explanation for a folder with only nested
+or unrecognized files, "Current CT" (keep patient, with a plan and doses) and its grid mismatch.
 
 ## Runtime checks behind the stubs
 

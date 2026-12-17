@@ -3,9 +3,9 @@
  * UI mode, and the window-level hooks (warnings after a run, close-while-busy prompt).
  * The Qt counterparts are named in each function.
  */
-import { BackendError, type ExportFormat, type ExportObject, type SessionState } from "../api";
+import { BackendError, type AppInfo, type Backend, type ExportFormat, type ExportObject, type SessionState } from "../api";
 import { ndarray } from "../api/codec";
-import type { BaseDataKind, BaseDataAddResult, ExportKind, ExportKindSpec, ExportSaveParams, LoadKind } from "../api/protocol/io";
+import type { BaseDataKind, BaseDataAddResult, ExportKind, ExportKindSpec, ExportSaveParams, LoadKind, VoxelplanFiles } from "../api/protocol/io";
 import { exportFormats, feature, isImageFile, loadAccept, structureFormatOf, unavailableImport } from "../components/io/capabilities";
 import { describeDownload, downloadFile } from "../components/io/download";
 import { askImportDicom, askLocalFolder } from "../components/io/DicomImportDialog";
@@ -91,8 +91,11 @@ export async function loadFile(file: File): Promise<boolean> {
   const { info, state } = useApp.getState();
   let kind: LoadKind | undefined;
   let name: string | undefined;
-  if (/\.(pln|hed)$/i.test(file.name)) {
-    await showInfo("Voxelplan / KonRad", "Use Load Folder to select this file together with its CT, structure and plan files.");
+  if (/\.(pln|hed|dos)$/i.test(file.name)) {
+    await showInfo(
+      "Voxelplan / KonRad",
+      "The browser only gets this single file. Use Load Folder and choose the folder of this file, with its CT, structure and plan files. A dose (.dos, with its .hed header) can then be added to the patient that is already loaded: select \"Current CT\" in the import dialog.",
+    );
     return false;
   }
   if (/\.dcm$/i.test(file.name)) {
@@ -226,17 +229,18 @@ export async function loadDicomFolder(files: File[]): Promise<boolean> {
   });
 }
 
+/** Most files a folder may hold for the Voxelplan classification (`browser_files` of the backend refuses more). */
+export const VOXELPLAN_MAX_FILES = 10000;
+
 /** Local Voxelplan files bypass the byte-array upload path entirely. */
-export async function loadVoxelplanFolder(files: File[]): Promise<boolean | null> {
-  const { backend, info } = useApp.getState();
-  if (!backend?.mountFiles || !backend.unmountFiles || !info?.methods?.includes("data.voxelplan_files")) return null;
-  const classified = await runIo("Checking folder file types", () => call("data.voxelplan_files", {
-    files: files.map((f) => ({ name: f.webkitRelativePath || f.name, size: f.size })),
-  }));
-  if (!classified.ok) return false;
-  if (!classified.value.files.length) return null;
-  const selected = await askVoxelplanFiles(classified.value);
+export async function loadVoxelplanFolder(files: File[], classified: VoxelplanFiles): Promise<boolean> {
+  const title = "Voxelplan / KonRad";
+  const { backend } = useApp.getState();
+  if (!backend?.mountFiles || !backend.unmountFiles) return false;
+  const selected = await askVoxelplanFiles(classified);
   if (!selected) return false;
+  // The scan compares the series of the folder with the CT of the workspace at this moment.
+  const hasCt = Boolean(useApp.getState().state?.has.ct);
   let directory: string | null = null;
   try {
     const scan = await runIo("Scanning Voxelplan headers", async () => {
@@ -245,13 +249,20 @@ export async function loadVoxelplanFolder(files: File[]): Promise<boolean | null
     });
     if (!scan.ok) return false;
     if (!scan.value.patients.length) {
-      await showWarning("Voxelplan / KonRad", "No patient found in the selected files.");
+      await showWarning(title, "No patient found in the selected files.");
       return false;
     }
     const budget = await call("data.voxelplan_memory", { memory_context: importMemoryHints() });
-    const selection = await askImportVoxelplan(scan.value, budget);
+    const selection = await askImportVoxelplan(scan.value, budget, hasCt);
     if (!selection) return false;
-    return await storeInternals.run("Importing Voxelplan", "data.import_voxelplan", { selection, memory_context: importMemoryHints() }, "data");
+    return await storeInternals.run("Importing Voxelplan", "data.import_voxelplan", { selection, memory_context: importMemoryHints() }, "data", (err) => {
+      // Structures or a plan onto a CT of another grid (the dialog only offers them if a series matches).
+      if (!(err instanceof BackendError && err.code === "grid_mismatch")) return false;
+      log("warning", `Import Voxelplan: ${err.message}`);
+      useApp.setState({ statusMessage: "Importing Voxelplan failed" });
+      void showWarning(title, err.message, "voxelplan-import-warning");
+      return true;
+    });
   } finally {
     try { await call("data.discard_voxelplan", {}); }
     finally { if (directory) await backend.unmountFiles(directory); }
@@ -273,9 +284,91 @@ export async function folderHasDicom(files: File[]): Promise<boolean> {
   return false;
 }
 
+/** Whether the backend reads Voxelplan folders: local mounts and the method that classifies the file names. */
+export function supportsVoxelplanFolders(backend: Pick<Backend, "mountFiles" | "unmountFiles"> | null | undefined, info: Pick<AppInfo, "methods"> | null | undefined): boolean {
+  return Boolean(backend?.mountFiles && backend.unmountFiles && info?.methods?.includes("data.voxelplan_files"));
+}
+
+/** What is known of the Voxelplan files of a chosen folder (from the file names only). */
+export interface VoxelplanProbe {
+  /** The backend reads Voxelplan folders at all. */
+  supported: boolean;
+  /** Classification of the files, `null` if the backend cannot or the folder has too many files to classify. */
+  files: VoxelplanFiles | null;
+  tooMany: boolean;
+}
+
+/** A Voxelplan folder has files named after a patient; a lone `.hed` / `.dos` of another name is only a dose. */
+export function hasVoxelplanData(probe: VoxelplanProbe): boolean {
+  return probe.files?.files.some((f) => f.patient !== "") ?? false;
+}
+
+/** What Load Folder does with a folder (Qt `_on_load_folder`: the kinds it matches, asking if several). */
+export type FolderRoute =
+  | { action: "voxelplan"; files: VoxelplanFiles }
+  | { action: "dicom" }
+  | { action: "ask"; files: VoxelplanFiles }
+  | { action: "none"; message: string };
+
+const IMAGE_FOLDER_NOTE = "Folders of image files (CT and binary masks) can only be imported in the desktop GUI.";
+
+/** Why a folder with neither DICOM nor Voxelplan data cannot be imported, and what to do instead. */
+export function noFolderDataMessage(probe: VoxelplanProbe): string {
+  if (!probe.supported) {
+    return `No DICOM data was found in this folder. Voxelplan / KonRad folders are not supported by this backend. ${IMAGE_FOLDER_NOTE}`;
+  }
+  if (probe.tooMany) {
+    return `No DICOM data was found in this folder, and it holds more than ${VOXELPLAN_MAX_FILES.toLocaleString("en-US")} files, too many to look for Voxelplan / KonRad data. Choose the folder of one patient.`;
+  }
+  const nested = probe.files?.nested_voxelplan ?? [];
+  if (nested.length) {
+    const folders = nested.map((name) => `"${name}"`).join(", ");
+    return `No DICOM or Voxelplan / KonRad data was found directly in this folder. Voxelplan / KonRad files were found in ${nested.length === 1 ? "the subfolder" : "the subfolders"} ${folders}. Only files directly in the chosen folder are read, so choose ${nested.length === 1 ? "that folder" : "one of these folders"} instead.`;
+  }
+  return `No DICOM series or Voxelplan / KonRad data was found in this folder. Voxelplan / KonRad files are only read directly in the chosen folder, not from subfolders. ${IMAGE_FOLDER_NOTE}`;
+}
+
+/** Decide what to do with a chosen folder. Both kinds: the user is asked; neither: no silent fallback. */
+export function folderRoute(probe: VoxelplanProbe, hasDicom: boolean): FolderRoute {
+  const voxelplan = hasVoxelplanData(probe) ? probe.files : null;
+  if (voxelplan && hasDicom) return { action: "ask", files: voxelplan };
+  if (voxelplan) return { action: "voxelplan", files: voxelplan };
+  if (hasDicom) return { action: "dicom" };
+  return { action: "none", message: noFolderDataMessage(probe) };
+}
+
+/** Classify the Voxelplan files of a folder by name (before any bytes are read); `null` if that failed. */
+async function probeVoxelplan(files: File[]): Promise<VoxelplanProbe | null> {
+  const { backend, info } = useApp.getState();
+  if (!supportsVoxelplanFolders(backend, info)) return { supported: false, files: null, tooMany: false };
+  if (files.length > VOXELPLAN_MAX_FILES) return { supported: true, files: null, tooMany: true };
+  const classified = await runIo("Checking folder file types", () => call("data.voxelplan_files", {
+    files: files.map((f) => ({ name: f.webkitRelativePath || f.name, size: f.size })),
+  }));
+  return classified.ok ? { supported: true, files: classified.value, tooMany: false } : null;
+}
+
+/** Qt `_ask_folder_kind`: Voxelplan / KonRad (default), DICOM, or `null` when cancelled. */
+export async function askFolderKind(): Promise<"voxelplan" | "dicom" | null> {
+  const answer = await messageBox({
+    title: "Load Folder",
+    icon: "question",
+    text: "This folder holds DICOM files and Voxelplan / KonRad data. Which should be imported?",
+    buttons: [
+      { id: "voxelplan", label: "Voxelplan / KonRad", primary: true },
+      { id: "dicom", label: "DICOM" },
+      { id: "cancel", label: "Cancel", reject: true },
+    ],
+    testId: "folder-kind-question",
+  });
+  return answer === "voxelplan" || answer === "dicom" ? answer : null;
+}
+
 /**
- * Explain local access before the first picker, then import the folder by the desktop's priority:
- * DICOM, else Voxelplan / KonRad (classified by file names before any bytes are read).
+ * Explain local access before the first picker, then import the folder as Qt's Load Folder does:
+ * the Voxelplan / KonRad files are classified by name first (no bytes are read), DICOM by its
+ * preamble. Both kinds ask which to import; a folder with neither explains why (no fallback to
+ * the DICOM import, whose "no DICOM data" warning is only for folders that look like DICOM).
  */
 export async function chooseAndLoadFolder(): Promise<boolean> {
   let files: File[];
@@ -289,8 +382,17 @@ export async function chooseAndLoadFolder(): Promise<boolean> {
   }
   if (!files.length) return false;
   try {
-    if (await folderHasDicom(files)) return await loadDicomFolder(files);
-    return (await loadVoxelplanFolder(files)) ?? (await loadDicomFolder(files));
+    const probe = await probeVoxelplan(files);
+    if (!probe) return false;
+    const route = folderRoute(probe, await folderHasDicom(files));
+    if (route.action === "none") {
+      await showWarning("Load Folder", route.message, "folder-none-warning");
+      return false;
+    }
+    if (route.action === "dicom") return await loadDicomFolder(files);
+    const kind = route.action === "ask" ? await askFolderKind() : "voxelplan";
+    if (!kind) return false;
+    return kind === "dicom" ? await loadDicomFolder(files) : await loadVoxelplanFolder(files, route.files);
   } catch (error) {
     reportError("Load Folder", error);
     return false;

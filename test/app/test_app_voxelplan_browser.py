@@ -51,6 +51,37 @@ def test_filter_before_reading_and_large_defaults():
     assert result["ignored"] == 4
     assert [r["index"] for r in result["files"] if r["default"]] == [0, 4]
     assert result["files"][-1]["blocked"]
+    assert result["nested_voxelplan"] == ["sub"]
+
+
+def test_nested_voxelplan_directories_are_reported_but_not_offered():
+    """Files below the folder are not rows; their directories are named, capped, no noise."""
+    names = [
+        "top/a/synth000.hed",
+        "top/a/synth000.ctx",
+        "top/a/deeper/synth105.pln",
+        "top/b/readme.txt",
+        "top/b/mine.dos",
+        "top/c/notes/IM0001.dcm",
+        "top/synth000.hed",
+        "top/../x/synth000.hed",
+    ]
+    result = browser_files([{"name": name, "size": 10} for name in names])
+    assert [row["name"] for row in result["files"]] == ["synth000.hed"]
+    assert result["ignored"] == len(names) - 1
+    # Only patient-named files count: not a lone mine.dos, a text file or a DICOM slice.
+    assert result["nested_voxelplan"] == ["a", "a/deeper"]
+
+    nothing = browser_files([{"name": "top/sub/IM0001.dcm", "size": 10}])
+    assert nothing["files"] == [] and nothing["nested_voxelplan"] == []
+    assert browser_files([{"name": "synth000.hed", "size": 10}])["nested_voxelplan"] == []
+
+    many = browser_files(
+        [{"name": f"top/p{i}/synth000.hed", "size": 10} for i in (9, 3, 7, 1, 8, 2, 5)]
+    )
+    assert many["nested_voxelplan"] == ["p1", "p2", "p3", "p5", "p7"]
+    windows = browser_files([{"name": "top\\sub\\synth000.hed", "size": 10}])
+    assert windows["nested_voxelplan"] == ["sub"]
 
 
 def test_hdf_decompressed_shape_refused_without_loading(tmp_path):
@@ -296,6 +327,7 @@ def test_browser_keep_ct_imports_plan_structures_and_dij_of_a_matching_series(tm
 
 
 def test_browser_keep_ct_refuses_structures_and_plan_for_another_grid(tmp_path):
+    """Structures and a plan onto a CT of another grid raise grid_mismatch, doses do not."""
     import SimpleITK as sitk
 
     from pyRadPlan.app import PreconditionError
@@ -332,6 +364,7 @@ def test_browser_keep_ct_refuses_structures_and_plan_for_another_grid(tmp_path):
 
 
 def test_browser_keep_ct_selection_is_validated_like_the_normal_import(tmp_path):
+    """A keep_ct selection may only name series, plan, structures and doses of the catalog."""
     folder = _prune(write_dataset(tmp_path))
     session = Session(auto_plan=False)
     _scan_voxelplan(session, str(folder))
@@ -380,6 +413,7 @@ def test_unknown_dose_refused(tmp_path):
 
 
 def test_keep_ct_needs_a_ct_in_the_browser(tmp_path):
+    """Importing onto the current CT needs a CT in the workspace."""
     folder = _prune(write_dataset(tmp_path))
     session = Session()
     _scan_voxelplan(session, str(folder))

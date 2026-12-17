@@ -494,3 +494,8 @@ div.indented {
 fieldset.group label.check {
   display: flex;
 }
+
+.voxelplan-dose-table {
+  max-height: 190px;
+  overflow: auto;
+}

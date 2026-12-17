@@ -145,11 +145,19 @@ In the browser (prototype)
 --------------------------
 
 Use *Load Folder*, choose a patient, and check the files to make available to the importer.
-As in the desktop GUI, a folder that also holds DICOM files is imported as DICOM.
+As in the desktop GUI, a folder that holds DICOM files as well as Voxelplan data asks which of
+the two to import. A folder with neither says why: only files directly in the chosen folder are
+read, so if the data is in subfolders the message names them and you choose one of them instead.
 Only recognized input files in that folder are offered; backups, reports and nested folders
-are ignored. Files of 128 MiB or more, and all ``.dij`` / ``.dij.info`` files, start unchecked.
-The next dialog selects the CT series, structures, plan and doses. Structures, doses and
-full dose-influence matrices require explicit selection.
+are ignored. A ``.hed`` / ``.dos`` file whose name gives no patient (a dose named by hand with
+its header) is offered with every patient. Files of 128 MiB or more, and all ``.dij`` /
+``.dij.info`` files, start unchecked.
+The next dialog selects the CT series, structures, plan and doses. The doses are listed in a
+table, unchecked at first, and only those among the files checked before are listed: a browser
+cannot add a ``.dos`` file from elsewhere, so keep it (with its ``.hed``) in the folder. With a CT
+already loaded, "Current CT" works as in the desktop GUI (see above). Structures, doses and full
+dose-influence matrices require explicit selection. *Load File* of a ``.pln``, ``.hed`` or
+``.dos`` file points to *Load Folder*, as the browser gives the dialog only that file.
 
 Files stay on your computer and are accessed read-only, on demand. Checking a ``.dij`` file
 lets the importer read its steering metadata and isocenter samples; loading the complete

@@ -8,6 +8,7 @@ from pathlib import Path
 from pyRadPlan.io.voxelplan._scan import classify_file
 
 LARGE_FILE_BYTES = 128 * 2**20
+NESTED_DIRECTORY_LIMIT = 5
 FALLBACK_IMPORT_BUDGET_BYTES = 1024 * 2**20
 WASM_LIMIT_BYTES = 2**32 - 65536
 TEXT_LIMIT_BYTES = 8 * 2**20
@@ -44,16 +45,29 @@ def _readable_info(filename: str) -> dict | None:
 
 
 def browser_files(files: list[dict]) -> dict:
-    """Classify names and sizes without opening any file; ignore nested directories."""
+    """Classify names and sizes without opening any file; ignore nested directories.
+
+    Returns ``files`` (the readable files directly in the folder, each with the ``patient`` its
+    name gives: empty for a ``.hed`` / ``.dos`` of any other name, which belongs to no patient and
+    is offered with every one), ``ignored`` (the number of other files), ``large_bytes`` and
+    ``nested_voxelplan``: up to :data:`NESTED_DIRECTORY_LIMIT` directories below the folder
+    (``"sub"``, ``"sub/deeper"``) that hold files named like a patient's, which are not read, so
+    that a frontend can point at the folder to choose instead.
+    """
     rows = []
+    nested: set[str] = set()
     if len(files) > 10000:
         raise ValueError("Choose a smaller folder (at most 10,000 files).")
     for index, file in enumerate(files):
         name = str(file["name"]).replace("\\", "/")
         parts = name.split("/")
-        if len(parts) > 2 or any(p in ("", ".", "..") for p in parts):
+        if any(p in ("", ".", "..") for p in parts):
             continue
         info = _readable_info(parts[-1])
+        if len(parts) > 2:
+            if info is not None and info["base"]:
+                nested.add("/".join(parts[1:-1]))
+            continue
         if info is None:
             continue
         size = int(file["size"])
@@ -76,6 +90,7 @@ def browser_files(files: list[dict]) -> dict:
         "files": rows,
         "ignored": len(files) - len(rows),
         "large_bytes": LARGE_FILE_BYTES,
+        "nested_voxelplan": sorted(nested)[:NESTED_DIRECTORY_LIMIT],
     }
 
 

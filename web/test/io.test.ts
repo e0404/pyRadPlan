@@ -4,13 +4,15 @@ import { MockBackend } from "../src/api/mock/mockBackend";
 import { BackendError } from "../src/api/backend";
 import { ndarray } from "../src/api/codec";
 import type { AppInfo, FileResult, SessionState } from "../src/api/protocol";
-import type { LicenseDetail, LicenseRow, SettingsResult } from "../src/api/protocol/io";
+import type { LicenseDetail, LicenseRow, SettingsResult, VoxelplanFiles } from "../src/api/protocol/io";
 import { mockCapabilities } from "../src/api/mock/io";
 import { crc32, zip } from "../src/api/mock/zip";
 import { exportBlockedReason, feature, folderImport, loadAccept, structureFormatOf, unavailableImport } from "../src/components/io/capabilities";
 import { defaultDicomSelection, seriesLabel } from "../src/components/io/DicomImportDialog";
 import { defaultExportSelection, exportSelectionProblem } from "../src/components/io/ExportDialogs";
-import { folderHasDicom, isDicomBytes } from "../src/store/ioActions";
+import { askFolderKind, folderHasDicom, folderRoute, hasVoxelplanData, isDicomBytes, noFolderDataMessage, supportsVoxelplanFolders, VOXELPLAN_MAX_FILES, loadFile, type VoxelplanProbe } from "../src/store/ioActions";
+import { useDialogs } from "../src/store/dialogStore";
+import type { ReactElement } from "react";
 import { describeDownload, downloadFile, safeFilename, type DownloadEnv } from "../src/components/io/download";
 import { buildMenus, canSave, findEntry, type MenuInput } from "../src/components/io/menuModel";
 import { baseNameOf, formatLogLine, sanitizeTag, splashPhase, statusWithFurtherResults, visibleLogs } from "../src/components/io/models";
@@ -356,7 +358,7 @@ describe("DICOM folder upload", () => {
     expect(isDicomBytes(new TextEncoder().encode("DICM"))).toBe(false);
   });
 
-  it("prefers DICOM in a folder that also holds Voxelplan files, as the desktop does", async () => {
+  it("finds DICOM by a .dcm name or the preamble, whatever else the folder holds", async () => {
     const voxelplan = [new File(["dimx 1"], "synth000.hed"), new File([new Uint8Array(64)], "synth000.ctx")];
     expect(await folderHasDicom(voxelplan)).toBe(false);
     expect(await folderHasDicom([...voxelplan, new File([dicomBytes()], "IM0001")])).toBe(true);
@@ -392,6 +394,111 @@ describe("DICOM folder upload", () => {
     await expect(backend.request("data.scan_dicom", { files: [file("notes.txt")] }, session)).rejects.toMatchObject({ code: "no_dicom" });
     await backend.request("data.scan_dicom", { files: [file("CT_jpeg_0001.dcm"), file("CT_jpeg_0002.dcm")] }, session);
     await expect(backend.request("data.import_dicom", {}, session)).rejects.toMatchObject({ code: "dicom_decoder_missing" });
+  });
+});
+
+describe("Load Folder routing", () => {
+  const row = (index: number, name: string, patient: string) => ({ index, name, size: 10, kind: name.split(".").pop() ?? "", patient, default: true, blocked: false });
+  const classified = (rows: ReturnType<typeof row>[], nested: string[] = []): VoxelplanFiles => ({ files: rows, ignored: 0, large_bytes: 128 * 2 ** 20, nested_voxelplan: nested });
+  const synth = classified([row(0, "synth000.hed", "synth"), row(1, "synth000.ctx", "synth")]);
+  const probe = (over: Partial<VoxelplanProbe> = {}): VoxelplanProbe => ({ supported: true, files: classified([]), tooMany: false, ...over });
+
+  it("imports a folder of only one kind without asking", () => {
+    expect(folderRoute(probe({ files: synth }), false)).toEqual({ action: "voxelplan", files: synth });
+    expect(folderRoute(probe(), true)).toEqual({ action: "dicom" });
+  });
+
+  it("asks which to import when a folder holds DICOM and Voxelplan data (a stray .dcm included)", () => {
+    expect(folderRoute(probe({ files: synth }), true)).toEqual({ action: "ask", files: synth });
+  });
+
+  it("does not take a lone hand-named dose for a Voxelplan folder", () => {
+    const lone = classified([row(0, "mine.dos", ""), row(1, "mine.hed", "")]);
+    expect(hasVoxelplanData(probe({ files: lone }))).toBe(false);
+    expect(folderRoute(probe({ files: lone }), false).action).toBe("none");
+    expect(folderRoute(probe({ files: lone }), true)).toEqual({ action: "dicom" });
+    expect(hasVoxelplanData(probe({ files: synth }))).toBe(true);
+    expect(hasVoxelplanData(probe({ supported: false, files: null }))).toBe(false);
+  });
+
+  it("explains a folder with neither instead of falling back to the DICOM warning", () => {
+    const route = folderRoute(probe(), false);
+    expect(route.action).toBe("none");
+    const message = route.action === "none" ? route.message : "";
+    expect(message).toMatch(/No DICOM series or Voxelplan \/ KonRad data/);
+    expect(message).toMatch(/only read directly in the chosen folder, not from subfolders/);
+    expect(message).not.toMatch(/No DICOM data was found/);
+  });
+
+  it("names the subfolders that hold Voxelplan files, to choose one of them instead", () => {
+    const one = noFolderDataMessage(probe({ files: classified([], ["patient1"]) }));
+    expect(one).toMatch(/subfolder "patient1"/);
+    expect(one).toMatch(/choose that folder instead/);
+    const several = noFolderDataMessage(probe({ files: classified([], ["a", "b/deeper"]) }));
+    expect(several).toMatch(/subfolders "a", "b\/deeper"/);
+    expect(several).toMatch(/choose one of these folders instead/);
+    expect(folderRoute(probe({ files: classified([], ["a"]) }), true)).toEqual({ action: "dicom" });
+  });
+
+  it("says that a backend without Voxelplan support has none, unless the folder is DICOM", () => {
+    const unsupported = probe({ supported: false, files: null });
+    const route = folderRoute(unsupported, false);
+    expect(route.action === "none" && route.message).toMatch(/Voxelplan \/ KonRad folders are not supported by this backend/);
+    expect(folderRoute(unsupported, true)).toEqual({ action: "dicom" });
+  });
+
+  it("does not classify a folder with too many files, which can still be DICOM", () => {
+    const tooMany = probe({ files: null, tooMany: true });
+    const route = folderRoute(tooMany, false);
+    expect(route.action === "none" && route.message).toContain(VOXELPLAN_MAX_FILES.toLocaleString("en-US"));
+    expect(folderRoute(tooMany, true)).toEqual({ action: "dicom" });
+  });
+
+  /** The message box on top of the dialog stack, and a way to click one of its buttons. */
+  const topBox = () => {
+    const entry = useDialogs.getState().stack.at(-1);
+    expect(entry).toBeDefined();
+    return (entry!.render() as ReactElement<{ title: string; text: string; buttons?: { id: string; label: string; primary?: boolean; reject?: boolean }[]; close: (id: string) => void }>).props;
+  };
+
+  it("asks like Qt: Voxelplan / KonRad is the default, DICOM the other choice, Cancel rejects", async () => {
+    const answer = askFolderKind();
+    const box = topBox();
+    expect(box.text).toMatch(/DICOM files and Voxelplan \/ KonRad data/);
+    expect(box.buttons?.map((b) => b.label)).toEqual(["Voxelplan / KonRad", "DICOM", "Cancel"]);
+    expect(box.buttons?.find((b) => b.primary)?.id).toBe("voxelplan");
+    expect(box.buttons?.find((b) => b.reject)?.id).toBe("cancel");
+    box.close("dicom");
+    expect(await answer).toBe("dicom");
+    const second = askFolderKind();
+    topBox().close("voxelplan");
+    expect(await second).toBe("voxelplan");
+    const third = askFolderKind();
+    topBox().close("cancel");
+    expect(await third).toBeNull();
+  });
+
+  it("Load File opens no import for a single .pln, .hed or .dos, in any case, and points to Load Folder", async () => {
+    for (const name of ["synth105.pln", "SYNTH000.HED", "synth105.dos"]) {
+      const loading = loadFile(new File([], name));
+      const box = topBox();
+      expect(box.title).toBe("Voxelplan / KonRad");
+      expect(box.text).toMatch(/Load Folder/);
+      if (name.endsWith(".dos")) expect(box.text).toMatch(/Current CT/);
+      box.close("ok");
+      expect(await loading).toBe(false);
+    }
+  });
+
+  it("needs local mounts and the classification method", () => {
+    const mount = { mountFiles: async () => "/d", unmountFiles: async () => undefined };
+    const info = { methods: ["data.scan_dicom", "data.voxelplan_files"] };
+    expect(supportsVoxelplanFolders(mount, info)).toBe(true);
+    expect(supportsVoxelplanFolders({}, info)).toBe(false);
+    expect(supportsVoxelplanFolders({ mountFiles: mount.mountFiles }, info)).toBe(false);
+    expect(supportsVoxelplanFolders(mount, { methods: ["data.scan_dicom"] })).toBe(false);
+    expect(supportsVoxelplanFolders(mount, {})).toBe(false);
+    expect(supportsVoxelplanFolders(null, info)).toBe(false);
   });
 });
 
