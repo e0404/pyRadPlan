@@ -80,19 +80,34 @@ def outcome_histories(opt_info: dict) -> dict[str, list[float]]:
     """Return each outcome objective's prediction at every solver iterate, the start first.
 
     Outcome objectives record every evaluation, line-search trials included; the solver's
-    ``iterate_evaluations`` (ipax) picks those of the iterates. Without it every evaluation
-    is returned.
+    ``iterate_evaluations`` (ipax) picks those of the iterates. A robust objective records
+    one entry per scenario and evaluation, of which the first is taken. Without the
+    solver's indices, or when the counts do not fit, every evaluation is returned.
     """
-    iterates = (opt_info.get("result_info") or {}).get("iterate_evaluations")
+    info = opt_info.get("result_info") or {}
+    iterates = info.get("iterate_evaluations")
+    evaluations = info.get("num_evaluations")
     histories = {}
     for report in opt_info.get("objective_info", []):
         history = report.get("history")
         if not history:
             continue
-        if iterates:
+        if iterates is not None and evaluations and len(history) % evaluations == 0:
+            per_evaluation = len(history) // evaluations
+            history = [history[i * per_evaluation] for i in iterates if i < evaluations]
+        elif iterates is not None and not evaluations:
             history = [history[i] for i in iterates if i < len(history)]
-        histories[f"{report['voi']}/{report['objective']}"] = [float(v) for v in history]
+        if history:
+            histories[f"{report['voi']}/{report['objective']}"] = [float(v) for v in history]
     return histories
+
+
+def returned_value(opt_info: dict, history: list[float]) -> float:
+    """Value of an outcome history at the iterate the solver returned, else its last one."""
+    info = opt_info.get("result_info") or {}
+    index = info.get("returned_iterate")
+    per_iterate = len(history) == len(info.get("iterate_evaluations") or ())
+    return history[index] if per_iterate and index is not None else history[-1]
 
 
 class OptimizeMixin:
@@ -397,7 +412,7 @@ class OptimizeMixin:
         """Each objective's value on the current dose and its share of the total.
 
         Outcome models, which predict from the whole dose grid, count with their value at the
-        last iterate, 0 if they only monitor.
+        returned iterate, 0 if they only monitor.
         """
         histories = outcome_histories(opt_info)
         dose = sitk_array(self.dose)
@@ -412,8 +427,9 @@ class OptimizeMixin:
             for o in v.objectives:
                 f = 0.0
                 if isinstance(o, OutcomeObjective):
-                    last = (histories.get(f"{v.name}/{o.name}") or [0.0])[-1]
-                    f = 0.0 if o.monitor_only else float(o.priority * last)
+                    history = histories.get(f"{v.name}/{o.name}")
+                    value = returned_value(opt_info, history) if history else 0.0
+                    f = 0.0 if o.monitor_only else float(o.priority * value)
                 elif values.size:
                     # Prepared like the optimizer's copies: image references and setup-
                     # dependent objectives are evaluated on the CT grid of the dose

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import replace
-from typing import Annotated, Any, ClassVar
+from typing import Annotated, Any, ClassVar, Optional
 
 import array_api_compat
 import numpy as np
@@ -83,6 +83,7 @@ class OptimizerIpax(NonLinearOptimizer):
         self.return_last_iterate = False
         self._num_evaluations = 0
         self._iterate_evaluations: list[int] = []
+        self._iterate_objectives: list[float] = []
         self._last_iterate = None
 
         # Linear solver options, used only once ``linsolve="auto"`` picks the
@@ -172,6 +173,7 @@ class OptimizerIpax(NonLinearOptimizer):
         # then holds the accepted trial) right before this callback, so the iterate's
         # evaluation is the latest one.
         self._iterate_evaluations.append(self._num_evaluations - 1)
+        self._iterate_objectives.append(float(record.objective))
         if self.return_last_iterate:
             xp = array_api_compat.array_namespace(info.x)
             self._last_iterate = (xp.asarray(info.x, copy=True), float(record.objective))
@@ -188,6 +190,13 @@ class OptimizerIpax(NonLinearOptimizer):
         # _emit_status returns True to *continue*; ipax wants True to *stop*.
         cont = self._emit_status(message=f"iteration {data['iteration']}", **data)
         return not cont or self._keyboard_listener.stop_event.is_set()
+
+    def _returned_iterate(self, objective_value: float) -> Optional[int]:
+        """Index of the (latest) iterate whose objective is the returned one, None if unknown."""
+        for i in range(len(self._iterate_objectives) - 1, -1, -1):
+            if np.isclose(self._iterate_objectives[i], objective_value, rtol=1e-12, atol=0.0):
+                return i
+        return None
 
     def _solve_problem(self, x0: Array) -> tuple[Array, dict]:
         xp = array_api_compat.array_namespace(x0)
@@ -224,6 +233,7 @@ class OptimizerIpax(NonLinearOptimizer):
 
         self._num_evaluations = 0
         self._iterate_evaluations = []
+        self._iterate_objectives = []
         self._last_iterate = None
         evaluate = objective
 
@@ -258,8 +268,10 @@ class OptimizerIpax(NonLinearOptimizer):
             logger.warning("ipax did not converge (%s): %s", result.status.value, result.message)
 
         x, objective_value = result.x, float(result.objective)
+        returned_iterate = self._returned_iterate(objective_value)
         if self._last_iterate is not None and result.status not in _SUCCESS_STATES:
             x, objective_value = self._last_iterate
+            returned_iterate = len(self._iterate_objectives) - 1
         if backend_xp is not None:
             # Hand the solution back on the original compute backend/device.
             x = xp_utils.from_numpy(backend_xp, xp_utils.to_numpy(x), device=device)
@@ -270,6 +282,8 @@ class OptimizerIpax(NonLinearOptimizer):
             "objective": objective_value,
             "num_iter": max(int(result.n_iter) - 1, 0),  # ipax counts starting point
             "iterate_evaluations": list(self._iterate_evaluations),
+            "returned_iterate": returned_iterate,
+            "num_evaluations": self._num_evaluations,
             "kkt_error": float(result.kkt_error),
             "solve_time": float(result.solve_time),
         }

@@ -275,3 +275,21 @@ def test_ipax_return_last_iterate():
     assert info["status"] == "max_iter"
     assert info["objective"] == pytest.approx(reported[-1], rel=1e-12)
     assert solver.objective(x) == pytest.approx(reported[-1], rel=1e-12)
+
+
+def test_ipax_reports_the_returned_iterate_and_the_evaluation_count():
+    solver = get_solver("ipax")
+    values = []
+    x0 = build_rosenbrock_problem(solver, values)
+    solver.max_iter = 10
+    reported = []
+    solver.status_callback = lambda message="", **data: reported.append(data["objective"]) or True
+
+    _, info = solver.solve(x0)
+    assert info["num_evaluations"] == len(values)
+    assert reported[info["returned_iterate"]] == pytest.approx(info["objective"], rel=1e-12)
+
+    solver.return_last_iterate = True
+    reported.clear()
+    _, info = solver.solve(x0)
+    assert info["returned_iterate"] == len(reported) - 1

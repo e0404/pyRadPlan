@@ -319,6 +319,37 @@ def test_outcome_histories_keep_the_iterates_only():
     assert outcome_histories(opt_info) == {"NTCP_CNN/Outcome Model": [0.3, 0.9, 0.25, 0.2]}
 
 
+def test_outcome_histories_follow_the_evaluations_counted_by_the_solver():
+    from pyRadPlan.ai.agents._planning._state_optimize import outcome_histories
+
+    report = {"objective": "Outcome Model", "voi": "V", "history": [1, 10, 2, 20, 3, 30, 4, 40]}
+    # two scenarios per evaluation: the first entry of each pair
+    info = {"iterate_evaluations": [0, 2, 3], "num_evaluations": 4}
+    assert outcome_histories({"result_info": info, "objective_info": [report]}) == {
+        "V/Outcome Model": [1.0, 3.0, 4.0]
+    }
+    # counts that do not fit (extra evaluations outside the solver): nothing is picked
+    info = {"iterate_evaluations": [0, 2], "num_evaluations": 3}
+    assert outcome_histories({"result_info": info, "objective_info": [report]}) == {
+        "V/Outcome Model": [1.0, 10.0, 2.0, 20.0, 3.0, 30.0, 4.0, 40.0]
+    }
+    # no iterate at all: no history to report
+    info = {"iterate_evaluations": [], "num_evaluations": 4}
+    assert outcome_histories({"result_info": info, "objective_info": [report]}) == {}
+
+
+def test_outcome_value_is_taken_at_the_returned_iterate():
+    from pyRadPlan.ai.agents._planning._state_optimize import returned_value
+
+    history = [0.5, 0.2, 0.4]
+    info = {"iterate_evaluations": [0, 1, 2], "returned_iterate": 1}
+    assert returned_value({"result_info": info}, history) == 0.2
+    info["returned_iterate"] = None
+    assert returned_value({"result_info": info}, history) == 0.4
+    # a history that is not per iterate cannot be indexed by the iterate
+    assert returned_value({"result_info": {"returned_iterate": 1}}, history) == 0.4
+
+
 def test_protocol_normal_tissue_goal_replaces_the_implicit_one(state):
     hard = Goal(voi="NormalTissue", metric="max", op="<=", value=2.0, hard=True)
     state.protocol = Protocol(goals=[hard])
