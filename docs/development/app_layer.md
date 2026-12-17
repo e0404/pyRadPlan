@@ -107,8 +107,8 @@ a load brings steering information without one; a failing plan or dose is report
 `is_voxelplan_file(path)` is true for any existing file with a Voxelplan extension (`.pln`,
 `.hed`, `.dos`), whatever its name, which Load File routes to the import dialog, and
 `voxelplan_file_choice(path)` preselects the patient, plan, series or dose its name gives, if any;
-`folder_kind` picks the import of a folder by the priority DICOM, Voxelplan, images, and
-`folder_kinds` lists every kind it matches, for a frontend that asks). Loads put the user warnings of the importers
+`folder_kind` picks the import of a folder by how common the format is: DICOM, images, Voxelplan, and
+`folder_kinds` lists every kind it matches in that order, for a frontend that asks with the first as the default). Loads put the user warnings of the importers
 into the loaded data (`LOAD_NOTES_KEY`), which the commit reports. Image imports need SimpleITK
 file IO and refuse with `PreconditionError(code="not_available")` without it. The Voxelplan
 browser prototype uses the same importer with read-only WORKERFS mounts. Its protocol methods

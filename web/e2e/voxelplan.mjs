@@ -150,7 +150,7 @@ try {
   await tid("folder-none-warning").getByTestId("msg-ok").click();
   await pickFolder(join(output, "both"));
   await tid("folder-kind-question").waitFor();
-  assert.deepEqual(await tid("folder-kind-question").getByRole("button").allInnerTexts(), ["Voxelplan / KonRad", "DICOM", "Cancel"]);
+  assert.deepEqual(await tid("folder-kind-question").getByRole("button").allInnerTexts(), ["DICOM", "Voxelplan / KonRad", "Cancel"]);
   await tid("folder-kind-question").getByTestId("msg-cancel").click();
   await pickFolder(join(output, "both"));
   await tid("folder-kind-question").getByTestId("msg-voxelplan").click();

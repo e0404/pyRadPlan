@@ -993,7 +993,7 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
       removed with a new plan.
     - Load Folder (frontend routing, no protocol change): the Voxelplan files are classified by
       name first with `data.voxelplan_files`, DICOM by `.dcm` name or preamble. A folder with
-      both asks which to import (Voxelplan / KonRad is the default, as in Qt); with neither it
+      both asks which to import (DICOM is the default, as in Qt); with neither it
       explains why (backend without `data.voxelplan_files` or `mountFiles`, Voxelplan files only
       in subfolders (`nested_voxelplan`), or nothing recognized) instead of the DICOM warning.
       Load File of a `.pln`, `.hed` or `.dos` tells the user to use Load Folder.

@@ -3,6 +3,7 @@
 import shutil
 
 import pytest
+import SimpleITK as sitk
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QDialog, QFileDialog, QMessageBox
 from voxelplan_synthetic import (
@@ -713,26 +714,23 @@ class TestRouting:
         monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(mixed))
         asked = []
         monkeypatch.setattr(
-            WorkflowWidget, "_ask_folder_kind", lambda self: asked.append(1) or answer
+            WorkflowWidget, "_ask_folder_kind", lambda self, kinds: asked.append(kinds) or answer
         )
         widget._on_load_folder()
-        assert len(asked) == 1
+        assert asked == [["dicom", "voxelplan"]]
         assert opened == ([] if expected is None else [(expected, str(mixed))])
 
     def test_a_folder_of_one_kind_is_not_asked_about(self, widget, dataset, monkeypatch):
         opened = self._record_openers(monkeypatch)
         monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(dataset))
-        monkeypatch.setattr(WorkflowWidget, "_ask_folder_kind", lambda self: pytest.fail("asked"))
+        monkeypatch.setattr(
+            WorkflowWidget, "_ask_folder_kind", lambda self, kinds: pytest.fail("asked")
+        )
         widget._on_load_folder()
         assert opened == [("voxelplan", str(dataset))]
 
-    @pytest.mark.parametrize(
-        "label, expected",
-        [("Voxelplan / KonRad", "voxelplan"), ("DICOM", "dicom"), ("Cancel", None)],
-    )
-    def test_the_question_offers_both_kinds(self, widget, monkeypatch, label, expected):
-        seen, errors = {}, []
-
+    @staticmethod
+    def _answer_question(label, seen, errors):
         def answer():
             box = QApplication.activeModalWidget()
             try:
@@ -749,14 +747,55 @@ class TestRouting:
                 box.reject()
 
         QTimer.singleShot(0, answer)
-        assert widget._ask_folder_kind() == expected
+
+    @pytest.mark.parametrize(
+        "label, expected",
+        [("DICOM", "dicom"), ("Voxelplan / KonRad", "voxelplan"), ("Cancel", None)],
+    )
+    def test_the_question_offers_the_kinds_by_priority(self, widget, label, expected):
+        seen, errors = {}, []
+        self._answer_question(label, seen, errors)
+        assert widget._ask_folder_kind(["dicom", "voxelplan"]) == expected
         assert not errors
         assert seen["text"] == (
             "This folder holds DICOM files and Voxelplan / KonRad data. Which should be imported?"
         )
         assert seen["icon"] == QMessageBox.Icon.Question
-        assert seen["buttons"] == ["Voxelplan / KonRad", "DICOM", "Cancel"]
-        assert seen["default"] == "Voxelplan / KonRad"
+        assert seen["buttons"] == ["DICOM", "Voxelplan / KonRad", "Cancel"]
+        assert seen["default"] == "DICOM"
+
+    def test_the_question_lists_three_kinds(self, widget):
+        seen, errors = {}, []
+        self._answer_question("Image files", seen, errors)
+        assert widget._ask_folder_kind(["dicom", "images", "voxelplan"]) == "images"
+        assert not errors
+        assert seen["text"] == (
+            "This folder holds DICOM files, image files (NIfTI, NRRD, MetaImage) and "
+            "Voxelplan / KonRad data. Which should be imported?"
+        )
+        assert seen["buttons"] == ["DICOM", "Image files", "Voxelplan / KonRad", "Cancel"]
+        assert seen["default"] == "DICOM"
+
+    def test_images_and_voxelplan_ask_with_images_first(
+        self, widget, dataset, tmp_path, monkeypatch
+    ):
+        folder = tmp_path / "images_and_voxelplan"
+        shutil.copytree(dataset, folder)
+        sitk.WriteImage(sitk.Image(4, 4, 2, sitk.sitkInt16), str(folder / "extra.nii.gz"))
+        opened = self._record_openers(monkeypatch)
+        monkeypatch.setattr(
+            WorkflowWidget,
+            "_open_binary_import_dialog",
+            lambda self, directory: opened.append(("images", directory)),
+        )
+        monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(folder))
+        asked = []
+        monkeypatch.setattr(
+            WorkflowWidget, "_ask_folder_kind", lambda self, kinds: asked.append(kinds) or kinds[0]
+        )
+        widget._on_load_folder()
+        assert asked == [["images", "voxelplan"]]
+        assert opened == [("images", str(folder))]
 
     def test_load_file_opens_the_dialog_with_a_dos_file(
         self, widget, dataset, tmp_path, monkeypatch

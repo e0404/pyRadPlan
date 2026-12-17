@@ -348,15 +348,18 @@ async function probeVoxelplan(files: File[]): Promise<VoxelplanProbe | null> {
   return classified.ok ? { supported: true, files: classified.value, tooMany: false } : null;
 }
 
-/** Qt `_ask_folder_kind`: Voxelplan / KonRad (default), DICOM, or `null` when cancelled. */
+/**
+ * Qt `_ask_folder_kind`: the kinds ordered by how common the format is, so DICOM (the default)
+ * before the in-house Voxelplan / KonRad format; `null` when cancelled.
+ */
 export async function askFolderKind(): Promise<"voxelplan" | "dicom" | null> {
   const answer = await messageBox({
     title: "Load Folder",
     icon: "question",
     text: "This folder holds DICOM files and Voxelplan / KonRad data. Which should be imported?",
     buttons: [
-      { id: "voxelplan", label: "Voxelplan / KonRad", primary: true },
-      { id: "dicom", label: "DICOM" },
+      { id: "dicom", label: "DICOM", primary: true },
+      { id: "voxelplan", label: "Voxelplan / KonRad" },
       { id: "cancel", label: "Cancel", reject: true },
     ],
     testId: "folder-kind-question",

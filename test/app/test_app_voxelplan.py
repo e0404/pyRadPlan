@@ -68,7 +68,7 @@ def _import(session, folder, **selection):
 
 class TestFolderKind:
     def test_priority_order(self):
-        assert [kind for kind, _ in FOLDER_KINDS] == ["dicom", "voxelplan", "images"]
+        assert [kind for kind, _ in FOLDER_KINDS] == ["dicom", "images", "voxelplan"]
 
     def test_voxelplan(self, dataset):
         assert folder_kind(dataset) == "voxelplan"
@@ -81,7 +81,7 @@ class TestFolderKind:
             shutil.copy(path, folder / path.name)
         assert VoxelplanImporter.handles_directory(folder)
         assert folder_kind(folder) == "dicom"
-        assert folder_kinds(folder)[:2] == ["dicom", "voxelplan"]
+        assert folder_kinds(folder) == ["dicom", "voxelplan"]
         assert detect_format(folder) == "dcm"
 
     def test_kinds_lists_every_match_in_priority_order(self, dataset, tmp_path):
@@ -90,9 +90,9 @@ class TestFolderKind:
         folder = tmp_path / "mixed"
         shutil.copytree(dataset, folder)
         sitk.WriteImage(sitk.Image(4, 4, 2, sitk.sitkInt16), str(folder / "extra.nii.gz"))
-        assert folder_kinds(folder) == ["voxelplan", "images"]
+        assert folder_kinds(folder) == ["images", "voxelplan"]
         (folder / "stray.dcm").write_bytes(b"\0" * 128 + b"DICM")
-        assert folder_kinds(folder) == ["dicom", "voxelplan", "images"]
+        assert folder_kinds(folder) == ["dicom", "images", "voxelplan"]
         assert folder_kind(folder) == "dicom"
 
     def test_images(self, tmp_path):
@@ -100,11 +100,12 @@ class TestFolderKind:
         sitk.WriteImage(image, str(tmp_path / "ct.nii.gz"))
         assert folder_kind(tmp_path) == "images"
 
-    def test_voxelplan_wins_over_images(self, dataset, tmp_path):
+    def test_images_win_over_voxelplan(self, dataset, tmp_path):
         folder = tmp_path / "mixed"
         shutil.copytree(dataset, folder)
         sitk.WriteImage(sitk.Image(4, 4, 2, sitk.sitkInt16), str(folder / "extra.nii.gz"))
-        assert folder_kind(folder) == "voxelplan"
+        assert folder_kind(folder) == "images"
+        assert detect_format(folder) == "nifti"
 
     def test_none(self, tmp_path):
         assert folder_kind(tmp_path) is None

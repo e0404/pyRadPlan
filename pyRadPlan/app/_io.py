@@ -975,21 +975,23 @@ def _is_voxelplan_folder(directory: str) -> bool:
     return VoxelplanImporter.handles_directory(directory)
 
 
-#: What a folder can hold, in the order of priority: :func:`folder_kind` takes the first of
-#: the kinds a folder has (a DICOM folder may also hold image files), :func:`folder_kinds`
-#: lists them all.
+#: What a folder can hold, ordered by how common the format is: DICOM, then common image
+#: formats, then the in-house Voxelplan / KonRad format. :func:`folder_kind` takes the first
+#: of the kinds a folder has, :func:`folder_kinds` lists them all (a frontend asks which to
+#: import, offering the first).
 FOLDER_KINDS: tuple[tuple[str, Callable[[str], bool]], ...] = (
     ("dicom", _is_dicom_folder),
-    ("voxelplan", _is_voxelplan_folder),
     ("images", folder_has_images),
+    ("voxelplan", _is_voxelplan_folder),
 )
 
 
 def folder_kinds(directory: Any) -> list[str]:
     """Kinds of a patient folder: all of :data:`FOLDER_KINDS` it matches, in their order.
 
-    ``"dicom"`` is a DICOM folder, ``"voxelplan"`` a Voxelplan / KonRad folder and
-    ``"images"`` a folder of image files. A frontend may ask which of several to import.
+    ``"dicom"`` is a DICOM folder, ``"images"`` a folder of image files and ``"voxelplan"`` a
+    Voxelplan / KonRad folder. A frontend may ask which of several to import, offering the
+    first as the default.
     """
     directory = os.fspath(directory)
     return [kind for kind, matches in FOLDER_KINDS if matches(directory)]

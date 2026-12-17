@@ -461,12 +461,12 @@ describe("Load Folder routing", () => {
     return (entry!.render() as ReactElement<{ title: string; text: string; buttons?: { id: string; label: string; primary?: boolean; reject?: boolean }[]; close: (id: string) => void }>).props;
   };
 
-  it("asks like Qt: Voxelplan / KonRad is the default, DICOM the other choice, Cancel rejects", async () => {
+  it("asks like Qt: DICOM is the default (the more common format), Voxelplan / KonRad the other choice, Cancel rejects", async () => {
     const answer = askFolderKind();
     const box = topBox();
     expect(box.text).toMatch(/DICOM files and Voxelplan \/ KonRad data/);
-    expect(box.buttons?.map((b) => b.label)).toEqual(["Voxelplan / KonRad", "DICOM", "Cancel"]);
-    expect(box.buttons?.find((b) => b.primary)?.id).toBe("voxelplan");
+    expect(box.buttons?.map((b) => b.label)).toEqual(["DICOM", "Voxelplan / KonRad", "Cancel"]);
+    expect(box.buttons?.find((b) => b.primary)?.id).toBe("dicom");
     expect(box.buttons?.find((b) => b.reject)?.id).toBe("cancel");
     box.close("dicom");
     expect(await answer).toBe("dicom");

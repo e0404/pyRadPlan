@@ -51,7 +51,7 @@ form, which the web ports in `planModel.ts`.
 Voxelplan / KonRad folder import is available as a browser prototype through Load Folder
 with the Pyodide backend. As in Qt, Load Folder takes both kinds into account: the Voxelplan
 files are classified by name first (the shared classifier, no bytes read), DICOM by a `.dcm` name
-or the preamble, and a folder with both asks which to import (Voxelplan / KonRad is the default;
+or the preamble, and a folder with both asks which to import (DICOM, the more common format, is the default;
 before, DICOM won silently). A folder with neither explains why instead of falling back
 to the DICOM warning: the backend cannot read Voxelplan folders (mock backend), Voxelplan files
 exist only in subfolders (which are named, `nested_voxelplan`, so one of them can be chosen;

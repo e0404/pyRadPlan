@@ -808,8 +808,8 @@ class WorkflowWidget(WorkspaceWidget):
 
         kinds = folder_kinds(directory)
         kind = kinds[0] if kinds else None
-        if "dicom" in kinds and "voxelplan" in kinds:
-            kind = self._ask_folder_kind()
+        if len(kinds) > 1:
+            kind = self._ask_folder_kind(kinds)
             if kind is None:
                 return
         if kind == "dicom":
@@ -827,22 +827,35 @@ class WorkflowWidget(WorkspaceWidget):
                 "in subfolders.",
             )
 
-    def _ask_folder_kind(self) -> Optional[str]:
-        """Ask whether a folder with DICOM and Voxelplan data is imported as one or the other."""
+    def _ask_folder_kind(self, kinds: list[str]) -> Optional[str]:
+        """Ask which of the *kinds* of a folder to import, in their order; the first is the default.
+
+        *kinds* come from ``folder_kinds``, ordered by how common the format is.
+        """
+        labels = {"dicom": "DICOM", "images": "Image files", "voxelplan": "Voxelplan / KonRad"}
+        found = {
+            "dicom": "DICOM files",
+            "images": "image files (NIfTI, NRRD, MetaImage)",
+            "voxelplan": "Voxelplan / KonRad data",
+        }
+        names = [found[kind] for kind in kinds]
+        listed = ", ".join(names[:-1]) + " and " + names[-1]
         box = QMessageBox(
             QMessageBox.Icon.Question,
             "Load Folder",
-            "This folder holds DICOM files and Voxelplan / KonRad data. Which should be imported?",
+            f"This folder holds {listed}. Which should be imported?",
             QMessageBox.StandardButton.NoButton,
             self,
         )
-        voxelplan = box.addButton("Voxelplan / KonRad", QMessageBox.ButtonRole.AcceptRole)
-        dicom = box.addButton("DICOM", QMessageBox.ButtonRole.AcceptRole)
+        buttons = [
+            (box.addButton(labels[kind], QMessageBox.ButtonRole.AcceptRole), kind)
+            for kind in kinds
+        ]
         box.addButton(QMessageBox.StandardButton.Cancel)
-        box.setDefaultButton(voxelplan)
+        box.setDefaultButton(buttons[0][0])
         box.exec()
         clicked = box.clickedButton()
-        return "voxelplan" if clicked is voxelplan else "dicom" if clicked is dicom else None
+        return next((kind for button, kind in buttons if button is clicked), None)
 
     def _open_binary_import_dialog(self, directory: str) -> None:
         """Open the binary (CT + per-file masks) import dialog and load the choice."""

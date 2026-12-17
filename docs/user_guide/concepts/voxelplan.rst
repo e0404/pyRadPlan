@@ -94,10 +94,10 @@ assumed from the stf energies (up to 25: photons, otherwise protons) unless give
 In the desktop GUI
 ------------------
 
-*Load Folder* detects a Voxelplan / KonRad folder and opens an import dialog (a folder that
-also holds image files is imported as Voxelplan; one that also holds DICOM files asks whether to
-import DICOM or Voxelplan / KonRad). Only the files directly in the folder are read, not those
-of subfolders. File names are matched without regard to case, so exports with upper-case names
+*Load Folder* detects a Voxelplan / KonRad folder and opens an import dialog. A folder that
+also holds DICOM or image files (NIfTI, NRRD, MetaImage) asks which to import; the more common
+formats come first and DICOM, else the image files, is the default. Only the files directly in
+the folder are read, not those of subfolders. File names are matched without regard to case, so exports with upper-case names
 (``PAT000.HED``) work. *Load File* with a ``.pln``, ``.hed`` or ``.dos`` file opens the dialog
 of its folder, whatever the file is called: the patient and plan or CT series of the file are
 preselected if its name has the form ``<patient><number>.<ext>``, and a ``.dos`` file is checked
@@ -146,7 +146,7 @@ In the browser (prototype)
 
 Use *Load Folder*, choose a patient, and check the files to make available to the importer.
 As in the desktop GUI, a folder that holds DICOM files as well as Voxelplan data asks which of
-the two to import. A folder with neither says why: only files directly in the chosen folder are
+the two to import (DICOM is the default). A folder with neither says why: only files directly in the chosen folder are
 read, so if the data is in subfolders the message names them and you choose one of them instead.
 Only recognized input files in that folder are offered; backups, reports and nested folders
 are ignored. A ``.hed`` / ``.dos`` file whose name gives no patient (a dose named by hand with
