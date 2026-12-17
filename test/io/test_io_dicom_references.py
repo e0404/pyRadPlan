@@ -408,6 +408,39 @@ def test_doses_of_a_replaced_plan_are_removed_with_it(patient, plain_ct, tmp_pat
     assert junk.read_bytes() == b"not dicom"
 
 
+def test_the_frame_of_reference_of_an_rtstruct_is_checked(patient, plain_ct, tmp_path):
+    out = tmp_path / "out"
+    _full_export(patient, plain_ct, out)
+    struct_path = out / "RTSTRUCT.dcm"
+    struct = pydicom.dcmread(struct_path)
+    # As written elsewhere: the frame of reference only in the referenced sequence.
+    del struct.FrameOfReferenceUID
+    struct.ReferencedFrameOfReferenceSequence[0].FrameOfReferenceUID = "1.2.3.4"
+    struct.save_as(struct_path)
+
+    exporter = DicomExporter(out, export_ct=False, overwrite=True)
+    with pytest.raises(ForeignDicomFolderError) as err:
+        exporter.save(ct=plain_ct, result=_result())
+    assert [Path(p).name for p in err.value.files] == ["RTSTRUCT.dcm"]
+
+
+def test_removed_instances_are_reported(patient, plain_ct, tmp_path):
+    out = tmp_path / "out"
+    _full_export(patient, plain_ct, out)
+    before = _files(out)
+    exporter = DicomExporter(out, export_ct=False, overwrite=True)
+    exporter.save(ct=plain_ct, result=_result(3.0))
+    assert exporter.exported.removed_sop_uids == (
+        before["RTDOSE_physical_dose.dcm"].SOPInstanceUID,
+    )
+    DicomExporter(out, overwrite=True).save(ct=plain_ct)
+    assert exporter.exported.removed_sop_uids  # unchanged report of the earlier save
+    fresh = DicomExporter(out, overwrite=True)
+    fresh.save(ct=plain_ct)
+    assert before["CT_0001.dcm"].SOPInstanceUID not in fresh.exported.removed_sop_uids
+    assert len(fresh.exported.removed_sop_uids) == len(list(out.glob("*.dcm")))
+
+
 def test_adding_to_a_folder_of_another_study_is_refused(patient, plain_ct, tmp_path):
     pln, _, cst, stf = patient
     out = tmp_path / "out"

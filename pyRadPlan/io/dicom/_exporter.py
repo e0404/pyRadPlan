@@ -72,6 +72,7 @@ _IDENTITY_TAGS = [
     "FrameOfReferenceUID",
     "SOPInstanceUID",
     "ReferencedRTPlanSequence",
+    "ReferencedFrameOfReferenceSequence",
 ]
 
 
@@ -81,10 +82,15 @@ def _read_identity(path: str) -> Optional[dict]:
         ds = pydicom.dcmread(path, stop_before_pixels=True, specific_tags=_IDENTITY_TAGS)
     except Exception:  # noqa: BLE001 - not a readable DICOM file: neither foreign nor referencing
         return None
+    # An RTSTRUCT names its frame of reference only in ReferencedFrameOfReferenceSequence.
+    frames = {str(ds.get("FrameOfReferenceUID", ""))} | {
+        str(item.get("FrameOfReferenceUID", ""))
+        for item in ds.get("ReferencedFrameOfReferenceSequence", [])
+    }
     return {
         "modality": str(ds.get("Modality", "")),
         "study": str(ds.get("StudyInstanceUID", "")),
-        "frame": str(ds.get("FrameOfReferenceUID", "")),
+        "frames": frames - {""},
         "sop": str(ds.get("SOPInstanceUID", "")),
         "plans": [
             str(item.ReferencedSOPInstanceUID) for item in ds.get("ReferencedRTPlanSequence", [])
@@ -346,6 +352,11 @@ class DicomExporter(BaseExporter):
                 "that this export would replace or remove; pass overwrite=True to do so."
             )
         os.makedirs(directory, exist_ok=True)
+        removed = tuple(
+            identity["sop"]
+            for identity in map(_read_identity, affected)
+            if identity and identity["sop"]
+        )
         for path in affected:
             os.remove(path)
 
@@ -455,6 +466,7 @@ class DicomExporter(BaseExporter):
             structure_set_sop_uid=written_struct,
             structure_set_ct_series_uid=ct_info.get("series_uid") if written_struct else None,
             plan_sop_uid=written_plan,
+            removed_sop_uids=removed,
         )
 
     def _usable_references(self, ctx: ExportContext) -> Optional[DicomReferences]:
@@ -496,7 +508,7 @@ class DicomExporter(BaseExporter):
             if identity
             and (
                 identity["study"] not in ("", ctx.study_uid)
-                or identity["frame"] not in ("", ctx.frame_uid)
+                or bool(identity["frames"] - {ctx.frame_uid})
             )
         ]
         if foreign:

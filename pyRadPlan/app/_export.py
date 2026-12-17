@@ -487,14 +487,18 @@ def _record_export(session: Any, data: Mapping[str, Any], written: Any) -> None:
 def _committer(session: Any, choice: Mapping[str, Any], data: Mapping[str, Any]):
     """Return the commit of an export operation, computing ``(result, written)``.
 
-    An anonymized export is self-contained: it records nothing.
+    An anonymized export is self-contained: it records nothing, but the instances it removed
+    from the folder are forgotten like those of any export.
     """
-    keep = choice["kind"] == "dicom" and not choice["options"]["anonymize"]
+    dicom = choice["kind"] == "dicom"
+    keep = dicom and not choice["options"]["anonymize"]
 
     def commit(outcome: tuple[Any, Any]) -> Any:
         value, written = outcome
         if keep and written is not None:
             _record_export(session, data, written)
+        elif dicom and written is not None:
+            session.dicom_records.forget(written.removed_sop_uids)
         return value
 
     return commit

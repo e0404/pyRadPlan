@@ -321,6 +321,33 @@ def test_another_folder_references_the_ct_series_written_before(pipeline, tmp_pa
     assert struct.StudyInstanceUID == _read(ct_files[0]).StudyInstanceUID
 
 
+@pytest.mark.parametrize(
+    "parts, anonymize",
+    [
+        # The structures as SEG without the CT replace the RTSTRUCT of the folder.
+        (["cst"], False),
+        # An anonymized export records nothing, but its fresh folder removes the RTSTRUCT too.
+        (["ct", "cst"], True),
+    ],
+)
+def test_a_removed_rtstruct_is_no_longer_referenced(pipeline, tmp_path, parts, anonymize):
+    _, source = pipeline
+    session = _copy_session(source, plain_ct=True)
+    folder = tmp_path / "a"
+    _export_to(session, folder, {"kind": "dicom", "parts": ["ct", "cst"]})
+    struct_uid = _by_name(folder)["RTSTRUCT.dcm"].SOPInstanceUID
+
+    options = {"structure_format": "seg", "anonymize": anonymize}
+    _export_to(session, folder, {"kind": "dicom", "parts": parts, "options": options}, True)
+    assert "RTSTRUCT.dcm" not in _by_name(folder)
+
+    plan_folder = tmp_path / "plan"
+    _export_to(session, plan_folder, {"kind": "dicom", "parts": ["plan"]})
+    plan = _by_name(plan_folder)["RTPLAN.dcm"]
+    sequence = plan.get("ReferencedStructureSetSequence", [])
+    assert struct_uid not in [item.ReferencedSOPInstanceUID for item in sequence]
+
+
 def test_anonymized_exports_stay_self_contained(pipeline, tmp_path):
     _, source = pipeline
     for plain_ct in (False, True):

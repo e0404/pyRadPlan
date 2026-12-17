@@ -121,6 +121,9 @@ class DicomReferences:
     plan_sop_uid : str, optional
         SOP Instance UID of the RT (Ion) Plan written. Reported only; no export references an
         earlier plan.
+    removed_sop_uids : tuple of str, optional
+        SOP Instance UIDs of the files the export replaced or removed in the directory; a
+        reference to any of them is stale (reported only, never used as a reference).
     """
 
     study_uid: str
@@ -130,6 +133,7 @@ class DicomReferences:
     structure_set_sop_uid: Optional[str] = None
     structure_set_ct_series_uid: Optional[str] = None
     plan_sop_uid: Optional[str] = None
+    removed_sop_uids: tuple[str, ...] = ()
 
     def ct_info(self) -> dict:
         """Return the CT series for cross-referencing (empty if the CT was not written)."""

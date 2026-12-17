@@ -37,12 +37,33 @@ class DicomExportRecords:
     def _get(self, obj: Any) -> Optional[Any]:
         return None if obj is None else self._records.get(id(obj))
 
+    def forget(self, removed: Any) -> None:
+        """Drop the recorded instances among *removed* (SOP Instance UIDs an export deleted).
+
+        A CT series is dropped if any of its slices was removed, an RTSTRUCT if it was, so
+        that no later export references a file that no longer exists.
+        """
+        removed = set(removed)
+        if not removed:
+            return
+        for key, record in list(self._records.items()):
+            changes: dict[str, Any] = {}
+            if record.ct_series_uid and removed.intersection(record.ct_sop_uids):
+                changes.update(ct_series_uid=None, ct_sop_uids=())
+            if record.structure_set_sop_uid in removed:
+                changes.update(structure_set_sop_uid=None, structure_set_ct_series_uid=None)
+            if changes:
+                self._records[key] = replace(record, **changes)
+
     def record(self, ct: Any, cst: Any, written: Any) -> None:
         """Record what an export of *ct* and *cst* wrote (``DicomReferences``).
 
         The CT series is recorded for *ct* if the export wrote it, the RTSTRUCT for *cst* if
-        it wrote that.
+        it wrote that. Recorded instances the export removed are dropped first
+        (:meth:`forget`).
         """
+        self.forget(written.removed_sop_uids)
+        written = replace(written, removed_sop_uids=())
         if ct is not None and written.ct_series_uid:
             self._store(
                 ct,
