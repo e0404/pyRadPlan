@@ -171,8 +171,8 @@ tests-backends:
         PYRADPLAN_XP_PREFER_GPU: "false"
         PYRADPLAN_XP_PREFERRED_CPU_ARRAY_BACKEND: "${XP_BACKEND}"
     script:
-        - uv pip install -e ".[jax]" pytest pytest-timeout scikit-learn
-        - uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+        # torch through the extra, so the bounds in pyproject.toml apply (see tests.yml)
+        - uv pip install -e ".[jax,torch]" pytest pytest-timeout scikit-learn --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match
         - pytest test/core/xp_utils test/dose test/optimization/test_outcome_model.py test/optimization/test_outcome_lr.py test/test_raytracersiddon.py test/stf -q --timeout=300
 
 # The web version (web/, see web/README.md): a Vite + React frontend running pyRadPlan.app in

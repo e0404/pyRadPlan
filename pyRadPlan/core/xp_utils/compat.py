@@ -9,6 +9,7 @@ import array_api_compat
 import numpy as np
 
 from ._backends import loaded_backend
+from .jittable import torch_script
 
 
 from ._interpolation import interpnd  # noqa: F401 -- preserve the compatibility import
@@ -232,7 +233,7 @@ def _compiled_interp1d_kernel(backend: str):
         result = torch.where(above, right, result)
         return result
 
-    return torch.jit.script(_interp1d_torch_kernel)
+    return torch_script(_interp1d_torch_kernel)
 
 
 @lru_cache(maxsize=1)
