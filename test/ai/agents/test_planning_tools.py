@@ -326,6 +326,18 @@ def test_protocol_normal_tissue_goal_replaces_the_implicit_one(state):
     assert state._full_protocol().goals == [hard]
 
 
+def test_normal_tissue_goal_cannot_be_mapped_to_a_structure(state):
+    protocol = state.protocol
+    state.protocol = Protocol(goals=[Goal(voi="NormalTissue", metric="max", op="<=", value=2.0)])
+    try:
+        assert state.inspect_structures()["unmapped_protocol_names"] == []
+        with pytest.raises(PlanningError, match="is computed"):
+            state.map_structures(aliases={"NormalTissue": state.voi_names[0]})
+        assert "NormalTissue" not in state.aliases
+    finally:
+        state.protocol = protocol
+
+
 # ---- helper structures -----------------------------------------------------------------
 
 

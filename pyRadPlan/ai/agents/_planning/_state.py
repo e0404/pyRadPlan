@@ -67,8 +67,8 @@ class PlanningState(StructuresMixin, ProtocolMixin, BeamsMixin, OptimizeMixin, P
     max_beams: int = 30
     allow_couch: bool = True
     max_iter: int = 5000
-    # Every optimize runs this many iterations without stopping early, whatever max_iter and
-    # min_improvement it is given (e.g. to compare plans at equal solver effort)
+    # Every optimize runs this many iterations (fewer only if the solver converges), whatever
+    # max_iter and min_improvement it is given (e.g. to compare plans at equal solver effort)
     fixed_iterations: Optional[int] = None
     max_optimizations: int = 8
     # Blends kept as plans (each holds a CT-grid dose); pareto_front keeps none
