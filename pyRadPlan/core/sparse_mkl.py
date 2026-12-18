@@ -9,6 +9,11 @@ behaviour are unchanged for users who do not install the extra.
 The path can be switched off with ``PYRADPLAN_USE_SPARSE_MKL=false`` (environment
 variable or ``.env`` file) or at runtime with
 ``pyRadPlan.settings.sparse_mkl.enabled = False``.
+
+Inside :mod:`scipy.optimize` (the scipy solver) the products run single-threaded in
+MKL, because MKL's worker threads otherwise slow that solver down. Elsewhere MKL uses
+its default thread count. A thread count set by the user through ``MKL_NUM_THREADS``
+or ``OMP_NUM_THREADS`` is always kept.
 """
 
 from __future__ import annotations
@@ -192,6 +197,43 @@ def sparse_mkl_available() -> bool:
     return _load() is not None
 
 
+#: Environment variables through which the user chooses the MKL thread count.
+_THREAD_ENV_VARS = ("MKL_NUM_THREADS", "OMP_NUM_THREADS")
+
+
+def _user_set_threads() -> bool:
+    """Return whether the user set the MKL/OpenMP thread count explicitly."""
+    return any(os.environ.get(name, "").strip() for name in _THREAD_ENV_VARS)
+
+
+def _called_from_scipy_optimize() -> bool:
+    """Return whether the current call originates in :mod:`scipy.optimize`.
+
+    The scipy solver (L-BFGS-B) runs multi-threaded BLAS work of its own between the
+    sparse products. MKL's worker threads competing with it made that solver slower
+    than the default sparse products, while ipax, which is single-threaded between
+    products, benefits from MKL's default thread count.
+    """
+    frame = sys._getframe(1)
+    while frame is not None:
+        name = frame.f_globals.get("__name__", "")
+        if name == "scipy.optimize" or name.startswith("scipy.optimize."):
+            return True
+        frame = frame.f_back
+    return False
+
+
+def _dot(module: Any, a: Any, b: Any) -> Any:
+    """``module.dot_product_mkl(a, b)``, single-threaded inside :mod:`scipy.optimize`."""
+    if _user_set_threads() or not _called_from_scipy_optimize():
+        return module.dot_product_mkl(a, b)
+    previous = module.mkl_set_num_threads_local(1)
+    try:
+        return module.dot_product_mkl(a, b)
+    finally:
+        module.mkl_set_num_threads_local(previous)
+
+
 def _module_for(matrix: Any, vector: Any) -> Any:
     """Return the ``sparse_dot_mkl`` module if this product may use oneMKL, else ``None``."""
     if not isinstance(matrix, _SCIPY_SPARSE) or matrix.dtype not in _FLOAT_DTYPES:
@@ -222,7 +264,7 @@ def sparse_matvec(matrix: Any, vector: Any) -> Any:
     if module is None:
         return matrix @ vector
     try:
-        return module.dot_product_mkl(matrix, vector)
+        return _dot(module, matrix, vector)
     except Exception as exc:  # noqa: BLE001 - any failure falls back to the stock product
         _disable_after_failure(exc)
         return matrix @ vector
@@ -247,7 +289,7 @@ def try_sparse_vecmat(vector: Any, matrix: Any) -> Optional[Any]:
     if module is None:
         return None
     try:
-        return module.dot_product_mkl(vector, matrix)
+        return _dot(module, vector, matrix)
     except Exception as exc:  # noqa: BLE001 - any failure falls back to the stock product
         _disable_after_failure(exc)
         return None

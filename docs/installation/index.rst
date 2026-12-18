@@ -452,6 +452,10 @@ Notes:
   second copy can abort the interpreter.
 * oneMKL is not a BLAS replacement here: numpy keeps its own BLAS, and dense products are
   not affected.
+* Inside the scipy solver (``scipy.optimize``) the products run single-threaded in MKL,
+  because MKL worker threads otherwise compete with that solver and slow it down. Other
+  solvers use MKL's default thread count. A thread count set with ``MKL_NUM_THREADS`` or
+  ``OMP_NUM_THREADS`` is kept in both cases.
 
 ----
 

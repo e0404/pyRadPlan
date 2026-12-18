@@ -233,3 +233,51 @@ class TestWithMKL:
         np.testing.assert_allclose(on, off, rtol=1e-12)
         np.testing.assert_allclose(grad_on, grad_off, rtol=1e-12)
         np.testing.assert_allclose(off, matrix @ fluence, rtol=1e-12)
+
+
+class _ThreadRecorder:
+    """Fake sparse_dot_mkl that records the local thread settings it receives."""
+
+    def __init__(self):
+        self.local = []
+        self.calls = 0
+
+    def mkl_set_num_threads_local(self, n):
+        self.local.append(n)
+        return 0
+
+    def dot_product_mkl(self, a, b):
+        self.calls += 1
+        return a @ b if sp.issparse(a) else b.__rmatmul__(a)
+
+
+def _call_from_fake_scipy_optimize(fn, *args):
+    namespace = {"__name__": "scipy.optimize._fake", "fn": fn, "args": args}
+    return eval("fn(*args)", namespace)  # noqa: S307 - test helper
+
+
+def test_scipy_optimize_caller_uses_single_mkl_thread(matrix, monkeypatch):
+    monkeypatch.delenv("MKL_NUM_THREADS", raising=False)
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    rec = _ThreadRecorder()
+    w = np.ones(matrix.shape[1])
+    out = _call_from_fake_scipy_optimize(sparse_mkl._dot, rec, matrix, w)
+    np.testing.assert_array_equal(out, matrix @ w)
+    assert rec.local == [1, 0]
+
+
+def test_other_callers_keep_default_mkl_threads(matrix, monkeypatch):
+    monkeypatch.delenv("MKL_NUM_THREADS", raising=False)
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    rec = _ThreadRecorder()
+    w = np.ones(matrix.shape[1])
+    sparse_mkl._dot(rec, matrix, w)
+    assert rec.local == []
+    assert rec.calls == 1
+
+
+def test_user_thread_setting_is_kept(matrix, monkeypatch):
+    monkeypatch.setenv("MKL_NUM_THREADS", "4")
+    rec = _ThreadRecorder()
+    _call_from_fake_scipy_optimize(sparse_mkl._dot, rec, matrix, np.ones(matrix.shape[1]))
+    assert rec.local == []
