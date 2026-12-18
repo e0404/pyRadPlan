@@ -12,6 +12,7 @@ from pyRadPlan.ai.modelhub import UntrustedModelError, _resolve, trust_model
 from pyRadPlan.core.xp_utils import to_namespace, to_numpy
 from pyRadPlan.dose import calc_dose_forward, calc_dose_influence
 from pyRadPlan.dose.engines import AIBeamletEngine, DoseEngineBase
+from pyRadPlan.dose.engines._base_ai_beamlet import DoseCalcModelConfig
 from pyRadPlan.machines import load_from_name
 from pyRadPlan.scenarios import CTPhaseUncertainty, RangeUncertainty, ScenarioSet, SetupUncertainty
 
@@ -37,8 +38,15 @@ def _local_ai_models_dir(monkeypatch):
     monkeypatch.setattr(get_settings().ai, "modelhub_offline", True)
 
 
+def _model_config(**fields) -> DoseCalcModelConfig:
+    grid = {"spacing": 1.0, "lateral_range": 10.0, "depth_offset_start": 0.0, "depth_range": 10.0}
+    return DoseCalcModelConfig(grid_parameters=grid, **fields)
+
+
 def test_model_energy_is_the_spectrum_mean():
+    """By default the model gets the mean of the machine's energy spectrum."""
     engine = AIBeamletEngine()
+    engine.model_cfg = _model_config()
     engine._machine = load_from_name("protons", "Generic")
     energy = float(engine._machine.energies[10])
 
@@ -48,6 +56,23 @@ def test_model_energy_is_the_spectrum_mean():
 
     engine._machine.spectra = None
     assert engine._model_energy(energy) == energy
+
+
+def test_model_energy_is_nominal_when_the_model_declares_it():
+    """A model declaring energy_input="nominal" gets the stf energy despite a spectrum."""
+    engine = AIBeamletEngine()
+    engine.model_cfg = _model_config(energy_input="nominal")
+    engine._machine = load_from_name("protons", "Generic")
+    energy = float(engine._machine.energies[10])
+
+    assert engine._machine.spectra[energy].mean != energy
+    assert engine._model_energy(energy) == energy
+
+
+def test_model_config_refuses_an_unknown_energy_input():
+    """An energy_input other than spectrum_mean or nominal fails validation."""
+    with pytest.raises(ValueError):
+        _model_config(energy_input="mean")
 
 
 def test_AIBeamletEngine_init(test_data_protons):

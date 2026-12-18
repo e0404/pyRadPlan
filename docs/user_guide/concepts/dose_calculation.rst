@@ -297,6 +297,10 @@ model author fills them in is described under :ref:`model_repository_contract`:
    * - ``metadata.dose_calc.trained_machine``
      - Name of the machine the model was trained on. Another machine in the plan logs a
        warning; the calculation runs.
+   * - ``metadata.dose_calc.energy_input``
+     - The beamlet energy the model gets: ``"spectrum_mean"`` (default), the mean of the
+       machine's energy spectrum, or the nominal energy if the machine tabulates none;
+       ``"nominal"``, the nominal energy of the steering information.
    * - ``metadata.requirements``
      - Packages the model's code needs (``torch``, ``onnxruntime``, ...). If one is not
        installed, ``AIBeamletEngine.is_available`` reports the engine

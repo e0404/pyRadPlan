@@ -260,6 +260,43 @@ def test_ipax_iterate_evaluations_pick_one_value_per_iteration():
     assert picked == pytest.approx(reported, rel=1e-12)
 
 
+@pytest.mark.parametrize("start", [(-1.2, 1.0), (2.0, -2.0), (-4.0, 4.0), (0.9, 0.81)])
+def test_ipax_iterate_evaluations_are_at_the_iterates(monkeypatch, start):
+    """Each listed evaluation was made at the iterate ipax hands the callback.
+
+    The index relies on ipax evaluating the objective at the iterate (or serving it from
+    its cache) right before the callback; a change to that would break this test.
+    """
+    solver = get_solver("ipax")
+    points = []
+    values = []
+    build_rosenbrock_problem(solver, values)
+    rosenbrock = solver.objective
+
+    def objective(x):
+        points.append(np.array(x, copy=True))
+        return rosenbrock(x)
+
+    solver.objective = objective
+    solver.max_iter = 40
+    iterates = []
+    callback = solver._callback
+
+    def recording_callback(info):
+        iterates.append(np.array(info.x, copy=True))
+        return callback(info)
+
+    monkeypatch.setattr(solver, "_callback", recording_callback)
+
+    _, info = solver.solve(np.asarray(start))
+
+    evaluations = info["iterate_evaluations"]
+    assert len(evaluations) == len(iterates) > 1
+    assert len(points) > len(evaluations), "no rejected trials, so the test proves nothing"
+    for k, (i, x) in enumerate(zip(evaluations, iterates)):
+        np.testing.assert_array_equal(points[i], x, err_msg=f"iteration {k}")
+
+
 def test_ipax_return_last_iterate():
     """At max_iter the last iterate is returned instead of the best-KKT one."""
     solver = get_solver("ipax")

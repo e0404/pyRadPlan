@@ -4,7 +4,7 @@ import importlib.util
 import logging
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, List, Optional, Tuple
+from typing import Annotated, Any, ClassVar, List, Literal, Optional, Tuple
 
 import SimpleITK as sitk
 import numpy as np
@@ -159,6 +159,11 @@ class DoseCalcModelConfig(PyRadPlanBaseModel):
     radiation_mode: Optional[str] = None
     energy_range_mev: Optional[Tuple[float, float]] = None
     trained_machine: Optional[str] = None
+    energy_input: Literal["spectrum_mean", "nominal"] = Field(
+        default="spectrum_mean",
+        description="Beamlet energy fed to the model: the mean of the machine's energy "
+        "spectrum, if tabulated, or the nominal energy of the steering information",
+    )
 
     @field_validator("quantities")
     @classmethod
@@ -856,7 +861,10 @@ class AIBeamletEngine(PencilBeamEngineAbstract):
                 )
 
     def _model_energy(self, energy: float) -> float:
-        """Energy fed to the model: the machine spectrum's mean if tabulated, else ``energy``.
+        """Energy fed to the model, as its ``energy_input`` declares.
+
+        ``"spectrum_mean"``: the machine spectrum's mean if tabulated, else ``energy``.
+        ``"nominal"``: ``energy``.
 
         Parameters
         ----------
@@ -867,8 +875,10 @@ class AIBeamletEngine(PencilBeamEngineAbstract):
         -------
         float
             The mean energy of the machine's spectrum for ``energy``, or ``energy`` itself
-            if the machine has no spectrum for it.
+            if the model takes nominal energies or the machine has no spectrum for it.
         """
+        if self.model_cfg.energy_input == "nominal":
+            return energy
         spectra = getattr(self._machine, "spectra", None)
         if not spectra:
             return energy
