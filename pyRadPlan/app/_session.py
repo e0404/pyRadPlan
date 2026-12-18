@@ -23,6 +23,7 @@ from pyRadPlan.core import (
     observe_reports,
 )
 
+from ._export_records import DicomExportRecords
 from ._plan import DEFAULT_PLAN, build_plan, plan_summary
 from ._profiles import running_in_pyodide
 from ._sequence_view import has_sequence, sequence_view
@@ -288,6 +289,8 @@ class Session(SessionEditorsMixin):
         #: Plan the staleness refers to; a change of its sequencing settings keeps it.
         self._tracked_pln = self.workspace.pln
         self.views = ViewCache(self.workspace.get)
+        #: DICOM instances this session exported, for later exports to reference.
+        self.dicom_records = DicomExportRecords()
         self._busy: Optional[Operation] = None
         self._idle_callbacks: list[Callable[[], Any]] = []
         self._logged: set[tuple[str, str]] = set()

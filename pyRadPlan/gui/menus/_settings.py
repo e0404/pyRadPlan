@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QLabel,
     QMenu,
+    QMessageBox,
     QScrollArea,
     QTabWidget,
     QVBoxLayout,
@@ -26,7 +27,13 @@ from PySide6.QtWidgets import (
 )
 
 from pyRadPlan._settings import PyRadPlanSettings, get_settings
-from pyRadPlan.app._settings import SECTION_TITLES, apply_settings_values
+from pyRadPlan.app._settings import (
+    PERSISTED,
+    SECTION_TITLES,
+    apply_settings_values,
+    locked_reason,
+    persist_settings_values,
+)
 
 
 def _nested_model_fields(model_cls: type[BaseModel]) -> dict[str, type[BaseModel]]:
@@ -92,12 +99,19 @@ class SettingsDialog(QDialog):
         self._tabs: Optional[QTabWidget] = None
         self._general_form: Optional[ConfigFormWidget] = None
         self._sub_forms: dict[str, ConfigFormWidget] = {}
+        #: Fields shown read-only and left alone by apply(), per section.
+        self._locked: dict[str, set[str]] = {}
 
         def _sub_form(name: str) -> ConfigFormWidget:
             form = ConfigFormWidget(
                 nested[name], initial=getattr(self._settings, name).model_dump()
             )
             self._sub_forms[name] = form
+            for field in PERSISTED.get(name, ()):
+                reason = locked_reason(name, field)
+                if reason is not None:
+                    form.lock_field(field, reason)
+                    self._locked.setdefault(name, set()).add(field)
             return form
 
         if section is not None:
@@ -160,7 +174,22 @@ class SettingsDialog(QDialog):
                 type(self._settings), self._settings, self._general_form.values()
             )
         for name, form in self._sub_forms.items():
-            apply_settings_values(form.model_cls, getattr(self._settings, name), form.values())
+            target = getattr(self._settings, name)
+            values = {
+                field: value
+                for field, value in form.values().items()
+                if field not in self._locked.get(name, ())
+            }
+            changed = {f: v for f, v in values.items() if getattr(target, f) != v}
+            apply_settings_values(form.model_cls, target, values)
+            try:
+                persist_settings_values(name, changed)
+            except OSError as exc:
+                QMessageBox.warning(
+                    self,
+                    "Settings not saved",
+                    f"The change applies to this session only, it could not be saved:\n{exc}",
+                )
 
 
 class SettingsMenu(QMenu):

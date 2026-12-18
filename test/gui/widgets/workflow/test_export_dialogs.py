@@ -107,6 +107,33 @@ def test_export_dicom_writes_the_folder_and_asks_before_replacing(widget, tmp_pa
     assert asked and "already contains" in asked[0]
 
 
+def test_export_to_a_folder_of_another_study_is_refused_with_a_warning(
+    widget, tmp_path, monkeypatch
+):
+    from pyRadPlan.io.dicom import DicomExporter
+
+    dose = sitk.Cast(widget.session.workspace.ct.cube_hu, sitk.sitkFloat32) * 0.0 + 1.0
+    DicomExporter(tmp_path).save(dose=dose)
+    before = sorted(p.name for p in tmp_path.glob("*.dcm"))
+
+    monkeypatch.setattr(
+        _export_dialog.ExportDialog, "exec", lambda self: QDialog.DialogCode.Accepted
+    )
+    monkeypatch.setattr(
+        _export_dialog.ExportDialog,
+        "selection",
+        lambda self: {"kind": "dicom", "parts": ["doses"]},
+    )
+    monkeypatch.setattr(
+        _workflow_widget.QFileDialog, "getExistingDirectory", lambda *a, **k: str(tmp_path)
+    )
+    warned = []
+    monkeypatch.setattr(_workflow_widget.QMessageBox, "warning", lambda *a: warned.append(a[2]))
+    widget.export_dicom()
+    assert warned and "another study" in warned[0] and "Choose another folder" in warned[0]
+    assert sorted(p.name for p in tmp_path.glob("*.dcm")) == before
+
+
 def test_export_button_asks_for_the_kind_then_writes_a_workspace(widget, tmp_path, monkeypatch):
     from pyRadPlan import load_data
 

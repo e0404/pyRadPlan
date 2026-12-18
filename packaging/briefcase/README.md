@@ -64,7 +64,9 @@ own console and aborts the smoke test with a `UnicodeEncodeError` on a cp1252 co
 
 - **Windows:** `windows app`, run on Windows. Produces `dist/pyRadPlan-<version>.msi`, a
   per-user installer (`system_installer = false`, no admin rights) that creates a Start menu
-  entry, offers a desktop shortcut (`create_desktop_shortcut`) and launches the app from its
+  entry, offers a desktop shortcut (`create_desktop_shortcut`), offers to switch on the update
+  check (`install_option`; `scripts/post_install.bat` records the choice in the install folder
+  and the app takes it as the default of the setting) and launches the app from its
   final page (`installer_completion_launch_app`). Briefcase downloads the WiX
   toolset on first use. Without `--identity` the MSI is unsigned (Briefcase prints a warning).
 - **macOS:** `macOS app`, run on macOS. Produces `dist/pyRadPlan-<version>.dmg` for the

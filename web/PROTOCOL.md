@@ -936,7 +936,7 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
     | Method | Cost | Params | Result |
     |---|---|---|---|
     | `export.options` | read | `{}` | `{kinds: [{kind: "dicom" \| "binary" \| "workspace", label, description, available, reason, parts: [{id, label, available, reason, default, locked}], doses: [{key, label, result}], options: [{id, label, type: "bool", value, tooltip?} \| {id, label, type: "choice", value, choices: [{value, label, available, reason}]}]}]}` from the session's state. Parts: DICOM `ct`, `cst`, `plan` (RT plan of the active result), `doses` (physical and RBE-weighted doses of all results); binary `ct`, `cst` (one mask per structure), `doses`; workspace `ct` (locked), `cst`, `pln`, `dij` (steering information and dose influence), `results`. Options: DICOM `structure_format` (`rtstruct` \| `seg`), `dvh`, `anonymize`; binary `format` (`nifti` \| `nrrd` \| `meta`); workspace `format` (`hdf5` \| `pickle`) |
-    | `export.bundle` | long | `{kind, parts: string[], doses?: string[] (default: all offered), options?: {...}, basename?}` | `FileResult`: a zip (DICOM, binary) or the workspace file. `PreconditionError(code="not_available")` for an unavailable kind, part or choice, `code="no_data"` without a part to export; `ValueError` for unknown parts, doses or options |
+    | `export.bundle` | long | `{kind, parts: string[], doses?: string[] (default: all offered), options?: {...}, basename?}` | `FileResult`: a zip (DICOM, binary) or the workspace file. The DICOM zip holds one folder level: the doses of all results (`RTDOSE_<quantity>.dcm` for the active result, `RTDOSE_<result>_<quantity>.dcm` for the others, see amendment 36). `PreconditionError(code="not_available")` for an unavailable kind, part or choice, `code="no_data"` without a part to export; `ValueError` for unknown parts, doses or options |
 
     In the browser the binary kind is unavailable (no SimpleITK `WriteImage`); DICOM and
     workspace exports work.
@@ -997,3 +997,15 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
       explains why (backend without `data.voxelplan_files` or `mountFiles`, Voxelplan files only
       in subfolders (`nested_voxelplan`), or nothing recognized) instead of the DICOM warning.
       Load File of a `.pln`, `.hed` or `.dos` tells the user to use Load Folder.
+36. 2026-12-17 (export, one folder and session identifiers): **changed** the DICOM zip of
+    `export.bundle` (and the folder of the desktop export): the doses of all selected results
+    are in one folder level with the CT, structures and plan, no subfolder per result. The doses
+    of the active result keep their names (`RTDOSE_<quantity>.dcm`) and reference `RTPLAN.dcm`;
+    those of the other results are `RTDOSE_<result>_<quantity>.dcm` and reference no plan. The
+    study and frame of reference UIDs of the CT are kept on its `dicom_info` (filled where
+    missing after an export that is not anonymized), and the session remembers the CT series and
+    RTSTRUCT it wrote, so that a later bundle of the session without the CT or the structures
+    references them. No method or parameter changes. The desktop `export_path` additionally raises
+    `PreconditionError(code="foreign_folder")` (`data.files`) for an export without the CT into a
+    folder holding DICOM files of another study, and its `exists` files are those the export
+    replaces or removes.
