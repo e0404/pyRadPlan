@@ -76,38 +76,17 @@ def _dose_is_linear(dij: Any, quantity: str) -> bool:
     return RBExDose.choose_path(dij, has_effect=has_lq, strict=False) != "effect"
 
 
-def outcome_histories(opt_info: dict) -> dict[str, list[float]]:
-    """Return each outcome objective's prediction at every solver iterate, the start first.
+def outcome_values(opt_info: dict) -> dict[str, list[float]]:
+    """Each outcome model's prediction at the returned solution, keyed "<voi>/<objective>".
 
-    Outcome objectives record every evaluation, line-search trials included; the solver's
-    ``iterate_evaluations`` (ipax) picks those of the iterates. A robust objective records
-    one entry per scenario and evaluation, of which the first is taken. Without the
-    solver's indices, or when the counts do not fit, every evaluation is returned.
+    One value per objective, in the order of the VOI's objectives.
     """
-    info = opt_info.get("result_info") or {}
-    iterates = info.get("iterate_evaluations")
-    evaluations = info.get("num_evaluations")
-    histories = {}
+    values = {}
     for report in opt_info.get("objective_info", []):
-        history = report.get("history")
-        if not history:
-            continue
-        if iterates is not None and evaluations and len(history) % evaluations == 0:
-            per_evaluation = len(history) // evaluations
-            history = [history[i * per_evaluation] for i in iterates if i < evaluations]
-        elif iterates is not None and not evaluations:
-            history = [history[i] for i in iterates if i < len(history)]
-        if history:
-            histories[f"{report['voi']}/{report['objective']}"] = [float(v) for v in history]
-    return histories
-
-
-def returned_value(opt_info: dict, history: list[float]) -> float:
-    """Value of an outcome history at the iterate the solver returned, else its last one."""
-    info = opt_info.get("result_info") or {}
-    index = info.get("returned_iterate")
-    per_iterate = len(history) == len(info.get("iterate_evaluations") or ())
-    return history[index] if per_iterate and index is not None else history[-1]
+        if "value" in report:
+            key = f"{report['voi']}/{report['objective']}"
+            values.setdefault(key, []).append(float(report["value"]))
+    return values
 
 
 class OptimizeMixin:
@@ -162,7 +141,8 @@ class OptimizeMixin:
         (case_overview) below the highest target dose level; soft unless the protocol sets it.
         max_iter: ~500 to compare settings, 1000-2000 for promising plans. Stops early once
         the objective improved by less than min_improvement (relative) over 50 iterations;
-        0 disables.
+        0 disables. The host may fix the number of iterations for every run: max_iter and
+        min_improvement are then ignored, and the optimizer report gives the max_iter used.
         start_from: plan number (same beams) whose fluence the solver starts from instead of
         zero. Worth it after small changes, above all to DVH objectives (Min / Max DVH), whose
         result depends on the start: the plan changes only where the objectives ask for it
@@ -265,8 +245,6 @@ class OptimizeMixin:
         self._add_plan(
             result, quantity, cst=self.cst, objectives=self.current_objectives(), run=run
         )
-        if histories := outcome_histories(opt_info):
-            self.outcome_histories[self.plans[-1].index] = histories
         self._log(
             "optimize",
             max_iter=max_iter,
@@ -411,10 +389,10 @@ class OptimizeMixin:
     def _objective_contributions(self, apply_overlap: bool, opt_info: dict) -> list[dict]:
         """Each objective's value on the current dose and its share of the total.
 
-        Outcome models, which predict from the whole dose grid, count with their value at the
-        returned iterate, 0 if they only monitor.
+        Outcome models, which predict from the whole dose grid, count with the value the
+        optimization reports for its solution, 0 if they only monitor.
         """
-        histories = outcome_histories(opt_info)
+        outcomes = outcome_values(opt_info)
         dose = sitk_array(self.dose)
         cst = self.cst.apply_overlap_priorities() if apply_overlap else self.cst
         # As the solver sees them: one fraction for total-course references
@@ -427,9 +405,9 @@ class OptimizeMixin:
             for o in v.objectives:
                 f = 0.0
                 if isinstance(o, OutcomeObjective):
-                    history = histories.get(f"{v.name}/{o.name}")
-                    value = returned_value(opt_info, history) if history else 0.0
-                    f = 0.0 if o.monitor_only else float(o.priority * value)
+                    reported = outcomes.get(f"{v.name}/{o.name}")
+                    value = reported.pop(0) if reported else 0.0
+                    f = 0.0 if o.monitor_only else o.priority * value
                 elif values.size:
                     # Prepared like the optimizer's copies: image references and setup-
                     # dependent objectives are evaluated on the CT grid of the dose

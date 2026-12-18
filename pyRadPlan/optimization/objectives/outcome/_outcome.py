@@ -55,6 +55,7 @@ class OutcomeObjective(Objective):
     num_of_fractions: Optional[int] = Field(default=None, gt=0)
 
     _history: list[float] = PrivateAttr(default_factory=list)
+    _final: Optional[float] = PrivateAttr(default=None)
     _iteration: int = PrivateAttr(default=0)
     # VOI voxel indices on the dose grid; None when the VOI covers the whole grid.
     _dose_index: Any = PrivateAttr(default=None)
@@ -91,10 +92,26 @@ class OutcomeObjective(Objective):
         """
         return self._history
 
+    @property
+    def final_value(self) -> Optional[float]:
+        """Predicted probability at the solution the optimizer returned, None if unknown."""
+        return self._final
+
+    def take_final_evaluation(self, start: int) -> None:
+        """Make the predictions recorded from *start* on the evaluation at the solution.
+
+        They leave the history; the first one (of the first scenario) is
+        :attr:`final_value`.
+        """
+        final = self._history[start:]
+        del self._history[start:]
+        self._final = final[0] if final else None
+
     def preprocess_image_reference_parameters(self, target_grid, index_list=None) -> None:
         """Set up the dose grid; called once per optimization."""
         super().preprocess_image_reference_parameters(target_grid, index_list)
         self._history = []
+        self._final = None
         self._iteration = 0
         self._dose_n = int(np.prod(target_grid.dimensions))
         covers_grid = index_list is None or np.size(index_list) == self._dose_n
@@ -134,8 +151,11 @@ class OutcomeObjective(Objective):
         return self._from_full_grid(grad * (self.num_of_fractions or 1), dose_values, xp)
 
     def report_info(self) -> dict:
-        """Return the probability history of the last optimization."""
-        return {"history": list(self._history)} if self._history else {}
+        """Return the probability history of the last optimization and its final value."""
+        info = {"history": list(self._history)} if self._history else {}
+        if self._final is not None:
+            info["value"] = self._final
+        return info
 
     def _set_dose_grid(self, dose_grid) -> None:
         """Set up model-specific dose grid handling."""

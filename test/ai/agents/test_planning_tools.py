@@ -304,50 +304,18 @@ def test_normal_tissue_level_follows_target_floors(state):
     assert "5 mm outside the targets" in goal.source
 
 
-def test_outcome_histories_keep_the_iterates_only():
-    from pyRadPlan.ai.agents._planning._state_optimize import outcome_histories
+def test_outcome_values_keep_one_value_per_objective():
+    from pyRadPlan.ai.agents._planning._state_optimize import outcome_values
 
     opt_info = {
-        "result_info": {"iterate_evaluations": [0, 2, 3]},
         "objective_info": [
-            {"objective": "Outcome Model", "voi": "NTCP_CNN", "history": [0.3, 0.9, 0.25, 0.2]},
-            {"objective": "Squared Deviation", "voi": "PTV"},
+            {"objective": "Outcome Model", "voi": "V", "history": [0.3, 0.9], "value": 0.25},
+            {"objective": "Outcome Model", "voi": "V", "history": [0.1], "value": 0.05},
+            {"objective": "Outcome Model", "voi": "W", "history": [0.4]},
         ],
     }
-    assert outcome_histories(opt_info) == {"NTCP_CNN/Outcome Model": [0.3, 0.25, 0.2]}
-    del opt_info["result_info"]
-    assert outcome_histories(opt_info) == {"NTCP_CNN/Outcome Model": [0.3, 0.9, 0.25, 0.2]}
-
-
-def test_outcome_histories_follow_the_evaluations_counted_by_the_solver():
-    from pyRadPlan.ai.agents._planning._state_optimize import outcome_histories
-
-    report = {"objective": "Outcome Model", "voi": "V", "history": [1, 10, 2, 20, 3, 30, 4, 40]}
-    # two scenarios per evaluation: the first entry of each pair
-    info = {"iterate_evaluations": [0, 2, 3], "num_evaluations": 4}
-    assert outcome_histories({"result_info": info, "objective_info": [report]}) == {
-        "V/Outcome Model": [1.0, 3.0, 4.0]
-    }
-    # counts that do not fit (extra evaluations outside the solver): nothing is picked
-    info = {"iterate_evaluations": [0, 2], "num_evaluations": 3}
-    assert outcome_histories({"result_info": info, "objective_info": [report]}) == {
-        "V/Outcome Model": [1.0, 10.0, 2.0, 20.0, 3.0, 30.0, 4.0, 40.0]
-    }
-    # no iterate at all: no history to report
-    info = {"iterate_evaluations": [], "num_evaluations": 4}
-    assert outcome_histories({"result_info": info, "objective_info": [report]}) == {}
-
-
-def test_outcome_value_is_taken_at_the_returned_iterate():
-    from pyRadPlan.ai.agents._planning._state_optimize import returned_value
-
-    history = [0.5, 0.2, 0.4]
-    info = {"iterate_evaluations": [0, 1, 2], "returned_iterate": 1}
-    assert returned_value({"result_info": info}, history) == 0.2
-    info["returned_iterate"] = None
-    assert returned_value({"result_info": info}, history) == 0.4
-    # a history that is not per iterate cannot be indexed by the iterate
-    assert returned_value({"result_info": {"returned_iterate": 1}}, history) == 0.4
+    assert outcome_values(opt_info) == {"V/Outcome Model": [0.25, 0.05]}
+    assert outcome_values({}) == {}
 
 
 def test_protocol_normal_tissue_goal_replaces_the_implicit_one(state):

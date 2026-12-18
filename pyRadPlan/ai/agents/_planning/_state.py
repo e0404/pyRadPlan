@@ -109,9 +109,6 @@ class PlanningState(StructuresMixin, ProtocolMixin, BeamsMixin, OptimizeMixin, P
     created_helpers: list[str] = field(default_factory=list)
     plans: list[PlanRecord] = field(default_factory=list)  # every optimization and blend
     last_optimizer: Optional[dict] = None  # see optimizer_report
-    # Per plan index: each outcome objective's prediction (e.g. NTCP) at every solver iterate,
-    # the start first, keyed "<voi>/<objective>"; for hosts, not shown to the agent
-    outcome_histories: dict[int, dict[str, list[float]]] = field(default_factory=dict)
     last_pareto: Optional[dict] = None  # see pareto_front
     # set by a host (e.g. the GUI): a stop request ends the run at the next tool call
     control: Optional[ComputeControl] = None
