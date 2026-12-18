@@ -10,7 +10,7 @@ import pydicom
 import pytest
 import SimpleITK as sitk
 
-from pyRadPlan.core import Grid
+from pyRadPlan.core import Grid, resample_image
 from pyRadPlan.ct import CT, DicomInfo, resample_ct, validate_ct
 from pyRadPlan.io import load_data, load_patient, save_data
 from pyRadPlan.io._helpers import roi_interpreted_type
@@ -963,25 +963,32 @@ def test_non_axial_dose_geometry(tmp_path, direction):
                 )
 
 
+def _dose_with_margins(direction):
+    rng = np.random.default_rng(2)
+    values = np.zeros((8, 9, 10))  # (z, y, x)
+    values[2:5, 3:7, 0:4] = rng.random((3, 4, 4)) + 0.1
+    image = sitk.GetImageFromArray(values)
+    image.SetSpacing((1.5, 2.0, 2.5))
+    image.SetDirection(direction)
+    image.SetOrigin((5.0, -3.0, 12.0))
+    return image
+
+
 @pytest.mark.parametrize("direction", _DIRECTIONS.values(), ids=_DIRECTIONS.keys())
 def test_dose_is_stored_on_the_box_with_dose(tmp_path, direction):
-    dose = _oriented_dose(direction)
-    values = sitk.GetArrayFromImage(dose)  # (z, y, x) = (4, 5, 6)
-    values[0] = 0.0
-    values[:, :, 4:] = 0.0
-    values[:, 0, :] = 0.0
-    padded = sitk.GetImageFromArray(values)
-    padded.CopyInformation(dose)
+    padded = _dose_with_margins(direction)
+    values = sitk.GetArrayFromImage(padded)
     out = tmp_path / "out"
     DicomExporter(out).save(dose=padded)
 
+    # The box of the dose plus a zero voxel around it, cut at the edge of the grid (x < 0).
     ds = _read(out / "RTDOSE.dcm")
     assert (ds.BitsAllocated, ds.BitsStored, ds.HighBit) == (16, 16, 15)
-    assert (ds.NumberOfFrames, ds.Rows, ds.Columns) == (3, 4, 4)
-    for i, j, k in [(0, 0, 0), (3, 3, 2)]:
+    assert (ds.NumberOfFrames, ds.Rows, ds.Columns) == (5, 6, 5)
+    for i, j, k in [(0, 0, 0), (4, 5, 4)]:
         np.testing.assert_allclose(
             _voxel_position(ds, i, j, k),
-            padded.TransformIndexToPhysicalPoint((i, j + 1, k + 1)),
+            padded.TransformIndexToPhysicalPoint((i, j + 2, k + 1)),
             atol=1e-6,
         )
     back = sitk.Resample(
@@ -989,6 +996,30 @@ def test_dose_is_stored_on_the_box_with_dose(tmp_path, direction):
     )
     np.testing.assert_allclose(
         sitk.GetArrayFromImage(back), values, rtol=0, atol=values.max() / 65535
+    )
+
+
+def test_stored_box_interpolates_like_the_full_grid(tmp_path):
+    dose = _dose_with_margins((1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0))
+    reference = sitk.Image([30, 24, 20], sitk.sitkFloat32)
+    reference.SetSpacing((0.5, 0.75, 1.0))
+    reference.SetOrigin((5.3, -3.4, 12.2))
+    out = tmp_path / "out"
+    DicomExporter(out).save(dose=dose)
+
+    def on_reference(image):
+        return sitk.GetArrayFromImage(
+            resample_image(
+                image, interpolator=sitk.sitkLinear, target_image=reference, extrapolate=0
+            )
+        )
+
+    expected = on_reference(dose)
+    np.testing.assert_allclose(
+        on_reference(import_dose(out / "RTDOSE.dcm")),
+        expected,
+        rtol=0,
+        atol=1e-4 * expected.max(),
     )
 
 

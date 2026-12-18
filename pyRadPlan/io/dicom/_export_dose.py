@@ -39,11 +39,14 @@ def _frame_offsets(dose: sitk.Image, orientation: list) -> list:
 
 
 def _nonzero_box(pixels: np.ndarray) -> tuple[slice, slice, slice]:
-    """Index ranges ``(z, y, x)`` of the smallest box holding every nonzero voxel."""
+    """Index ranges ``(z, y, x)`` of the nonzero voxels' box, with a voxel of margin where it fits."""
     nonzero = np.nonzero(pixels)
     if not nonzero[0].size:
         return tuple(slice(0, n) for n in pixels.shape)
-    return tuple(slice(int(i.min()), int(i.max()) + 1) for i in nonzero)
+    return tuple(
+        slice(max(int(i.min()) - 1, 0), min(int(i.max()) + 2, n))
+        for i, n in zip(nonzero, pixels.shape)
+    )
 
 
 def _referenced_plan_sequence(
@@ -81,8 +84,10 @@ def export_dose(  # noqa: PLR0913 - DICOM dose attributes
     Write a dose distribution as a multi-frame DICOM RTDOSE file.
 
     The dose is stored as 16-bit integers scaled by Dose Grid Scaling, on the smallest box
-    of the dose grid that holds every voxel with a nonzero stored value. Readers treat the
-    region outside the box as zero dose, so nothing is lost.
+    of the dose grid that holds every voxel with a nonzero stored value, plus one voxel of
+    zero dose around it (where the grid has one), so that interpolating the stored dose onto
+    another grid still falls off to zero as the full grid would. Readers treat the region
+    outside the box as zero dose, so nothing is lost.
 
     Parameters
     ----------
