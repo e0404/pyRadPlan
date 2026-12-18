@@ -140,6 +140,11 @@ by appending them in brackets, e.g. ``pip install pyRadPlan[dev,gui]``.
      - torch ≥ 2.0 / cupy ≥ 13.0 / jax ≥ 0.4.35
      - Alternate array-API compute backends.  Prefer the vendor-specific install
        commands under :ref:`gpu-backends` when you need a particular CUDA build
+   * - ``[sparse-mkl]``
+     - sparse-dot-mkl ≥ 0.9.7
+     - oneMKL for the scipy sparse dose products of fluence optimization on the CPU,
+       used automatically when a oneMKL runtime is available (see
+       :ref:`sparse-mkl-backend`)
    * - ``[profiling]``
      - line_profiler ≥ 4.0
      - Running the line-profiling harnesses in ``benchmark/`` (see
@@ -406,6 +411,47 @@ GNU Octave (``oct2py``)
 
 ``oct2py`` requires Octave to be installed on your system and accessible on the
 ``PATH``.
+
+.. _sparse-mkl-backend:
+
+oneMKL sparse products (optional)
+--------------------------------
+
+The fluence optimization repeatedly multiplies the sparse dose influence matrix by the
+fluence (``A @ w``) and back-projects gradients (``g @ A``).  With the ``sparse-mkl``
+extra, pyRadPlan computes these products with oneMKL when the matrices are scipy sparse
+and the vectors are numpy arrays:
+
+.. code-block:: bash
+
+   pip install pyRadPlan[sparse-mkl]
+
+``sparse-dot-mkl`` does not install oneMKL itself.  It uses an MKL runtime
+(``libmkl_rt``) that is already installed, for example from the ``mkl`` package from pip
+or conda (``pip install mkl`` or ``conda install -c conda-forge mkl``).  With pip on
+Linux, pyRadPlan also looks for the runtime in the ``lib`` folder of the environment, so
+nothing else needs to be set.  ``MKL_RT`` can point to a specific ``libmkl_rt`` file.
+
+The path is detected automatically.  If ``sparse-dot-mkl`` or oneMKL is missing, cannot be
+loaded, or a product fails, pyRadPlan uses the default sparse products.  To switch it off
+explicitly, set ``PYRADPLAN_USE_SPARSE_MKL=false`` in the environment or in a ``.env``
+file, or at runtime:
+
+.. code-block:: python
+
+   import pyRadPlan
+
+   pyRadPlan.settings.sparse_mkl.enabled = False
+
+Notes:
+
+* The extra only affects scipy sparse products on numpy arrays.  GPU backends (cupy,
+  torch) and the other array backends are not changed.
+* oneMKL is not used when another Intel or LLVM OpenMP runtime is already loaded from a
+  different file (for example the one shipped with PyTorch on Linux), because loading a
+  second copy can abort the interpreter.
+* oneMKL is not a BLAS replacement here: numpy keeps its own BLAS, and dense products are
+  not affected.
 
 ----
 
