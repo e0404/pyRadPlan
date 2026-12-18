@@ -218,6 +218,12 @@ class ConfigFormWidget(QWidget):
         """Get the draft model instance holding the current form state."""
         return self._draft
 
+    def lock_field(self, name: str, reason: str) -> None:
+        """Show the field *name* read-only, with *reason* as its tooltip."""
+        editor = self._editors[name]
+        editor.setEnabled(False)
+        editor.setToolTip(reason)
+
     def values(self) -> dict[str, Any]:
         """Get the entries that were set initially or edited by the user.
 

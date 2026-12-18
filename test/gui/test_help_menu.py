@@ -34,6 +34,7 @@ def test_help_menu_is_last_in_menu_bar(qapp):
         "Quickstart",
         "Documentation",
         "Source Code",
+        "Check for Updates…",
         "Third-party Licenses…",
         "About pyRadPlan…",
     ]

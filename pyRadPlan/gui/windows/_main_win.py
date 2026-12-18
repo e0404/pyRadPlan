@@ -20,7 +20,6 @@ from typing import Optional
 from PySide6.QtWidgets import (
     QApplication,
     QGroupBox,
-    QHBoxLayout,
     QMainWindow,
     QMessageBox,
     QSplitter,
@@ -54,6 +53,7 @@ from pyRadPlan.gui.widgets import (
 from pyRadPlan.gui.widgets._logo_widget import LogoWidget
 from pyRadPlan.gui.widgets._ui_mode import UIMode
 from pyRadPlan.gui.widgets._info_widget import InfoWidget
+from pyRadPlan.gui.widgets._update_check import UpdateBanner, UpdateController
 from pyRadPlan.gui.windows._analysis_win import close_analysis_windows
 from pyRadPlan.gui.windows._splash_win import (
     BUILD_WINDOW_WEIGHT,
@@ -363,6 +363,9 @@ class MainWindow(QMainWindow):
         self._settings_menu = SettingsMenu(self)
         self._settings_menu.settings_applied.connect(self.apply_ui_mode_setting)
         self._help_menu = HelpMenu(self)
+        self.update_controller = UpdateController(self._update_banner, self)
+        self._help_menu.update_check_requested.connect(self.update_controller.check_now)
+        self._settings_menu.settings_applied.connect(self.update_controller.settings_changed)
         menu_bar = StartHintMenuBar(self)
         self.setMenuBar(menu_bar)
 
@@ -398,10 +401,13 @@ class MainWindow(QMainWindow):
             self._main_splitter.setStretchFactor(index, stretch)
         self._main_splitter.setSizes([560, 620, 220])
 
+        self._update_banner = UpdateBanner()
+
         central = QWidget()
-        root = QHBoxLayout(central)
+        root = QVBoxLayout(central)
         root.setContentsMargins(4, 4, 4, 4)
-        root.addWidget(self._main_splitter)
+        root.addWidget(self._update_banner)
+        root.addWidget(self._main_splitter, 1)
         self.setCentralWidget(central)
 
     @staticmethod
@@ -488,6 +494,7 @@ def launch_main_window(
     win.showMaximized()
     if splash is not None:
         splash.finish(win)
+    win.update_controller.check_on_startup()
     app.exec()
 
 
