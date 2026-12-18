@@ -737,7 +737,8 @@ def test_result_export_values_round_trip(tmp_path):
     DicomExporter(out).save(result=result)
     back = import_dose(out / "RTDOSE_physical_dose.dcm")
     ref = sitk.GetArrayFromImage(result["physical_dose"])
-    np.testing.assert_allclose(sitk.GetArrayFromImage(back), ref, rtol=1e-6, atol=1e-6)
+    # 16-bit quantization: within one step of max / (2**16 - 1).
+    np.testing.assert_allclose(sitk.GetArrayFromImage(back), ref, rtol=0, atol=ref.max() / 65535)
 
 
 def test_result_without_dose_raises(tmp_path):
@@ -831,7 +832,7 @@ def test_save_data_result_and_pln(photon_data, photon_result, tmp_path, caplog):
     assert len(list(out.glob("RTDOSE_physical_dose_beam*.dcm"))) == n_beams
     back = DicomImporter(out).load_dose()
     ref = sitk.GetArrayFromImage(photon_result["physical_dose"].values)
-    np.testing.assert_allclose(sitk.GetArrayFromImage(back), ref, atol=ref.max() * 1e-6)
+    np.testing.assert_allclose(sitk.GetArrayFromImage(back), ref, atol=ref.max() / 65535)
 
 
 def test_other_exporters_unaffected_by_result_and_pln(photon_data, tmp_path):
@@ -962,6 +963,44 @@ def test_non_axial_dose_geometry(tmp_path, direction):
                 )
 
 
+@pytest.mark.parametrize("direction", _DIRECTIONS.values(), ids=_DIRECTIONS.keys())
+def test_dose_is_stored_on_the_box_with_dose(tmp_path, direction):
+    dose = _oriented_dose(direction)
+    values = sitk.GetArrayFromImage(dose)  # (z, y, x) = (4, 5, 6)
+    values[0] = 0.0
+    values[:, :, 4:] = 0.0
+    values[:, 0, :] = 0.0
+    padded = sitk.GetImageFromArray(values)
+    padded.CopyInformation(dose)
+    out = tmp_path / "out"
+    DicomExporter(out).save(dose=padded)
+
+    ds = _read(out / "RTDOSE.dcm")
+    assert (ds.BitsAllocated, ds.BitsStored, ds.HighBit) == (16, 16, 15)
+    assert (ds.NumberOfFrames, ds.Rows, ds.Columns) == (3, 4, 4)
+    for i, j, k in [(0, 0, 0), (3, 3, 2)]:
+        np.testing.assert_allclose(
+            _voxel_position(ds, i, j, k),
+            padded.TransformIndexToPhysicalPoint((i, j + 1, k + 1)),
+            atol=1e-6,
+        )
+    back = sitk.Resample(
+        import_dose(out / "RTDOSE.dcm"), padded, sitk.Transform(), sitk.sitkNearestNeighbor, 0.0
+    )
+    np.testing.assert_allclose(
+        sitk.GetArrayFromImage(back), values, rtol=0, atol=values.max() / 65535
+    )
+
+
+def test_a_zero_dose_keeps_its_grid(tmp_path):
+    dose = sitk.Image([6, 5, 4], sitk.sitkFloat64)
+    out = tmp_path / "out"
+    DicomExporter(out).save(dose=dose)
+    ds = _read(out / "RTDOSE.dcm")
+    assert (ds.NumberOfFrames, ds.Rows, ds.Columns) == (4, 5, 6)
+    assert not ds.pixel_array.any()
+
+
 def test_flipped_dose_reimport(tmp_path):
     dose = _oriented_dose(_FLIP_Z)
     out = tmp_path / "out"
@@ -973,8 +1012,9 @@ def test_flipped_dose_reimport(tmp_path):
         dose.TransformIndexToPhysicalPoint((2, 1, 3)),
         atol=1e-6,
     )
+    values = sitk.GetArrayFromImage(dose)
     np.testing.assert_allclose(
-        sitk.GetArrayFromImage(back), sitk.GetArrayFromImage(dose), rtol=1e-6
+        sitk.GetArrayFromImage(back), values, rtol=0, atol=values.max() / 65535
     )
 
 
@@ -1036,8 +1076,10 @@ def test_dvh_sequence_matches_dvh_compute(dvh_export):
 
     out, cst, dose = dvh_export
     ds = _read(out / "RTDOSE.dcm")
-    stored = sitk.GetImageFromArray(ds.pixel_array.astype(np.float64) * float(ds.DoseGridScaling))
-    stored.CopyInformation(dose)
+    # The file holds the box with dose; the DVHs count the voxels outside it as zero dose.
+    stored = sitk.Resample(
+        import_dose(out / "RTDOSE.dcm"), dose, sitk.Transform(), sitk.sitkNearestNeighbor, 0.0
+    )
     spacing = stored.GetSpacing()
     voxel_volume = spacing[0] * spacing[1] * spacing[2] / 1000.0
 

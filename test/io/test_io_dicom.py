@@ -241,7 +241,7 @@ def test_dicom_roundtrip_dose(dicom_dir, tmp_path):
     a = sitk.GetArrayFromImage(dose)
     b = sitk.GetArrayFromImage(dose2)
     assert b.shape == a.shape
-    # uint32 quantization -> values reproduced to high precision.
+    # uint16 quantization: within 1e-4 of the maximum dose.
     assert np.allclose(a, b, atol=1e-4 * max(a.max(), 1.0))
 
 
