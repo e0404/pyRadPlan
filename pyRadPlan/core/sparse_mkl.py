@@ -11,9 +11,12 @@ variable or ``.env`` file) or at runtime with
 ``pyRadPlan.settings.sparse_mkl.enabled = False``.
 
 Inside :mod:`scipy.optimize` (the scipy solver) the products run single-threaded in
-MKL, because MKL's worker threads otherwise slow that solver down. Elsewhere MKL uses
-its default thread count. A thread count set by the user through ``MKL_NUM_THREADS``
-or ``OMP_NUM_THREADS`` is always kept.
+MKL, because MKL's worker threads otherwise slow that solver down. Products of small
+matrices (fewer than :data:`SMALL_MATRIX_NNZ` stored entries) also run single-threaded,
+because MKL's default thread count made them slower than the default sparse products
+with other solvers too. Larger matrices elsewhere use MKL's default thread count. A
+thread count set by the user through ``MKL_NUM_THREADS`` or ``OMP_NUM_THREADS`` is
+always kept.
 """
 
 from __future__ import annotations
@@ -200,6 +203,12 @@ def sparse_mkl_available() -> bool:
 #: Environment variables through which the user chooses the MKL thread count.
 _THREAD_ENV_VARS = ("MKL_NUM_THREADS", "OMP_NUM_THREADS")
 
+#: Matrices with fewer stored entries than this run single-threaded in MKL (unless the
+#: user set the thread count). Chosen between the TG119 photon Dij at 7.5 mm (about
+#: 6.0 million nonzeros), where default-threaded MKL was slower than scipy, and at
+#: 5 mm (about 19.8 million nonzeros), where it was faster with ipax.
+SMALL_MATRIX_NNZ = 10_000_000
+
 
 def _user_set_threads() -> bool:
     """Return whether the user set the MKL/OpenMP thread count explicitly."""
@@ -223,9 +232,15 @@ def _called_from_scipy_optimize() -> bool:
     return False
 
 
+def _small(a: Any, b: Any) -> bool:
+    """Return whether the sparse operand has fewer than :data:`SMALL_MATRIX_NNZ` entries."""
+    matrix = a if sp.issparse(a) else b
+    return int(matrix.nnz) < SMALL_MATRIX_NNZ
+
+
 def _dot(module: Any, a: Any, b: Any) -> Any:
-    """``module.dot_product_mkl(a, b)``, single-threaded inside :mod:`scipy.optimize`."""
-    if _user_set_threads() or not _called_from_scipy_optimize():
+    """``module.dot_product_mkl(a, b)``, single-threaded for small matrices and in scipy.optimize."""
+    if _user_set_threads() or not (_small(a, b) or _called_from_scipy_optimize()):
         return module.dot_product_mkl(a, b)
     previous = module.mkl_set_num_threads_local(1)
     try:

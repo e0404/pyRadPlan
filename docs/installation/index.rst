@@ -453,9 +453,10 @@ Notes:
 * oneMKL is not a BLAS replacement here: numpy keeps its own BLAS, and dense products are
   not affected.
 * Inside the scipy solver (``scipy.optimize``) the products run single-threaded in MKL,
-  because MKL worker threads otherwise compete with that solver and slow it down. Other
-  solvers use MKL's default thread count. A thread count set with ``MKL_NUM_THREADS`` or
-  ``OMP_NUM_THREADS`` is kept in both cases.
+  because MKL worker threads otherwise compete with that solver and slow it down.
+  Products of small matrices (fewer than 10 million stored entries) also run
+  single-threaded. Larger matrices with other solvers use MKL's default thread count.
+  A thread count set with ``MKL_NUM_THREADS`` or ``OMP_NUM_THREADS`` is kept in all cases.
 
 ----
 

@@ -271,7 +271,8 @@ def test_other_callers_keep_default_mkl_threads(matrix, monkeypatch):
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
     rec = _ThreadRecorder()
     w = np.ones(matrix.shape[1])
-    sparse_mkl._dot(rec, matrix, w)
+    large = _with_nnz(matrix, sparse_mkl.SMALL_MATRIX_NNZ)
+    sparse_mkl._dot(rec, large, w)
     assert rec.local == []
     assert rec.calls == 1
 
@@ -280,4 +281,48 @@ def test_user_thread_setting_is_kept(matrix, monkeypatch):
     monkeypatch.setenv("MKL_NUM_THREADS", "4")
     rec = _ThreadRecorder()
     _call_from_fake_scipy_optimize(sparse_mkl._dot, rec, matrix, np.ones(matrix.shape[1]))
+    assert rec.local == []
+
+
+def _with_nnz(matrix, nnz):
+    """Return a copy of matrix whose stored-entry count is reported as nnz."""
+    m = matrix.copy()
+
+    class _Counted(type(m)):
+        @property
+        def nnz(self):
+            return nnz
+
+    m.__class__ = _Counted
+    return m
+
+
+def test_small_matrix_uses_single_mkl_thread(matrix, monkeypatch):
+    monkeypatch.delenv("MKL_NUM_THREADS", raising=False)
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    rec = _ThreadRecorder()
+    small = _with_nnz(matrix, sparse_mkl.SMALL_MATRIX_NNZ - 1)
+    w = np.ones(matrix.shape[1])
+    sparse_mkl._dot(rec, small, w)
+    assert rec.local == [1, 0]
+    rec = _ThreadRecorder()
+    g = np.ones(matrix.shape[0])
+    sparse_mkl._dot(rec, g, small)  # back-projection: sparse operand second
+    assert rec.local == [1, 0]
+
+
+def test_large_matrix_keeps_default_mkl_threads(matrix, monkeypatch):
+    monkeypatch.delenv("MKL_NUM_THREADS", raising=False)
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    rec = _ThreadRecorder()
+    large = _with_nnz(matrix, sparse_mkl.SMALL_MATRIX_NNZ)
+    sparse_mkl._dot(rec, large, np.ones(matrix.shape[1]))
+    assert rec.local == []
+
+
+def test_small_matrix_keeps_user_thread_setting(matrix, monkeypatch):
+    monkeypatch.setenv("OMP_NUM_THREADS", "3")
+    rec = _ThreadRecorder()
+    small = _with_nnz(matrix, 10)
+    sparse_mkl._dot(rec, small, np.ones(matrix.shape[1]))
     assert rec.local == []
