@@ -411,6 +411,7 @@ class ArrayBackendGridResampler:
             retain_weights
             and interpolator == sitk.sitkLinear
             and not self.same_grid
+            and target_indices.shape[0] > 0
             and _has_sparse_matrices(xp)
         ):
             self._matrix = self._weight_matrix()
@@ -507,24 +508,37 @@ class ArrayBackendGridResampler:
         else:
             self._axes = tuple(nearest_axis(xp, q, size) for q, size in zip(queries, source_sizes))
 
-        indices = self.indices
-        count = indices.shape[0]
+        box = self._find_box()
+        if box is not None:
+            self._box = self._prepare_box(*box)
+
+    def _find_box(self):
+        """Bounds ``(lower, upper)`` per axis if the selection is a box in C order, else None."""
+        xp = self.xp
+        nx, ny, _ = self.target_dimensions
+        count = self.indices.shape[0]
         if count == 0:
-            return
-        voxels = (indices % nx, (indices // nx) % ny, indices // (nx * ny))
-        lower = [int(xp.min(v)) for v in voxels]
-        upper = [int(xp.max(v)) + 1 for v in voxels]
-        if int(np.prod([u - lo for lo, u in zip(lower, upper)])) != count:
-            return
+            return None
+        # In C order, a box starts at its lower and ends at its upper corner.
+        first, last = int(self.indices[0]), int(self.indices[count - 1])
+        lower = [first % nx, (first // nx) % ny, first // (nx * ny)]
+        upper = [last % nx + 1, (last // nx) % ny + 1, last // (nx * ny) + 1]
+        nbx, nby, nbz = (u - lo for lo, u in zip(lower, upper))
+        if min(nbx, nby, nbz) <= 0 or nbx * nby * nbz != count:
+            return None
         ranges = [
             xp.arange(lo, u, dtype=xp.int64, device=self.device) for lo, u in zip(lower, upper)
         ]
-        box = (
-            xp.reshape(ranges[2], (-1, 1, 1)) * ny + xp.reshape(ranges[1], (1, -1, 1))
-        ) * nx + xp.reshape(ranges[0], (1, 1, -1))
-        if not bool(xp.all(xp.reshape(box, (-1,)) == indices)):
-            return
-        self._box = self._prepare_box(lower, upper)
+        per_slab = max(1, self.chunk_size // (nbx * nby))
+        for z in range(0, nbz, per_slab):
+            stop = min(z + per_slab, nbz)
+            expected = (
+                xp.reshape(ranges[2][z:stop], (-1, 1, 1)) * ny + xp.reshape(ranges[1], (1, -1, 1))
+            ) * nx + xp.reshape(ranges[0], (1, 1, -1))
+            actual = self.indices[z * nbx * nby : stop * nbx * nby]
+            if not bool(xp.all(xp.reshape(expected, (-1,)) == actual)):
+                return None
+        return lower, upper
 
     def _prepare_box(self, lower, upper):
         """Restrict the per-axis weights to a box and plan its slabs along z."""

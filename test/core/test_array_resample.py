@@ -250,6 +250,23 @@ def test_a_box_out_of_order_is_resampled_by_voxel(xp):
     )
 
 
+def test_a_box_is_verified_slab_by_slab(xp):
+    """A box in C order is recognized, and a deviation from it in the last slab is not."""
+    values, source, target = _aligned_case(flip=False, with_nan=False)
+    indices = np.arange(target.num_voxels)
+    assert ArrayBackendGridResampler(source, target, xp.asarray(indices), chunk_size=64)._box
+    swapped = indices.copy()
+    swapped[[-1, -2]] = swapped[[-2, -1]]
+    sample = ArrayBackendGridResampler(source, target, xp.asarray(swapped), chunk_size=64)
+    assert sample._box is None
+    reverse = ArrayBackendGridResampler(source, target, xp.asarray(indices[::-1].copy()))
+    assert reverse._box is None
+    expected = ArrayBackendGridResampler(source, target, xp.asarray(indices))(xp.asarray(values))
+    np.testing.assert_allclose(
+        to_numpy(sample(xp.asarray(values))), to_numpy(expected)[swapped], rtol=1e-12, atol=1e-12
+    )
+
+
 @pytest.mark.parametrize("extrapolate", ["nearest", -2.5])
 @pytest.mark.parametrize("oblique", [False, True])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -293,3 +310,17 @@ def test_retained_weights_leave_nearest_and_integer_images_to_the_default(xp):
         source, target, indices, interpolator=sitk.sitkNearestNeighbor
     )
     np.testing.assert_array_equal(to_numpy(nearest(labels)), to_numpy(plain(labels)))
+
+
+def test_retained_weights_with_an_empty_selection(xp):
+    """An empty selection builds no weight matrix and yields an empty result."""
+    source = Grid(resolution=dict(x=1.0, y=1.0, z=1.0), dimensions=(3, 3, 3))
+    target = source.resample(dict(x=0.7, y=1.3, z=0.9))
+    values = xp.reshape(xp.arange(27, dtype=xp.float32), (3, 3, 3))
+    sample = ArrayBackendGridResampler(
+        source, target, xp.asarray([], dtype=xp.int64), retain_weights=True
+    )
+    assert sample._matrix is None
+    actual = sample(values)
+    assert actual.shape == (0,)
+    assert actual.dtype == values.dtype
