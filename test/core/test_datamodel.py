@@ -650,3 +650,8 @@ def test_fingerprint_ignores_the_order_of_extras():
     assert first == second
     assert first.fingerprint() == second.fingerprint()
     assert first.fingerprint() != WithExtras(x=1, a=3, b=2).fingerprint()
+
+
+def test_models_are_not_hashable():
+    with pytest.raises(TypeError):
+        hash(A(x=1))

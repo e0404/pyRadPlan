@@ -416,13 +416,16 @@ class PyRadPlanBaseModel(BaseModel):
         arrays by shape and values. NaN equals NaN at the same position, integer and float
         arrays with the same values are equal, and arrays of different array namespaces
         (e.g. NumPy and torch) or an array and a list are not. Private attributes are
-        ignored.
+        ignored. Models are mutable and therefore not hashable; :meth:`fingerprint` identifies
+        their content.
         """
         if self is other:
             return True
         if type(other) is not type(self):
             return False
         return _values_equal(_fields_of(self), _fields_of(other))
+
+    __hash__ = None
 
     def __ne__(self, other: Any) -> bool:
         """Negation of :meth:`__eq__`."""
