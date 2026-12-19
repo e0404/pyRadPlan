@@ -235,6 +235,9 @@ class BiologicalModel(ABC):
     def __hash__(self) -> int:
         return hash((type(self), repr(sorted(self._parameters.items()))))
 
+    def _fingerprint_content(self) -> dict[str, Any]:
+        return self._parameters
+
     def __repr__(self) -> str:
         params = ", ".join(f"{k}={v!r}" for k, v in self._parameters.items())
         return f"{type(self).__name__}({params})"
