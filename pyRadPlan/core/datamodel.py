@@ -219,10 +219,11 @@ def _feed_float(hasher: Any, tag: bytes, value: float) -> None:
 
 
 def _feed_buffer(hasher: Any, arr: np.ndarray) -> None:
+    # ascontiguousarray turns a 0-d array into shape (1,), so the shape is taken first.
+    _feed(hasher, b"a", f"{arr.dtype}|{arr.shape}".encode())
     arr = np.ascontiguousarray(arr)
     if arr.dtype.kind in "fc" and arr.size and np.isnan(arr).any():
         arr = np.where(np.isnan(arr), np.nan, arr).astype(arr.dtype, copy=False)
-    _feed(hasher, b"a", f"{arr.dtype}|{arr.shape}".encode())
     if arr.size:
         hasher.update(arr.reshape(-1).view(np.uint8))
 
@@ -292,9 +293,10 @@ def _feed_container(hasher: Any, value: Any) -> bool:
         _feed_type(hasher, type(value))
         fields = _fields_of(value)
         _feed(hasher, b"M", str(len(fields)).encode())
-        for name, item in fields.items():
+        # Sorted, so that extras set in another order hash alike.
+        for name in sorted(fields):
             _feed(hasher, b"k", name.encode())
-            _feed_value(hasher, item)
+            _feed_value(hasher, fields[name])
     elif isinstance(value, dict):
         _feed(hasher, b"D", str(len(value)).encode())
         for key in sorted(value, key=repr):

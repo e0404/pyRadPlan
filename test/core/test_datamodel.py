@@ -638,3 +638,15 @@ def test_fingerprint_of_units():
 
     assert A(x=ureg.gray).fingerprint() == A(x=ureg.gray).fingerprint()
     assert A(x=ureg.gray).fingerprint() != A(x=ureg.percent).fingerprint()
+
+
+def test_fingerprint_tells_a_scalar_array_from_a_vector():
+    assert A(x=np.array(1.0)).fingerprint() != A(x=np.array([1.0])).fingerprint()
+    assert A(x=np.array(1.0)).fingerprint() == A(x=np.array(1.0)).fingerprint()
+
+
+def test_fingerprint_ignores_the_order_of_extras():
+    first, second = WithExtras(x=1, a=2, b=3), WithExtras(x=1, b=3, a=2)
+    assert first == second
+    assert first.fingerprint() == second.fingerprint()
+    assert first.fingerprint() != WithExtras(x=1, a=3, b=2).fingerprint()
