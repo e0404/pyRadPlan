@@ -333,7 +333,7 @@ class Dij(PyRadPlanBaseModel):
         description="How the photon primary fluence entered the columns (None: unknown).",
     )
 
-    bio_model: Optional[Any] = Field(
+    bio_model: Optional[BiologicalModel] = Field(
         default=None,
         description="Biological model the alpha/beta influence matrices or the constant RBE "
         "stem from: None, a {'model': name, **parameters} dict or a BiologicalModel.",

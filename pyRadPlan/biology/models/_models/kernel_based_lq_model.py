@@ -89,19 +89,13 @@ class KernelBasedLQModel(LQModel):
     matrad_name: ClassVar[str] = "LEM"
     required_quantities = ("physical_dose", "alpha", "beta")
     possible_radiation_modes = ("protons", "helium", "carbon", "oxygen")
-    kernel_quantities = ("alpha", "beta")
+    kernel_quantities: ClassVar[tuple[str, ...]] = ("alpha", "beta")
     kernel_set_kind = "alpha_beta"
     _legacy_tissue_type: ClassVar[type[TissueProperties]] = LEMTissueProperties
 
-    def __init__(
-        self,
-        tissue_lookup: str = "exact",
-        data_model: Optional[str] = None,
-        kernel_set: Optional[str] = None,
-    ):
-        self.tissue_lookup = tissue_lookup
-        self.data_model = data_model
-        self.kernel_set = kernel_set
+    tissue_lookup: str = "exact"
+    data_model: Optional[str] = None
+    kernel_set: Optional[str] = None
 
     def evaluator(self, machine: Any, voxel_params: dict[str, Any]) -> BioModelEvaluator:
         """Create the evaluator gathering the α/β kernel columns of each voxel's tissue."""
