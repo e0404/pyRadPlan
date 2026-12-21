@@ -569,7 +569,7 @@ def test_bio_model_parameters_round_trip(qapp):
     widget._bio_params["WED"] = {"p1": 0.5}
     widget._on_apply()
     assert ws.pln.bio_model.model == "WED"
-    assert ws.pln.bio_model.p1_WED == 0.5
+    assert ws.pln.bio_model.p1 == 0.5
 
     widget._select_bio_model("none")
     assert not widget._btn_bio_config.isEnabled()

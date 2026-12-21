@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Optional, Union
 
 import numpy as np
+from pydantic import PrivateAttr, field_validator, model_validator
 from pymatreader import read_mat
 
 from pyRadPlan.core import (
@@ -113,7 +114,10 @@ class TabulatedRBEModel(LQModel):
     dose-averaging math; the per-machine pre-computation over fluence spectra happens in
     :class:`~pyRadPlan.biology.models.TabulatedSpectrumEvaluator`.
 
-    Tables are computed with NumPy: they are machine data, not per-bixel arrays.
+    Tables are computed with NumPy: they are machine data, not per-bixel arrays. They are
+    loaded on first use and kept by the model, but are not part of its fields: they take no
+    part in equality, fingerprint or serialization. A table file has to exist when the model
+    is created.
 
     Parameters
     ----------
@@ -141,24 +145,44 @@ class TabulatedRBEModel(LQModel):
 
     possible_radiation_modes = ("protons", "helium", "carbon", "oxygen")
     kernel_set_kind = "rbe_table"
-    quantities_in_table: tuple[str, ...] = ()
-    quantities_in_kernel: tuple[str, ...] = ()
-    quantity_transforms: dict[str, Optional[str]] = {}
-    table_root_key: str = "RBEtable"
+    quantities_in_table: ClassVar[tuple[str, ...]] = ()
+    quantities_in_kernel: ClassVar[tuple[str, ...]] = ()
+    quantity_transforms: ClassVar[dict[str, Optional[str]]] = {}
+    table_root_key: ClassVar[str] = "RBEtable"
 
-    def __init__(
-        self,
-        sp_table_name: str = "SPtable.mat",
-        fragments_to_include: Any = None,
-        tissue_lookup: str = "exact",
-    ):
-        self.sp_table_name = sp_table_name
-        self.tissue_lookup = tissue_lookup
-        self.fragments_to_include = (
-            None if fragments_to_include is None else np.asarray(fragments_to_include, float)
-        )
-        self._sp_table = self.load_sp_table()
-        self._q_table = self.load_quantity_table()
+    sp_table_name: str = "SPtable.mat"
+    fragments_to_include: Any = None
+    tissue_lookup: str = "exact"
+
+    _sp_table_cache: Optional[tuple[str, dict]] = PrivateAttr(default=None)
+    _q_table_cache: Optional[tuple[str, dict]] = PrivateAttr(default=None)
+
+    @field_validator("fragments_to_include")
+    @classmethod
+    def _fragments_as_array(cls, value: Any) -> Optional[np.ndarray]:
+        return None if value is None else np.asarray(value, float)
+
+    @model_validator(mode="after")
+    def _sp_table_exists(self) -> "TabulatedRBEModel":
+        _base_data_path(STOPPING_POWER_TABLE_KIND, self.sp_table_name)
+        return self
+
+    @property
+    def _sp_table(self) -> dict:
+        """Stopping power table, loaded on first use (again if ``sp_table_name`` changed)."""
+        cached = self._sp_table_cache
+        if cached is None or cached[0] != self.sp_table_name:
+            cached = self._sp_table_cache = (self.sp_table_name, self.load_sp_table())
+        return cached[1]
+
+    @property
+    def _q_table(self) -> dict:
+        """Quantity table, loaded on first use (again if ``quantity_table_name`` changed)."""
+        name = getattr(self, "quantity_table_name", None)
+        cached = self._q_table_cache
+        if cached is None or cached[0] != name:
+            cached = self._q_table_cache = (name, self.load_quantity_table())
+        return cached[1]
 
     def evaluator(self, machine: Any, voxel_params: dict[str, Any]) -> BioModelEvaluator:
         """Create the evaluator looking up the quantity table rows of each voxel's tissue."""
@@ -505,23 +529,18 @@ class TabulatedAlphaBetaModel(TabulatedRBEModel):
     required_quantities = ("fluence",)
     quantity_transforms = {"alpha": None, "beta": "sqrt"}
 
-    def __init__(
-        self,
-        quantity_table_name: str = "RBEtable_LEMI_Scholz06_AX01_BX005.mat",
-        sp_table_name: str = "SPtable.mat",
-        fragments_to_include: Any = None,
-        tissue_lookup: str = "exact",
-        data_model: Optional[str] = None,
-    ):
-        self.data_model = data_model
-        if data_model and "quantity_table_name" not in self._parameters:
-            quantity_table_name = self._table_for_data_model(data_model, quantity_table_name)
-        self.quantity_table_name = quantity_table_name
-        super().__init__(
-            sp_table_name=sp_table_name,
-            fragments_to_include=fragments_to_include,
-            tissue_lookup=tissue_lookup,
-        )
+    quantity_table_name: str = DEFAULT_QUANTITY_TABLE
+    data_model: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _resolve_quantity_table(self) -> "TabulatedAlphaBetaModel":
+        if self.data_model and "quantity_table_name" not in self.model_fields_set:
+            # Not a field set by the user, so that ``parameters`` keep what was passed.
+            self.__dict__["quantity_table_name"] = self._table_for_data_model(
+                self.data_model, self.quantity_table_name
+            )
+        _base_data_path(RBE_TABLE_KIND, self.quantity_table_name)
+        return self
 
     @classmethod
     def _table_for_data_model(cls, data_model: str, default: str) -> str:
