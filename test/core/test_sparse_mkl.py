@@ -9,7 +9,7 @@ import pytest
 import scipy.sparse as sp
 
 import pyRadPlan
-from pyRadPlan._settings import PyRadPlanSettings
+from pyRadPlan._settings import PyRadPlanSettings, SparseMklSettings
 from pyRadPlan.core import sparse_mkl
 from pyRadPlan.dij import Dij
 from pyRadPlan.quantities import Dose
@@ -73,6 +73,54 @@ def test_dot_env_disables(tmp_path, monkeypatch):
     env.write_text("PYRADPLAN_USE_SPARSE_MKL=false\n")
     monkeypatch.chdir(tmp_path)  # the nested settings read the .env of the working directory
     assert PyRadPlanSettings().sparse_mkl.enabled is False
+
+
+@pytest.fixture
+def sparse_mkl_env(monkeypatch):
+    """Start without any variable the ``sparse_mkl.enabled`` setting is read from."""
+    for name in ("PYRADPLAN_USE_SPARSE_MKL", "PYRADPLAN_SPARSE_MKL_ENABLED", "ENABLED"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_prefixed_env_var_disables(sparse_mkl_env, monkeypatch):
+    monkeypatch.setenv("PYRADPLAN_SPARSE_MKL_ENABLED", "false")
+    assert PyRadPlanSettings(_env_file=None).sparse_mkl.enabled is False
+
+
+def test_documented_env_var_wins_over_prefixed_one(sparse_mkl_env, monkeypatch):
+    monkeypatch.setenv("PYRADPLAN_USE_SPARSE_MKL", "true")
+    monkeypatch.setenv("PYRADPLAN_SPARSE_MKL_ENABLED", "false")
+    assert PyRadPlanSettings(_env_file=None).sparse_mkl.enabled is True
+
+
+def test_keyword_construction_still_works(sparse_mkl_env):
+    assert SparseMklSettings(_env_file=None, enabled=False).enabled is False
+    assert PyRadPlanSettings(_env_file=None, sparse_mkl={"enabled": False}).sparse_mkl.enabled is (
+        False
+    )
+
+
+@pytest.mark.parametrize("value", [False, True])
+def test_settings_editor_round_trip(sparse_mkl_env, value):
+    """The settings editors write the prefixed name; freshly built settings must read it."""
+    import os
+
+    from pyRadPlan.app._settings import apply_settings_values
+
+    target = SparseMklSettings(_env_file=None)
+    target.enabled = not value
+    os.environ["PYRADPLAN_USE_SPARSE_MKL"] = str(not value)
+    try:
+        apply_settings_values(SparseMklSettings, target, {"enabled": value})
+        assert target.enabled is value
+        assert os.environ["PYRADPLAN_SPARSE_MKL_ENABLED"] == str(value)
+        # the documented switch is cleared so it cannot override the editor's choice
+        assert "PYRADPLAN_USE_SPARSE_MKL" not in os.environ
+        assert SparseMklSettings(_env_file=None).enabled is value
+        assert PyRadPlanSettings(_env_file=None).sparse_mkl.enabled is value
+    finally:
+        os.environ.pop("PYRADPLAN_SPARSE_MKL_ENABLED", None)
+        os.environ.pop("PYRADPLAN_USE_SPARSE_MKL", None)
 
 
 def test_off_switch_skips_loading(monkeypatch, matrix):

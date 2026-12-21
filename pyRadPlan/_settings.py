@@ -361,7 +361,15 @@ class SparseMklSettings(_PyRadPlanBaseSettings):
 
     enabled: bool = Field(
         default=True,
-        validation_alias=AliasChoices("PYRADPLAN_USE_SPARSE_MKL", "enabled"),
+        # The documented switch comes first, so it wins when both variables are set.
+        # PYRADPLAN_SPARSE_MKL_ENABLED is the prefixed name the settings editors write
+        # (see pyRadPlan.app._settings.env_names); "enabled" keeps keyword construction
+        # working. A validation alias replaces the prefixed name, so it is listed here.
+        validation_alias=AliasChoices(
+            "PYRADPLAN_USE_SPARSE_MKL",
+            "PYRADPLAN_SPARSE_MKL_ENABLED",
+            "enabled",
+        ),
         description="Use oneMKL for scipy sparse dose products when available. "
         "Set PYRADPLAN_USE_SPARSE_MKL=false to force the default sparse products.",
     )

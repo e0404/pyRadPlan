@@ -198,6 +198,7 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | XP (Backend)… (prefer_gpu, preferred_cpu/gpu_array_backend, jit_backends) | `_settings.py:226-230`, `pyRadPlan/_settings.py:249-270` | stub (as Qt; reason from the real capabilities) | stub: numpy only, no GPU, no numba in Pyodide (show values read-only) | `app.settings` |
 | AI… (agents_model, display usage, modelhub_*) | `pyRadPlan/_settings.py:184-201` | stub (as Qt; reason from the real capabilities) | stub: AI not installed | `app.settings` |
 | GUI… (ui_mode) | `pyRadPlan/_settings.py:273-317` | verified on Pyodide | impl (frontend-held; same descriptor form) | `app.settings` |
+| Sparse Mkl… (sparse_mkl.enabled) | `pyRadPlan/_settings.py` (`SparseMklSettings`), `menus/_settings.py` | none (Qt only) | n/a: the oneMKL path needs the native `sparse-dot-mkl` package, which the browser runtime cannot install; `app.settings` leaves the section out (`SECTION_TITLES`), so the switch stays a desktop setting (`PYRADPLAN_USE_SPARSE_MKL`) | – |
 | Preferences… (tabs General / XP / AI / GUI; OK applies, red validation status) | `_settings.py:232-233,169-207` | verified on Pyodide | impl: General `base_data_path` stub (host paths), others as above | `app.settings`, `app.settings_set` |
 
 ## Help menu (`menus/_help.py`)
