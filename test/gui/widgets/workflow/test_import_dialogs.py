@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import SimpleITK as sitk
 import pytest
+from PySide6.QtCore import Qt
 
 from pyRadPlan.gui.widgets.workflow._binary_import_dialog import BinaryImportDialog
 from pyRadPlan.gui.widgets.workflow._dicom_import_dialog import DicomImportDialog
@@ -257,18 +258,18 @@ def test_merge_loaded_data_keeps_dose_as_imported_result(qapp):
     assert "physical_dose" in ws.results["imported"]
 
 
-def test_phantom_choices_list_the_shipped_tg119_as_local(qapp):
-    from pyRadPlan.gui.widgets.workflow._phantom_dialog import PhantomDialog, phantom_choices
+def test_phantom_dialog_lists_the_curated_phantoms(qapp, tmp_path, monkeypatch):
+    from pyRadPlan import settings
+    from pyRadPlan.gui.widgets.workflow._phantom_dialog import PhantomDialog
 
-    choices = phantom_choices()
-    tg119 = next(c for c in choices if c.name == "TG119")
-    assert tg119.location == "local" and tg119.label == "TG119 (local)"
-    assert tg119.tooltip == "Shipped with pyRadPlan"
-
-    dialog = PhantomDialog(choices)
+    (tmp_path / "Course.npz").write_bytes(b"")
+    monkeypatch.setattr(settings, "provided_phantoms_path", str(tmp_path))
+    dialog = PhantomDialog()
     labels = [dialog._combo.itemText(i) for i in range(dialog._combo.count())]
-    assert labels == [c.label for c in choices]
-    assert dialog.phantom() == choices[0].name
+    assert labels == ["TG119 (local)", "Course (local)"]
+    tips = [dialog._combo.itemData(i, Qt.ItemDataRole.ToolTipRole) for i in range(2)]
+    assert tips == ["Shipped with pyRadPlan", str(tmp_path / "Course.npz")]
+    assert dialog.phantom() == "TG119"
 
 
 def test_phantom_dialog_without_phantoms_cannot_load(qapp):
@@ -287,9 +288,10 @@ def test_load_phantom_button_loads_the_chosen_phantom(qapp, monkeypatch, accepte
 
     from pyRadPlan.gui.widgets.workflow import _phantom_dialog
     from pyRadPlan.gui.widgets.workflow import _workflow_widget as wf
+    from pyRadPlan.io import ProvidedPhantom
 
-    choice = _phantom_dialog.PhantomChoice("Water", "local", "")
-    monkeypatch.setattr(_phantom_dialog, "phantom_choices", lambda: [choice])
+    phantom = ProvidedPhantom("Water", "Water.mat", "provided")
+    monkeypatch.setattr(_phantom_dialog, "provided_phantoms", lambda: [phantom])
     code = QDialog.DialogCode.Accepted if accepted else QDialog.DialogCode.Rejected
     monkeypatch.setattr(_phantom_dialog.PhantomDialog, "exec", lambda self: code)
     loaded = []

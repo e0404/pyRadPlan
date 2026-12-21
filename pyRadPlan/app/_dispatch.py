@@ -185,6 +185,18 @@ def _load_phantom(session: Session, name: str) -> dict:
     return session.state()
 
 
+@method("data.provided_phantoms", session=False)
+def _provided_phantoms() -> dict:
+    from pyRadPlan.io import provided_phantoms  # noqa: PLC0415
+
+    return {
+        "phantoms": [
+            {"name": p.name, "source": p.source, "location": p.location, "path": str(p.path)}
+            for p in provided_phantoms()
+        ]
+    }
+
+
 @method("data.load_file")
 def _load_file(
     session: Session, filename: str, data: Any, kind: str = "auto", name: Optional[str] = None

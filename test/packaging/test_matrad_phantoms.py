@@ -99,14 +99,22 @@ def test_app_searches_its_data_after_the_configured_folders(tmp_path, monkeypatc
     data = tmp_path / "data"
     monkeypatch.setattr(app, "BASE_DATA", data)
     monkeypatch.setattr(settings, "base_data_path", "/course")
+    monkeypatch.setattr(settings, "provided_phantoms_path", "/teaching")
 
     app.add_bundled_base_data()
     assert settings.base_data_path == "/course"  # without the folder, nothing changes
+    assert settings.provided_phantoms_path == "/teaching"
 
     data.mkdir()
     app.add_bundled_base_data()
     assert settings.base_data_path == os.pathsep.join(["/course", str(data)])
+    # Load Phantom… offers the phantoms of matRad after the configured ones
+    assert settings.provided_phantoms_path == os.pathsep.join(
+        ["/teaching", str(data / "phantoms")]
+    )
 
     monkeypatch.setattr(settings, "base_data_path", "")
+    monkeypatch.setattr(settings, "provided_phantoms_path", "")
     app.add_bundled_base_data()
     assert settings.base_data_path == str(data)
+    assert settings.provided_phantoms_path == str(data / "phantoms")

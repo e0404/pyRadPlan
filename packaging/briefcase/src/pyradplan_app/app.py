@@ -22,10 +22,16 @@ UPDATE_CHECK_MARKER = Path(__file__).resolve().parents[2] / "check_for_updates"
 
 
 def add_bundled_base_data() -> None:
-    """Search the app's base data folder after the shared ones the user configured."""
+    """Search the app's base data folder after the shared ones the user configured.
+
+    Its phantoms are also offered by Load Phantom…, after the provided phantom folders
+    configured (``PYRADPLAN_PROVIDED_PHANTOMS_PATH``).
+    """
     if BASE_DATA.is_dir():
         roots = [settings.base_data_path, str(BASE_DATA)]
         settings.base_data_path = os.pathsep.join(root for root in roots if root)
+        folders = [settings.provided_phantoms_path, str(BASE_DATA / "phantoms")]
+        settings.provided_phantoms_path = os.pathsep.join(f for f in folders if f)
 
 
 def apply_installer_defaults() -> None:

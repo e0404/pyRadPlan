@@ -352,7 +352,7 @@ def locked_reason(section: str, name: str) -> Optional[str]:
         if running_in_pyodide():
             return "The browser version is updated on the server"
         return _override_reason(section, name)
-    if section == "general" and name == "base_data_path":
+    if section == "general" and name in ("base_data_path", "provided_phantoms_path"):
         return _NO_HOST_FILES if running_in_pyodide() else None
     if section == "xp" and _gpu_reason() and module_missing("numba"):
         return "This runtime computes with numpy only (no GPU array backend, no numba)"

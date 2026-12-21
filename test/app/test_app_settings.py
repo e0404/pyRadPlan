@@ -88,7 +88,7 @@ def test_settings_forms(client, restore_settings):
     assert [s["id"] for s in result["sections"]] == ["general", "xp", "ai", "gui"]
     assert _section(result, "xp")["title"] == "XP (Backend)"
     general = _section(result, "general")["form"]
-    assert [f["name"] for f in general["fields"]] == ["base_data_path"]
+    assert [f["name"] for f in general["fields"]] == ["base_data_path", "provided_phantoms_path"]
     gui = _section(result, "gui")["form"]
     ui_mode, check_for_updates = gui["fields"]
     assert check_for_updates["name"] == "check_for_updates"
@@ -131,8 +131,8 @@ def test_settings_set_rejects_invalid_values(client, restore_settings):
 def test_settings_locked_without_host_paths(client, restore_settings, monkeypatch):
     monkeypatch.setattr(app_settings, "running_in_pyodide", lambda: True)
     result = client.ok("app.settings", session=False)["result"]
-    (field,) = _section(result, "general")["form"]["fields"]
-    assert field["editable"] is False and field["reason"]
+    for field in _section(result, "general")["form"]["fields"]:
+        assert field["editable"] is False and field["reason"]
     params = {"section": "general", "values": {"base_data_path": "/somewhere"}}
     response = client.call("app.settings_set", params, session=False)
     assert response["error"]["code"] == "locked"

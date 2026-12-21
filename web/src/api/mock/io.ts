@@ -303,8 +303,16 @@ function settingsSections(runtime: MockRuntime): Array<{ id: SettingsSectionId; 
           description: "Shared base data folders searched after your own, separated like PATH (';' on Windows, ':' elsewhere); each holds e.g. phantoms/ and machines/ folders.",
           ...locked(BROWSER_REASONS.host_paths),
         },
+        {
+          name: "provided_phantoms_path",
+          label: "Provided phantoms path",
+          type: "str",
+          default: "",
+          description: "Folders of curated phantoms (.mat, .npz) offered by Load Phantom… after pyRadPlan's own, separated like PATH (';' on Windows, ':' elsewhere).",
+          ...locked(BROWSER_REASONS.host_paths),
+        },
       ],
-      values: { base_data_path: "" },
+      values: { base_data_path: "", provided_phantoms_path: "" },
     },
     {
       id: "xp",
@@ -955,6 +963,13 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
       ctx.log(s, "info", `Saved result snapshot '${tag}'`);
       return { state: ctx.publish(s), tag };
     },
+
+    "data.provided_phantoms": () => ({
+      phantoms: [
+        { name: "TG119", source: "bundled", location: "local", path: `${BUNDLED_ROOT}/phantoms/TG119.mat` },
+        { name: "BOXPHANTOM", source: "provided", location: "local", path: "/opt/pyradplan/data/phantoms/BOXPHANTOM.mat" },
+      ],
+    }),
 
     "base_data.list": (params) => {
       const kind = String(params.kind) as BaseDataKind;

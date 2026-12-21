@@ -188,8 +188,8 @@ export function WorkflowWidget() {
 
         <button
           className="btn"
-          disabled={!idle || !hasMethod("data.load_phantom")}
-          title={hasMethod("data.load_phantom") ? LOAD_PHANTOM_TIP : "This backend cannot load phantoms."}
+          disabled={!idle || !hasMethod("data.provided_phantoms")}
+          title={hasMethod("data.provided_phantoms") ? LOAD_PHANTOM_TIP : "This backend lists no provided phantoms."}
           onClick={() => void chooseAndLoadPhantom()}
           data-testid="btn-load-phantom"
         >

@@ -14,7 +14,8 @@ import { askFolderKind, folderHasDicom, folderRoute, hasVoxelplanData, isDicomBy
 import { useDialogs } from "../src/store/dialogStore";
 import type { ReactElement } from "react";
 import { describeDownload, downloadFile, safeFilename, type DownloadEnv } from "../src/components/io/download";
-import { buildMenus, canSave, findEntry, phantomChoiceLabel, phantomChoices, type MenuInput } from "../src/components/io/menuModel";
+import { buildMenus, canSave, findEntry, type MenuInput } from "../src/components/io/menuModel";
+import { phantomLabel, phantomTooltip } from "../src/components/io/PhantomDialog";
 import { baseNameOf, formatLogLine, sanitizeTag, splashPhase, statusWithFurtherResults, visibleLogs } from "../src/components/io/models";
 import { orderSections } from "../src/components/settings/model";
 import { lockedByUiMode } from "../src/store/uiMode";
@@ -239,18 +240,11 @@ describe("menu model", () => {
     expect(names).toEqual(["phantom:TG119", "phantom:Liver"]);
   });
 
-  it("offers the phantoms of Load Phantom… as local files, labelled with their location", () => {
-    const phantoms = {
-      rows: [
-        { name: "TG119", file: "TG119.mat", source: "bundled" as const, removable: false },
-        { name: "Mine.npz", file: "Mine.npz", source: "user" as const, removable: true },
-      ],
-      folders: [{ source: "user" as const, label: "Added by you", path: "/data/phantoms" }],
-    };
-    const choices = phantomChoices(info(), phantoms);
-    expect(choices.map(phantomChoiceLabel)).toEqual(["TG119 (local)", "Mine (local)"]);
-    expect(choices.map((c) => c.tooltip)).toEqual(["Shipped with pyRadPlan", "/data/phantoms/Mine.npz"]);
-    expect(phantomChoices(info(), null).map((c) => c.name)).toEqual(["TG119", "Liver"]);
+  it("labels the curated phantoms of Load Phantom… with their location", async () => {
+    const backend = new MockBackend({ speed: 0 });
+    const { phantoms } = await backend.request("data.provided_phantoms", {});
+    expect(phantoms.map(phantomLabel)).toEqual(["TG119 (local)", "BOXPHANTOM (local)"]);
+    expect(phantoms.map(phantomTooltip)).toEqual(["Shipped with pyRadPlan", "/opt/pyradplan/data/phantoms/BOXPHANTOM.mat"]);
   });
 
   it("checks the UI mode, dark mode and log panel entries", () => {

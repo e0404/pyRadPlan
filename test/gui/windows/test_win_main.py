@@ -410,7 +410,7 @@ def test_settings_dialog_shows_subconfig_tabs(qapp):
     titles = [dialog._tabs.tabText(i) for i in range(dialog._tabs.count())]
     # The top-level fields that are no sub-configuration form the General tab.
     assert titles[0] == "General"
-    assert list(dialog._general_form._editors) == ["base_data_path"]
+    assert list(dialog._general_form._editors) == ["base_data_path", "provided_phantoms_path"]
     assert "XP (Backend)" in titles
     assert "AI" in titles
     assert "GUI" in titles

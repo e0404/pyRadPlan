@@ -12,7 +12,7 @@ import { askImportDicom, askLocalFolder } from "../components/io/DicomImportDial
 import { askImportVoxelplan, askVoxelplanFiles } from "../components/io/VoxelplanImportDialog";
 import { askExportKind, askExportParts } from "../components/io/ExportDialogs";
 import { askImportImage } from "../components/io/ImportImageDialog";
-import { canSave, phantomChoices } from "../components/io/menuModel";
+import { canSave } from "../components/io/menuModel";
 import { askPhantom } from "../components/io/PhantomDialog";
 import { askYesNo, messageBox, promptText, showCritical, showInfo, showWarning } from "../components/io/messageBox";
 import { sanitizeTag } from "../components/io/models";
@@ -769,10 +769,16 @@ export async function refreshPhantoms(): Promise<void> {
   }
 }
 
-/** Qt `WorkflowWidget._on_load_phantom`: choose one of the provided phantoms, then load it. */
+/** Qt `WorkflowWidget._on_load_phantom`: choose one of the curated phantoms, then load it. */
 export async function chooseAndLoadPhantom(): Promise<boolean> {
-  await refreshPhantoms();
-  const name = await askPhantom(phantomChoices(useApp.getState().info, useIo.getState().phantoms));
+  let phantoms;
+  try {
+    phantoms = (await call("data.provided_phantoms", {})).phantoms;
+  } catch (err) {
+    reportError("Load Phantom", err);
+    return false;
+  }
+  const name = await askPhantom(phantoms);
   if (name === null) return false;
   return actions.loadPhantom(name);
 }
