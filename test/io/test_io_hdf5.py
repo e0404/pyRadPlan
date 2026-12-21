@@ -147,6 +147,11 @@ def test_full_ion_workspace_roundtrip(tmp_path, ion_workspace):
     assert sp.issparse(data["dij"].physical_dose.flat[0])
     assert isinstance(data["ct"].dicom_info, DicomInfo)
     assert data["cst"].ct_image is data["ct"]
+    # the structures on the dose grid that the dose calculation stored come back usable
+    record = data["dij"].dose_grid_structures
+    assert record is not None
+    assert record.valid_vois(data["cst"]) == [True] * len(data["cst"].vois)
+    assert record.structure_set(data["cst"]) == data["cst"].on_grid(data["dij"].dose_grid)
 
 
 def test_cst_on_other_ct_keeps_its_own_ct(tmp_path, ion_workspace):

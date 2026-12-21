@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 from .._lazy import attach_lazy
 from ._exceptions import PyRadPlanError
-from .datamodel import PyRadPlanBaseModel, decode_input
+from .datamodel import PyRadPlanBaseModel, decode_input, fingerprint_values
 from ._serialization import (
     ARRAY_TAG,
     decode_tree,
@@ -74,6 +74,7 @@ __all__ = [
     "json_leaf_encoder",
     "to_json_tree",
     "decode_input",
+    "fingerprint_values",
     "PyRadPlanBaseModel",
     "PyRadPlanError",
     "Grid",

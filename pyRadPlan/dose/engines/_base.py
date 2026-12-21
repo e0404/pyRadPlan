@@ -15,7 +15,7 @@ from pyRadPlan.core import ConfigurableAlgorithm, Grid, ProgressReporter
 from pyRadPlan.core.np2sitk import linear_indices_to_grid_coordinates
 from pyRadPlan.core.resample import resample_array
 from pyRadPlan.ct import CT
-from pyRadPlan.cst import StructureSet
+from pyRadPlan.cst import StructureSet, StructuresOnGrid
 from pyRadPlan.stf import SteeringInformation, validate_stf
 from pyRadPlan.plan import Plan, validate_pln
 from pyRadPlan.dij import Dij, validate_dij
@@ -710,20 +710,6 @@ class DoseEngineBase(ConfigurableAlgorithm, ProgressReporter, ABC):
 
         return include_mask
 
-    def resize_cst_to_grid(self, cst: StructureSet, ct_with_new_grid: CT) -> StructureSet:
-        """Resize the CST to the dose cube resolution."""
-
-        logger.info("Resampling structure set... ")
-
-        t_start = time.time()
-
-        cst.resample_on_new_ct(ct_with_new_grid)
-
-        t_end = time.time()
-
-        logger.info("Done in  %.2f seconds.", t_end - t_start)
-        return cst
-
     # private methods
     def _init_dose_calc(self, ct: CT, cst: StructureSet, stf: SteeringInformation) -> dict:
         """
@@ -862,12 +848,31 @@ class DoseEngineBase(ConfigurableAlgorithm, ProgressReporter, ABC):
             if dij[key] is not None:
                 dij[key] = np.ascontiguousarray(dij[key][:, phase_columns])
         self._voxel_param_phases = phase_columns
+        if not self._calc_dose_direct:
+            dij["dose_grid_structures"] = self._structures_on_dose_grid(cst)
         # TODO: this function has not yet been implemented
         # structures that are selected here will be included in dose calculation over
         # the robust scenarios
         # self._robust_voxels_on_grid = select_voxels_from_cst(cst, dij["ct_grid"])
 
         return dij
+
+    def _structures_on_dose_grid(self, cst: StructureSet) -> Optional[StructuresOnGrid]:
+        """
+        The structures on the dose grid with overlap priorities applied, for the Dij to keep.
+
+        Optimization needs them on every run; this resolves overlaps and resamples once. A
+        structure set that cannot be handled leaves the Dij without them, as the optimization
+        then reports the problem itself.
+        """
+        t_start = time.time()
+        try:
+            structures = StructuresOnGrid.from_structure_set(cst, self.dose_grid)
+        except Exception as exc:  # noqa: BLE001 - an optional by-product of the calculation
+            logger.warning("The structures on the dose grid are not stored in the Dij: %s", exc)
+            return None
+        logger.info("Structures on the dose grid stored in %.2f seconds.", time.time() - t_start)
+        return structures
 
     def _init_voxel_selection(self, ct: CT, cst: StructureSet) -> None:
         """Prepare sorted CT/dose indices, scenario membership, coordinates and masks."""

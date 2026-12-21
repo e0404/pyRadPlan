@@ -57,5 +57,6 @@ def compose_beam_dijs(dijs: list[Dij]) -> Dij:
         ray_num=ray_num,
         bixel_num=bixel_num,
         scenarios=dijs[0].scenarios,
+        dose_grid_structures=dijs[0].dose_grid_structures,
         **matrices,
     )

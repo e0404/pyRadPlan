@@ -28,6 +28,7 @@ import scipy.sparse as sp
 
 from pyRadPlan.core import Grid
 from pyRadPlan.core import PyRadPlanBaseModel, decode_input
+from pyRadPlan.cst import StructuresOnGrid
 from pyRadPlan.biology.models import BiologicalModel, ConstantRBEModel, create_bio_model
 from pyRadPlan.result import create_result, PlanResult
 from pyRadPlan.scenarios import ScenarioModel, ScenarioSet
@@ -296,6 +297,12 @@ class Dij(PyRadPlanBaseModel):
         How a photon engine applied the machine's primary fluence to the columns (see
         ``bixel_primary_fluence`` of the SVD pencil beam engine). With ``"uniform"`` the
         weights are not machine weights. ``None`` if unknown or not applicable.
+    dose_grid_structures : StructuresOnGrid, optional
+        The structures of the calculation on the dose grid with overlap priorities applied, as
+        the optimization needs them. A planning problem takes over the structures of it that are
+        still valid for the structure set it gets (see :meth:`StructuresOnGrid.valid_vois`) and
+        computes the others. Stored by the dose engines; ``None`` for a Dij imported from a
+        file or another program, and not exported to matRad.
     """
 
     dose_grid: Annotated[Grid, Field(default=None)]
@@ -337,6 +344,12 @@ class Dij(PyRadPlanBaseModel):
         default=None,
         description="Biological model the alpha/beta influence matrices or the constant RBE "
         "stem from: None, a {'model': name, **parameters} dict or a BiologicalModel.",
+    )
+
+    dose_grid_structures: Optional[StructuresOnGrid] = Field(
+        default=None,
+        description="Structures of the calculation on the dose grid, to reuse them (None: "
+        "not stored).",
     )
 
     @model_validator(mode="before")
@@ -545,6 +558,7 @@ class Dij(PyRadPlanBaseModel):
             "ray_num": np.array(self.ray_num, copy=True),
             "beam_num": np.array(self.beam_num, copy=True),
             "bio_model": self.bio_model,
+            "dose_grid_structures": self.dose_grid_structures,
         }
         for q in self.quantities:
             container = np.empty((len(merged),), dtype=object)
@@ -589,6 +603,17 @@ class Dij(PyRadPlanBaseModel):
         if (info.context or {}).get("matRad"):
             return None  # matRad dijs only carry the constant RBE, see to_matrad
         return value.to_dict()
+
+    @field_serializer("dose_grid_structures", mode="wrap")
+    def _serialize_dose_grid_structures(
+        self,
+        value: Optional[StructuresOnGrid],
+        handler: SerializerFunctionWrapHandler,
+        info: SerializationInfo,
+    ) -> Any:
+        if value is None or (info.context or {}).get("matRad"):
+            return None
+        return handler(value)
 
     @property
     def rbe(self) -> Optional[float]:
@@ -897,6 +922,7 @@ class Dij(PyRadPlanBaseModel):
         dij_dict = super().to_matrad(context=context)
         dij_dict.pop("bioModel", None)
         dij_dict.pop("scenarios", None)
+        dij_dict.pop("doseGridStructures", None)
         if self.rbe is not None:
             dij_dict["RBE"] = float(self.rbe)
 

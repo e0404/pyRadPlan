@@ -2,7 +2,8 @@
 
 import logging
 import warnings
-from typing import Any, Literal, Union, Optional
+from collections.abc import Collection
+from typing import TYPE_CHECKING, Any, Literal, Union, Optional
 from typing_extensions import Self
 from pydantic import (
     Field,
@@ -19,6 +20,9 @@ from ..ct import CT, validate_ct
 from . import VOI, ExternalVOI, validate_voi, DEFAULT_VOI_COLORS
 from ..biology.tissues._base import TissueProperties
 
+if TYPE_CHECKING:
+    from ._on_grid import StructuresOnGrid
+
 logger = logging.getLogger(__name__)
 
 
@@ -30,6 +34,24 @@ def _warn_overlap_is_applied(overlap_is_applied: Optional[bool]) -> None:
             DeprecationWarning,
             stacklevel=3,
         )
+
+
+def _takes_part_in_overlap(voi: VOI) -> bool:
+    """Whether ``voi`` cuts VOIs with a higher priority number in the overlap handling."""
+    return bool(voi.objectives) and voi.overlap_handling != "ignore"
+
+
+def _is_cut_by_overlap(voi: VOI) -> bool:
+    """Whether ``voi`` loses voxels to VOIs with a lower priority number."""
+    return bool(voi.objectives) and voi.overlap_handling == "cut"
+
+
+def _warn_fully_overlapped(name: str) -> None:
+    logger.warning(
+        "%s: objectives defined, but the structure is fully overlapped by structures with "
+        "higher overlap priority. Its objectives will not be considered during optimization.",
+        name,
+    )
 
 
 class StructureSet(PyRadPlanBaseModel):
@@ -621,12 +643,88 @@ class StructureSet(PyRadPlanBaseModel):
             The resampled StructureSet.
         """
 
+        return self._with_vois(new_ct, [self._voi_on_ct(voi, new_ct) for voi in self.vois])
+
+    def _with_vois(self, new_ct: CT, vois: list[VOI]) -> Self:
+        """Structure set of ``vois`` on ``new_ct`` that keeps the other fields of this one."""
         # No model_dump here: it would evaluate every computed field (voxel indices, shape
         # statistics) of every VOI on the old grid, only to discard them.
         new_model = {name: getattr(self, name) for name in type(self).model_fields}
         new_model["ct_image"] = new_ct
-        new_model["vois"] = [self._voi_on_ct(voi, new_ct) for voi in self.vois]
+        new_model["vois"] = vois
         return self.model_validate(new_model)
+
+    def on_grid(
+        self,
+        grid: Grid,
+        *,
+        apply_overlap: bool = True,
+        ct: Optional[CT] = None,
+        reuse: Optional["StructuresOnGrid"] = None,
+    ) -> Self:
+        """
+        Structures on another grid, e.g. the dose grid, as the optimization sees them.
+
+        With ``apply_overlap`` the overlap priorities are applied on the grid of this structure
+        set (:meth:`apply_overlap_priorities`) before the structures are resampled onto
+        ``grid`` (nearest neighbor, phase by phase for a 4D CT, see :meth:`resample_on_new_ct`).
+        The structure set itself is not modified.
+
+        Parameters
+        ----------
+        grid : Grid
+            Target grid.
+        apply_overlap : bool, default True
+            Whether to resolve overlapping structures before resampling.
+        ct : CT, optional
+            The CT on ``grid`` that the returned structure set references. Defaults to the CT of
+            this structure set resampled onto ``grid``.
+        reuse : StructuresOnGrid, optional
+            Structures of an earlier calculation on this grid, e.g. ``dij.dose_grid_structures``.
+            Those of its structures that are still valid for this structure set are taken from
+            it, the others are computed again; the result is the same without ``reuse``.
+
+        Returns
+        -------
+        StructureSet
+            The structure set on ``grid``, with ``ct`` (or the resampled CT) as its CT.
+
+        Raises
+        ------
+        ValueError
+            If ``ct`` is not on ``grid``.
+        """
+        if reuse is not None:
+            return reuse.structure_set(self, grid, apply_overlap=apply_overlap, ct=ct)
+        new_ct = self._ct_on_grid(grid, ct)
+        on_grid = self._vois_on_grid(new_ct, apply_overlap)
+        return self._with_vois(new_ct, [on_grid[i] for i in range(len(self.vois))])
+
+    def _ct_on_grid(self, grid: Grid, ct: Optional[CT] = None) -> CT:
+        """``ct`` if it is on ``grid``, else this structure set's CT resampled onto it."""
+        if ct is None:
+            return self.ct_image.resample_to_grid(grid)
+        if tuple(map(int, _phase_grid(ct).dimensions)) != tuple(map(int, grid.dimensions[:3])):
+            raise ValueError("The CT is not on the target grid")
+        return ct
+
+    def _vois_on_grid(
+        self,
+        new_ct: CT,
+        apply_overlap: bool,
+        only: Optional[Collection[int]] = None,
+        emptied: Optional[list[int]] = None,
+    ) -> dict[int, VOI]:
+        """
+        The structures on the grid of ``new_ct`` by their index, optionally just those in ``only``.
+
+        Resolving the overlap needs the masks of the structures that can cut the ones in
+        ``only``, but it and the resampling skip all others. ``emptied`` is passed on to
+        :meth:`_overlap_vois`.
+        """
+        vois = self._overlap_vois(only, emptied) if apply_overlap else self.vois
+        indices = range(len(vois)) if only is None else sorted(only)
+        return {i: self._voi_on_ct(vois[i], new_ct) for i in indices}
 
     @staticmethod
     def _voi_on_ct(voi: VOI, new_ct: CT) -> VOI:
@@ -685,6 +783,38 @@ class StructureSet(PyRadPlanBaseModel):
         if not self.vois:
             return self.model_copy(deep=True)
 
+        return self.model_copy(deep=True, update={"vois": self._overlap_vois()})
+
+    def _overlap_vois(
+        self, only: Optional[Collection[int]] = None, emptied: Optional[list[int]] = None
+    ) -> list[VOI]:
+        """
+        The VOIs after :meth:`apply_overlap_priorities`, without copying the structure set.
+
+        A VOI that is cut (:func:`_is_cut_by_overlap`) loses exactly the voxels of the VOIs
+        with a strictly lower priority number that take part in the overlap handling
+        (:func:`_takes_part_in_overlap`), and nothing else influences its mask.
+
+        Parameters
+        ----------
+        only : collection of int, optional
+            Indices of the VOIs to resolve. The other VOIs are returned as they are and only
+            take part in cutting those in ``only``, so VOIs with a higher priority number than
+            all of them are not even looked at.
+        emptied : list of int, optional
+            Receives the indices of the VOIs that lose all their voxels. Without it, the loss is
+            logged as a warning.
+        """
+        if not self.vois:
+            return []
+
+        selected = None if only is None else set(only)
+        if selected is not None and not selected:
+            return list(self.vois)
+        last_priority = (
+            None if selected is None else max(self.vois[i].overlap_priority for i in selected)
+        )
+
         ix_sorted = np.argsort([v.overlap_priority for v in self.vois], kind="stable")
 
         # Work on numpy arrays, since sitk's mask filters do not support 4D images
@@ -695,34 +825,38 @@ class StructureSet(PyRadPlanBaseModel):
         group_mask = np.zeros(shape, dtype=bool)
         group_priority = self.vois[ix_sorted[0]].overlap_priority
 
-        new_vois = [None] * len(self.vois)
+        new_vois = list(self.vois) if selected is not None else [None] * len(self.vois)
 
         for ix_voi in ix_sorted:
-            curr_voi = self.vois[ix_voi].model_copy()
+            curr_voi = self.vois[ix_voi]
+            if last_priority is not None and curr_voi.overlap_priority > last_priority:
+                break
+            if selected is None or ix_voi in selected:
+                curr_voi = curr_voi.model_copy()
             if curr_voi.overlap_priority != group_priority:
                 carving_mask = carving_mask | group_mask
                 group_mask = np.zeros(shape, dtype=bool)
                 group_priority = curr_voi.overlap_priority
 
             new_vois[ix_voi] = curr_voi
-            if not curr_voi.objectives or curr_voi.overlap_handling == "ignore":
+            if not _takes_part_in_overlap(curr_voi):
                 continue
 
             orig_mask = sitk.GetArrayViewFromImage(curr_voi.mask) > 0
             group_mask = group_mask | orig_mask
 
-            if curr_voi.overlap_handling == "cut" and carving_mask.any():
+            if _is_cut_by_overlap(curr_voi) and carving_mask.any():
+                if selected is not None and ix_voi not in selected:
+                    continue
                 curr_mask = orig_mask & ~carving_mask
                 curr_voi.mask = curr_mask.astype(np.uint8)
                 if orig_mask.any() and not curr_mask.any():
-                    logger.warning(
-                        "%s: objectives defined, but the structure is fully overlapped by "
-                        "structures with higher overlap priority. Its objectives will not be "
-                        "considered during optimization.",
-                        curr_voi.name,
-                    )
+                    if emptied is None:
+                        _warn_fully_overlapped(curr_voi.name)
+                    else:
+                        emptied.append(int(ix_voi))
 
-        return self.model_copy(deep=True, update={"vois": new_vois})
+        return new_vois
 
     def create_body_seg(
         self, threshold: float = -200.0, name: str = "BODY", voi_type="OAR"
