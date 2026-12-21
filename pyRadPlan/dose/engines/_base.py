@@ -429,11 +429,13 @@ class DoseEngineBase(ConfigurableAlgorithm, ProgressReporter, ABC):
         Returns
         -------
         PlanResult
-            Result quantities on the CT grid with the weights already applied. The
-            quantities are those of the nominal scenario
+            Result quantities with the weights already applied, on the grid(s) of the
+            ``result_grid`` setting: by default the dose grid, with the CT-grid values
+            available from :meth:`~pyRadPlan.result.PlanResult.ct_quantity` (see
+            :meth:`Dij.compute_result`). The quantities are those of the nominal scenario
             (:meth:`Dij.nominal_scenario_index`); when the set has several computed
             scenarios, ``result.scenario_quantities`` also holds every quantity with one
-            image per scenario slot (see :meth:`Dij.compute_result_ct_grid`).
+            image per scenario slot.
 
         Notes
         -----
@@ -473,7 +475,7 @@ class DoseEngineBase(ConfigurableAlgorithm, ProgressReporter, ABC):
 
         # Now do the forward weighting with w
         # This is done because the engine might store the individual fields
-        result = dij.compute_result_ct_grid(
+        result = dij.compute_result(
             np.ones(dij.total_num_of_bixels, dtype=np.float32),
             num_of_fractions=self._result_dose_factor,
             scenarios=dij.scenarios is not None and dij.scenarios.num_computed > 1,

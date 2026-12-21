@@ -1250,7 +1250,8 @@ class Dij(PyRadPlanBaseModel):
         Returns
         -------
         PlanResult
-            A PlanResult object containing the quantity distributions on the dose grid.
+            A PlanResult object containing the quantity distributions on the dose grid, with
+            :attr:`~pyRadPlan.result.PlanResult.ct_grid` set to the CT grid of the Dij.
             Per-scenario results hold ``None`` for scenarios not computed and come with
             ``scenario_labels``.
         """
@@ -1279,7 +1280,7 @@ class Dij(PyRadPlanBaseModel):
 
         if any(key.endswith("_scenario") for key in out):
             out["scenario_labels"] = tuple(self.scenario_labels())
-        return create_result(out, fluence=intensities)
+        return create_result(out, fluence=intensities, ct_grid=self.ct_grid)
 
     def compute_result_ct_grid(
         self,
@@ -1337,7 +1338,81 @@ class Dij(PyRadPlanBaseModel):
             },
             scenario_labels=result.scenario_labels,
             fluence=intensities,
+            ct_grid=grid,
         )
+
+    def compute_result(
+        self,
+        intensities: np.ndarray,
+        scenario_index: Optional[int] = None,
+        num_of_fractions: int = 1,
+        scenarios: Union[bool, Sequence[int]] = False,
+        scenario_quantities: Optional[Sequence[str]] = None,
+        grid: Optional[Literal["dose_grid", "both", "ct_grid"]] = None,
+    ) -> PlanResult:
+        """
+        Compute results from intensity vector on the grid(s) of the ``result_grid`` setting.
+
+        The entry point for plan results: the forward dose calculation, the optimization and
+        the sequencing create their results with it. The quantities are computed on the dose
+        grid; what is stored depends on *grid*.
+
+        Parameters
+        ----------
+        intensities : np.ndarray
+            The intensity to apply to the dose influence matrix.
+        scenario_index : int, optional
+            The scenario the unsuffixed results are computed for. Defaults to the nominal
+            scenario (:meth:`nominal_scenario_index`).
+        num_of_fractions : int
+            Report doses for this many identical fractions (1 = per-fraction dose of the
+            influence matrix). See ``Plan.dose_convention`` / ``Plan.result_dose_factor``.
+        scenarios : bool or sequence of int
+            Additionally compute per-scenario results (``result.scenario_quantities``), see
+            :meth:`get_result_arrays_from_intensity`.
+        scenario_quantities : sequence of str, optional
+            See :meth:`get_result_arrays_from_intensity`.
+        grid : {"dose_grid", "both", "ct_grid"}, optional
+            ``"dose_grid"`` stores the quantities on the dose grid (the result computes
+            CT-grid values on demand, :meth:`~pyRadPlan.result.PlanResult.ct_quantity`);
+            ``"ct_grid"`` resamples every quantity onto the CT grid
+            (:meth:`compute_result_ct_grid`); ``"both"`` stores both. Defaults to the
+            ``result_grid`` setting (:attr:`pyRadPlan.PyRadPlanSettings.result_grid`), which
+            is read now. A Dij whose dose grid is its CT grid has nothing to resample, and the
+            results of all three are alike.
+
+        Returns
+        -------
+        PlanResult
+            The result, with :attr:`~pyRadPlan.result.PlanResult.ct_grid` set to the CT grid
+            of the Dij. Per-scenario results hold ``None`` for scenarios not computed and come
+            with ``scenario_labels``.
+        """
+        if grid is None:
+            from pyRadPlan._settings import get_settings  # noqa: PLC0415
+
+            grid = get_settings().result_grid
+        if grid not in ("dose_grid", "both", "ct_grid"):
+            raise ValueError(f"grid must be 'dose_grid', 'both' or 'ct_grid', not {grid!r}.")
+        options = {
+            "scenario_index": scenario_index,
+            "num_of_fractions": num_of_fractions,
+            "scenarios": scenarios,
+            "scenario_quantities": scenario_quantities,
+        }
+        if grid == "ct_grid" and self.dose_grid != self.ct_grid:
+            return self.compute_result_ct_grid(intensities, **options)
+        result = self.compute_result_dose_grid(intensities, **options)
+        if grid == "both" and not result.is_on_ct_grid:
+            on_ct_grid = result.to_grid()
+            result = result.model_copy(
+                update={
+                    "ct_quantities": on_ct_grid.quantities,
+                    "ct_beam_quantities": on_ct_grid.beam_quantities,
+                    "ct_scenario_quantities": on_ct_grid.scenario_quantities,
+                }
+            )
+        return result
 
     def share_scenario_structure(self) -> Self:
         """

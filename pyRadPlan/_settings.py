@@ -280,6 +280,9 @@ class XpSettings(_PyRadPlanBaseSettings):
 #: Presentation modes of the GUI, see :attr:`GuiSettings.ui_mode`.
 GuiUiMode = Literal["default", "educational", "agentic"]
 
+#: Grids a plan result stores its quantities on, see :attr:`PyRadPlanSettings.result_grid`.
+ResultGridMode = Literal["dose_grid", "both", "ct_grid"]
+
 
 class GuiSettings(_PyRadPlanBaseSettings):
     """Configuration of the graphical user interface (:mod:`pyRadPlan.gui`).
@@ -356,6 +359,15 @@ class PyRadPlanSettings(_PyRadPlanBaseSettings):
         laid out like the user's data folder (``<folder>/phantoms``,
         ``<folder>/machines``, ...) and searched after it, e.g. to provide the cases
         of a course; see :mod:`pyRadPlan.core._base_data`.
+    result_grid : {"dose_grid", "both", "ct_grid"}
+        The grid a plan result stores its quantities on (``PYRADPLAN_RESULT_GRID``).
+        ``"dose_grid"`` (default) keeps them on the grid of the dose calculation, which is far
+        smaller than the CT grid (27 scenarios of 7 quantities on a 512x512x116 CT need 23 GB on
+        the CT grid and 1.6 GB on a 3 mm dose grid); the CT-grid values are computed on demand
+        (:meth:`~pyRadPlan.result.PlanResult.ct_quantity`). ``"ct_grid"`` resamples everything onto
+        the CT grid when the result is created, as pyRadPlan did before; ``"both"`` keeps both.
+        Read when a result is created from a dose influence matrix (forward dose calculation,
+        optimization, sequencing), see :meth:`~pyRadPlan.dij.Dij.compute_result`.
     """
 
     model_config = SettingsConfigDict(
@@ -382,6 +394,12 @@ class PyRadPlanSettings(_PyRadPlanBaseSettings):
         default="",
         description="Shared base data folders searched after your own, separated like PATH "
         "(';' on Windows, ':' elsewhere); each holds e.g. phantoms/ and machines/ folders.",
+    )
+    result_grid: ResultGridMode = Field(
+        default="dose_grid",
+        description="Grid the quantities of a plan result are stored on: 'dose_grid' (the grid "
+        "of the dose calculation, small; CT-grid values are computed on demand), 'ct_grid' "
+        "(resampled onto the CT grid when the result is created) or 'both'.",
     )
 
 

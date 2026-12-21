@@ -295,7 +295,7 @@ def _section_model(section: str) -> tuple[type, Any]:
 #: Settings saved to the per-user ``.env`` file when the user changes them, per section.
 #: Deliberately a short list: other values may have been filled in by the runtime, such as
 #: the base data folder the desktop app appends to ``base_data_path``.
-PERSISTED = {"gui": ("check_for_updates",)}
+PERSISTED = {"gui": ("check_for_updates",), "general": ("result_grid",)}
 
 
 def _override_reason(section: str, name: str) -> Optional[str]:
@@ -354,6 +354,8 @@ def locked_reason(section: str, name: str) -> Optional[str]:
         return _override_reason(section, name)
     if section == "general" and name == "base_data_path":
         return _NO_HOST_FILES if running_in_pyodide() else None
+    if section == "general" and name == "result_grid":
+        return _override_reason(section, name)
     if section == "xp" and _gpu_reason() and module_missing("numba"):
         return "This runtime computes with numpy only (no GPU array backend, no numba)"
     if section == "ai":

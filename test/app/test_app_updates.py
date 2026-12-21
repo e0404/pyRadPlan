@@ -278,6 +278,39 @@ def test_settings_set_persists_a_change(client, data_dir):
     assert f"{VARIABLE}=true" in (data_dir / ".env").read_text()
 
 
+GRID_VARIABLE = "PYRADPLAN_RESULT_GRID"
+
+
+@pytest.fixture
+def result_grid_setting(data_dir, monkeypatch):
+    monkeypatch.setenv(GRID_VARIABLE, "dose_grid")
+    settings = get_settings()
+    saved = settings.result_grid
+    settings.result_grid = "dose_grid"
+    yield settings
+    settings.result_grid = saved
+
+
+def test_result_grid_is_persisted(result_grid_setting, data_dir):
+    app_settings.persist_settings_values("general", {"result_grid": "both"})
+    assert f"{GRID_VARIABLE}=both" in (data_dir / ".env").read_text()
+    os.environ.pop(GRID_VARIABLE)
+    assert settings_module.PyRadPlanSettings().result_grid == "both"
+
+
+def test_settings_set_persists_the_result_grid(client, result_grid_setting, data_dir):
+    params = {"section": "general", "values": {"result_grid": "ct_grid"}}
+    client.ok("app.settings_set", params, session=False)
+    assert result_grid_setting.result_grid == "ct_grid"
+    assert f"{GRID_VARIABLE}=ct_grid" in (data_dir / ".env").read_text()
+
+
+def test_result_grid_is_locked_by_an_external_environment_variable(data_dir, monkeypatch):
+    assert app_settings.locked_reason("general", "result_grid") is None
+    monkeypatch.setattr(settings_module, "EXTERNAL_ENV", frozenset({GRID_VARIABLE}))
+    assert GRID_VARIABLE in app_settings.locked_reason("general", "result_grid")
+
+
 def test_settings_set_does_not_persist_an_unchanged_value(client, data_dir):
     params = {"section": "gui", "values": {"check_for_updates": False}}
     client.ok("app.settings_set", params, session=False)

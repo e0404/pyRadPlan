@@ -5,7 +5,7 @@ import pytest
 import scipy.sparse as sp
 import SimpleITK as sitk
 
-from pyRadPlan.core import Grid
+from pyRadPlan.core import Grid, same_grid
 from pyRadPlan.cst import StructureSet, StructuresOnGrid, create_voi, recreate_voi
 from pyRadPlan.ct import CT
 from pyRadPlan.dij import Dij
@@ -259,3 +259,44 @@ def test_optimization_without_a_record_still_works(small_proton_case):
     x_with, _ = NonLinearFluencePlanningProblem(pln).solve(ct, cst, stf, with_record)
     assert x.any()
     np.testing.assert_array_equal(x, x_with)
+
+
+@pytest.fixture
+def optimized(case, set_result_grid):
+    from pyRadPlan import fluence_optimization
+
+    pln, stf, cst, dij, _ = case
+
+    def run(mode, **kwargs):
+        set_result_grid(mode)
+        return fluence_optimization(cst.ct_image, cst, stf, dij, pln, **kwargs)
+
+    return dij, run
+
+
+@pytest.mark.parametrize("mode", ["dose_grid", "both", "ct_grid"])
+def test_optimization_result_follows_the_result_grid_setting(optimized, mode):
+    dij, run = optimized
+
+    result = run(mode, scenarios=[0])
+
+    assert result.grid_mode == mode
+    assert result.ct_grid == dij.ct_grid
+    stored = dij.dose_grid if mode != "ct_grid" else dij.ct_grid
+    assert same_grid(result.grid, stored)
+    assert same_grid(result.scenario.physical_dose[0].values, stored)
+    assert same_grid(result.ct_quantity("physical_dose").values, dij.ct_grid)
+
+
+def test_optimization_gives_the_same_fluence_and_dose_on_every_grid(optimized):
+    _, run = optimized
+
+    on_dose_grid, both, on_ct_grid = (run(mode) for mode in ("dose_grid", "both", "ct_grid"))
+
+    np.testing.assert_array_equal(on_dose_grid.fluence, on_ct_grid.fluence)
+    np.testing.assert_array_equal(both.fluence, on_ct_grid.fluence)
+    expected = sitk.GetArrayFromImage(on_ct_grid.physical_dose.values)
+    for result in (on_dose_grid, both):
+        np.testing.assert_array_equal(
+            sitk.GetArrayFromImage(result.ct_quantity("physical_dose").values), expected
+        )

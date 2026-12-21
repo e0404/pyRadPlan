@@ -298,14 +298,23 @@ class OptimizeMixin:
         return fluence
 
     def _use_result(self, result: PlanResult) -> tuple[PlanResult, str]:
-        """Make the dose of a CT-grid *result* the current dose.
+        """Make the dose of *result* on the CT grid the current dose.
 
-        Returns the result without its per-beam and per-scenario quantities, which every
-        kept plan would otherwise hold in memory, and the quantity the goals are judged on.
+        The goals are judged on the CT grid, where the structures lie, whatever grid the result
+        stores its quantities on. Returns the result without its per-beam and per-scenario
+        quantities, which every kept plan would otherwise hold in memory, and the quantity the
+        goals are judged on.
         """
-        result = result.model_copy(update={"beam_quantities": {}, "scenario_quantities": {}})
+        result = result.model_copy(
+            update={
+                "beam_quantities": {},
+                "scenario_quantities": {},
+                "ct_beam_quantities": {},
+                "ct_scenario_quantities": {},
+            }
+        )
         quantity = "rbe_x_dose" if "rbe_x_dose" in result else "physical_dose"
-        self.dose = result[quantity].values
+        self.dose = result.ct_quantity(quantity).values
         return result, quantity
 
     def _add_plan(self, result: PlanResult, quantity: str, **data: Any) -> None:

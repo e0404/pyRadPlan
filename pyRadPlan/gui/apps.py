@@ -319,7 +319,8 @@ def analysis_viewer(
     if isinstance(result, (np.ndarray, sitk.Image)):
         result = {"quantity": result}
     elif not isinstance(result, Mapping):
-        result = {name: qd.values for name, qd in result.quantities.items()}
+        # on the CT grid of the structures, whatever grid the result stores them on
+        result = {name: result.ct_quantity(name).values for name in result.quantities}
 
     # Native array order for quantities and masks alike: QIs and DVHs are
     # order-invariant voxel reductions, but a quantity and its mask must agree.

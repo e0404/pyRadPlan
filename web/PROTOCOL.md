@@ -557,8 +557,8 @@ renderer maps LPS to voxels with the CT direction matrix.
 
 | Method | Cost | Params | Result |
 |---|---|---|---|
-| `analysis.dvh` (extended) | read | v0 params (`names` may hold positions) + `{keys?: string[], range?: "shared" \| "per_structure"}` | without `keys`: v0 shape + `label`, `unit_info: {symbol, dimensionless}`. With `keys`: `{sets: [{key, label, unit, unit_info, curves: DvhCurve[]}]}` (one set per key; empty structures omitted); every curve carries `index`, the structure's position. `range: "per_structure"` bins each structure from 0 to 1.05 × its own maximum (`DVH.compute`, Qt); default `"shared"` (v0). The analysis window sends `num_points: 1000, range: "per_structure"`; "All scenarios" sends every scenario key of the primary group |
-| `analysis.qi` | read | `{quantity, names?: (string \| number)[], ref_vols?: number[], ref_doses?: number[]}` | `{quantity, label, unit, unit_symbol, ref_vols, ref_doses, metrics: [{id, label, kind: "mean" \| "std" \| "max" \| "min" \| "dx" \| "vx", parameter?, unit}], rows: [{name, index, color, values: Record<string, number \| null>}]}`. Defaults: `DEFAULT_REF_VOLS` (2, 5, 50, 95, 98); `ref_doses` from `QICollection.default_ref_doses` over the full quantity; invalid lists fall back to the defaults (Qt); metric labels from `format_metric_label` ("D98 [Gy]") |
+| `analysis.dvh` (extended) | read | v0 params (`names` may hold positions) + `{keys?: string[], range?: "shared" \| "per_structure", grid?: "ct" \| "dose"}` | without `keys`: v0 shape + `label`, `unit_info: {symbol, dimensionless}`. With `keys`: `{sets: [{key, label, unit, unit_info, curves: DvhCurve[]}]}` (one set per key; empty structures omitted); every curve carries `index`, the structure's position. `range: "per_structure"` bins each structure from 0 to 1.05 × its own maximum (`DVH.compute`, Qt); default `"shared"` (v0). The analysis window sends `num_points: 1000, range: "per_structure"`; "All scenarios" sends every scenario key of the primary group. `grid` (amendment 37) is the grid the DVHs are computed on; the response (v0 shape, and every set) carries the `grid` used |
+| `analysis.qi` | read | `{quantity, names?: (string \| number)[], ref_vols?: number[], ref_doses?: number[], grid?: "ct" \| "dose"}` | `{quantity, grid, label, unit, unit_symbol, ref_vols, ref_doses, metrics: [{id, label, kind: "mean" \| "std" \| "max" \| "min" \| "dx" \| "vx", parameter?, unit}], rows: [{name, index, color, values: Record<string, number \| null>}]}`. Defaults: `DEFAULT_REF_VOLS` (2, 5, 50, 95, 98); `ref_doses` from `QICollection.default_ref_doses` over the full quantity; invalid lists fall back to the defaults (Qt); metric labels from `format_metric_label` ("D98 [Gy]") |
 | `analysis.compare_units` | read | `{a, b}` (component keys) | `{shareable: boolean, scale: number \| null}` (`pyRadPlan/analysis/_units.compare_units`): shareable units share one axis scaled by `scale`, else a second x axis |
 | `analysis.gamma` (amendment 31) | read (seconds) | `GammaParams` (below) | `GammaAnalysis` (below): gamma index of two component keys on the CT grid (`pyRadPlan.analysis.gamma_index`), per region pass rate, mean / max gamma and histogram; `ValueError` for invalid criteria, `KeyError` for an unknown key |
 
@@ -1009,3 +1009,20 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
     `PreconditionError(code="foreign_folder")` (`data.files`) for an export without the CT into a
     folder holding DICOM files of another study, and its `exists` files are those the export
     replaces or removes.
+37. 2026-12-21 (results on the dose grid): **changed** where the quantities of a result lie.
+    Plan results (forward dose, optimization, sequencing) keep their quantities on the dose grid
+    of the calculation instead of the CT grid, which makes a result of 27 scenarios of 7
+    quantities on a 512 x 512 x 116 CT about 15 times smaller; the global setting `result_grid`
+    (`"dose_grid"` default, `"both"`, `"ct_grid"` for the former behavior; `PYRADPLAN_RESULT_GRID`)
+    is a field of the `general` section of `app.settings` and is saved to the per-user `.env`
+    file like the update check. Nothing changes for the frontends: `view.volume` and every
+    other volume method still deliver CT-grid arrays (the session resamples a result onto the CT
+    grid when a volume is first asked for), exports write each quantity on its own grid except
+    for matRad, whose cubes are resampled onto the CT grid, and the objectives' image references
+    keep pointing at the stored images. **added** `grid?: "ct" | "dose"` (default `"ct"`) to
+    `analysis.dvh` (both shapes) and `analysis.qi`: `"dose"` computes on the grid the quantity is
+    stored on, with the full structures (not the overlap-cut ones of the optimization)
+    resampled onto it with nearest neighbor, so the dose is not interpolated onto the CT grid. A
+    quantity stored on the CT grid is analysed there whatever is asked for. The responses of
+    `analysis.qi` and `analysis.dvh` (without `keys`) and every set of `analysis.dvh {keys}`
+    carry `grid: "ct" | "dose"`, the grid actually used. `analysis.gamma` stays on the CT grid.

@@ -6,6 +6,7 @@ import SimpleITK as sitk
 import matplotlib.pyplot as plt
 import pint
 from pyRadPlan import CT, validate_ct, StructureSet, validate_cst
+from pyRadPlan.core import grid_of_image, same_grid
 from pyRadPlan.core._units import ureg
 from pyRadPlan.result import QuantityDistribution
 
@@ -96,6 +97,29 @@ def _validate_inputs(
 #: (x_axis, y_axis, z_axis) LPS coordinate names plotted horizontally/vertically/
 #: out-of-plane for each ``plane`` index (0=axial, 1=coronal, 2=sagittal).
 _AXIS_ORDERS = {0: ("x", "y", "z"), 1: ("z", "x", "y"), 2: ("z", "y", "x")}
+
+
+def _overlay_on_reference(
+    overlay: sitk.Image, image_volume: Optional[CT], cst: Optional[StructureSet]
+) -> sitk.Image:
+    """The overlay on the grid of the CT shown, which it is drawn on voxel by voxel.
+
+    A quantity of a plan result lies on the dose grid by default; it is resampled onto the CT
+    grid (linear interpolation, zero outside the overlay's grid). An overlay already on the
+    grid is returned as it is.
+    """
+    source = image_volume if image_volume is not None else getattr(cst, "ct_image", None)
+    if source is None or overlay.GetDimension() != 3 or same_grid(overlay, source.cube_hu):
+        return overlay
+    reference = source.cube_hu
+    from pyRadPlan.core.resample import resample_image  # noqa: PLC0415
+
+    return resample_image(
+        overlay,
+        interpolator=sitk.sitkLinear,
+        target_grid=grid_of_image(reference),
+        extrapolate=0,
+    )
 
 
 def _resolve_axes(
@@ -318,7 +342,9 @@ def plot_slice(
         The StructureSet object.
     overlay : QuantityDistribution, sitk.Image or np.ndarray
         The overlay image to visualize. A plan-result quantity (e.g.
-        ``result.physical_dose``) is accepted directly.
+        ``result.physical_dose``) is accepted directly; if it lies on another grid than the
+        CT (a result stores its quantities on the dose grid by default), it is resampled onto the
+        CT grid (linear interpolation). An array is taken to lie on the CT grid.
     view_slice : List[int], array, int or None
         Slice indices to visualize.
 
@@ -389,7 +415,7 @@ def plot_slice(
         if isinstance(overlay, QuantityDistribution):
             overlay = overlay.values
         if isinstance(overlay, sitk.Image):
-            overlay = sitk.GetArrayViewFromImage(overlay)
+            overlay = sitk.GetArrayViewFromImage(_overlay_on_reference(overlay, image_volume, cst))
         symmetric = bool(np.nanmin(overlay) < 0)
         if use_global_max:
             global_overlay_max = float(np.max(np.abs(overlay)))

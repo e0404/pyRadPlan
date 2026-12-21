@@ -269,10 +269,11 @@ def _dvh(
     num_points: int = 500,
     keys: Optional[list] = None,
     range: str = "shared",  # noqa: A002 - protocol parameter name
+    grid: str = "ct",
 ) -> dict:
     if keys is not None:
-        return _analysis.dvh_sets(session, keys, names, num_points, range)
-    return session.views.dvh(quantity, names, num_points, range)
+        return _analysis.dvh_sets(session, keys, names, num_points, range, grid)
+    return session.views.dvh(quantity, names, num_points, range, grid)
 
 
 # App, files, base data, views and analysis.
@@ -525,8 +526,9 @@ def _analysis_qi(
     names: Optional[list] = None,
     ref_vols: Optional[list] = None,
     ref_doses: Optional[list] = None,
+    grid: str = "ct",
 ) -> dict:
-    return _analysis.quality_indicators(session, quantity, names, ref_vols, ref_doses)
+    return _analysis.quality_indicators(session, quantity, names, ref_vols, ref_doses, grid)
 
 
 @method("analysis.compare_units")

@@ -20,6 +20,7 @@ from pyRadPlan.core import PyRadPlanBaseModel
 from pyRadPlan.core._units import ureg
 from pyRadPlan.cst import StructureSet
 from pyRadPlan.result import QuantityDistribution
+from pyRadPlan.analysis._grids import AnalysisGrid, structures_and_quantity_on_grid
 
 logger = logging.getLogger(__name__)
 
@@ -506,6 +507,7 @@ class DVHCollection(PyRadPlanBaseModel):
         cls,
         cst: StructureSet,
         dose: Union[QuantityDistribution, NDArray, sitk.Image],
+        grid: AnalysisGrid = "dose",
     ) -> Self:
         """
         Create DVH collection from a structure set.
@@ -516,11 +518,19 @@ class DVHCollection(PyRadPlanBaseModel):
             The structure set containing the VOIs (Volumes of Interest).
         dose : Union[QuantityDistribution, NDArray, sitk.Image]
             The dose-like quantity to compute the DVH from, e.g. ``result.physical_dose``.
+        grid : {"dose", "ct"}, default "dose"
+            The grid to analyse on. A plan result stores its quantities on the dose grid by
+            default, while the structures lie on the CT grid. ``"dose"`` takes the dose as it
+            is and resamples the full structures onto its grid (nearest neighbor, see
+            :meth:`~pyRadPlan.cst.StructureSet.on_grid`); ``"ct"`` resamples the dose onto the
+            CT grid of the structures (linear interpolation) instead. Both agree when the dose
+            lies on the CT grid, and arrays, which carry no grid, are used as they are.
 
         Returns
         -------
             DVHCollection: Collection of DVH curves for all structures
         """
+        cst, dose = structures_and_quantity_on_grid(cst, dose, grid)
         dvhs = [DVH.compute(quantity=dose, mask=voi.mask, name=voi.name) for voi in cst.vois]
         return cls(dvhs=dvhs)
 

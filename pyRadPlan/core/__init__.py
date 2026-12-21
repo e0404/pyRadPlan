@@ -40,7 +40,7 @@ from ._base_data import (
     shared_base_data_roots,
     user_base_data_dir,
 )
-from ._grids import Grid
+from ._grids import Grid, grid_of_image, same_grid
 
 # Settings initialization imports core paths. Loading resampling here would import
 # xp_utils, which itself needs the settings singleton before it is constructed.
@@ -78,6 +78,8 @@ __all__ = [
     "PyRadPlanBaseModel",
     "PyRadPlanError",
     "Grid",
+    "grid_of_image",
+    "same_grid",
     "ArrayBackendGridResampler",
     "np2sitk",
     "resample_image",

@@ -23,7 +23,9 @@ def test_volume_of_a_component_key(pipeline):
     response = client.ok("view.volume", {"name": "physical_dose_beam 1"})
     assert response["result"]["name"] == "physical_dose_beam 1"
     assert response["result"]["unit"] == "Gy"
-    expected = sitk.GetArrayFromImage(session.workspace.result.beam.physical_dose[1].values)
+    expected = sitk.GetArrayFromImage(
+        session.workspace.result.ct_quantity("physical_dose", beam=1).values
+    )
     np.testing.assert_allclose(_array(response), expected.astype(np.float32))
     assert response["result"]["range"] == [float(expected.min()), pytest.approx(expected.max())]
     response = client.call("view.volume", {"name": "physical_dose_beam 7"})

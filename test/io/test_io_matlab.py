@@ -227,3 +227,54 @@ def test_matlab_roundtrip_preserves_bio_model_parameters(tmp_path):
 
     assert reloaded.bio_model == pln.bio_model
     assert reloaded.bio_model.rbe == pytest.approx(1.23)
+
+
+def _dose_grid_case():
+    from pyRadPlan.core import Grid
+    from pyRadPlan.result import create_result
+
+    cube = sitk.GetImageFromArray(np.zeros((6, 8, 9), dtype=np.float32))
+    cube.SetSpacing((2.0, 2.0, 3.0))
+    cube.SetOrigin((-5.0, 4.0, 1.0))
+    ct = CT(cube_hu=cube)
+    dose_grid = ct.grid.resample({"x": 4.0, "y": 4.0, "z": 6.0})
+    values = np.random.default_rng(0).uniform(0.0, 2.0, dose_grid.dimensions[::-1])
+    dose = sitk.GetImageFromArray(values.astype(np.float32))
+    dose.SetSpacing(tuple(dose_grid.resolution_vector))
+    dose.SetOrigin(tuple(dose_grid.origin))
+    result = create_result(physical_dose=dose, ct_grid=Grid.from_sitk_image(cube))
+    return ct, dose, result
+
+
+def test_matlab_export_puts_a_dose_grid_result_on_the_ct_grid(tmp_path):
+    ct, dose, result = _dose_grid_case()
+    out = tmp_path / "result.mat"
+
+    save_data(ct=ct, result=result, file_name=str(out))
+
+    cube = matfile.load(out)["resultGUI"]["physicalDose"]
+    assert cube.shape == (8, 9, 6)
+    expected = result.ct_quantity("physical_dose").values
+    np.testing.assert_array_equal(cube, np.transpose(sitk.GetArrayFromImage(expected), (1, 2, 0)))
+    assert result.physical_dose.values is not expected
+
+
+def test_matlab_export_without_a_ct_uses_the_ct_grid_of_the_result(tmp_path):
+    _, _, result = _dose_grid_case()
+    out = tmp_path / "result.mat"
+
+    save_data(result=result, file_name=str(out))
+
+    assert matfile.load(out)["resultGUI"]["physicalDose"].shape == (8, 9, 6)
+
+
+def test_matlab_export_puts_a_bare_dose_on_the_ct_grid(tmp_path):
+    ct, dose, _ = _dose_grid_case()
+    out = tmp_path / "dose.mat"
+
+    save_data(ct=ct, dose=dose, file_name=str(out))
+    assert matfile.load(out)["resultGUI"]["physicalDose"].shape == (8, 9, 6)
+
+    save_data(dose=dose, file_name=str(out))
+    z, y, x = sitk.GetArrayFromImage(dose).shape
+    assert matfile.load(out)["resultGUI"]["physicalDose"].shape == (y, x, z)

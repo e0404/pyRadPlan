@@ -424,6 +424,16 @@ def dosed():
     return s
 
 
+def test_agents_work_on_the_ct_grid_whatever_the_result_stores(dosed):
+    from pyRadPlan.core import same_grid
+
+    plan = dosed.plans[-1]
+    assert not plan.result.is_on_ct_grid
+    assert same_grid(plan.dose, dosed.ct.cube_hu)
+    assert same_grid(dosed.dose, dosed.ct.cube_hu)
+    assert plan.dose is plan.result.ct_quantity(plan.quantity).values
+
+
 def test_localize_hot_and_cold_spots(dosed):
     hot = dosed.localize_dose_spots("hot", 1.2)
     assert hot["spots"] and hot["spots"][0]["dose_extreme"] > 1.2
@@ -562,7 +572,7 @@ def test_optimize_uses_scipy_on_the_cpu_and_is_reproducible(dosed, monkeypatch):
     assert settings.xp.prefer_gpu == before
     plan = dosed.plans[-1]
     assert plan.fluence.size == dosed.dij.total_num_of_bixels
-    assert plan.dose is plan.result[plan.quantity].values
+    assert plan.dose is plan.result.ct_quantity(plan.quantity).values
     assert not plan.result.beam_quantities  # kept plans hold the totals only
 
 

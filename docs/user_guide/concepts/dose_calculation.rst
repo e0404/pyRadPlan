@@ -125,8 +125,9 @@ raise.
 Grid information
 ~~~~~~~~~~~~~~~~
 
-Dose is typically computed on a coarser *dose grid* (for speed) and then interpolated back to
-the *CT grid* for display:
+Dose is typically computed on a coarser *dose grid* (for speed). Plan results keep their
+quantities on this dose grid by default and compute the values on the *CT grid* where they
+are needed (display, comparison with the structures of the CT, export to matRad):
 
 .. list-table::
    :header-rows: 1
@@ -143,17 +144,70 @@ the *CT grid* for display:
    * - ``total_num_of_bixels``
      - Number of beamlets (= columns of the dose matrix).
 
-Reconstructing dose on the CT grid
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. _result_grids:
+
+Result grids
+~~~~~~~~~~~~
+
+A plan result (:class:`~pyRadPlan.result.PlanResult`) stores all its quantities on one grid.
+Which one is a global setting, ``result_grid`` (``pyRadPlan.settings.result_grid``,
+environment variable ``PYRADPLAN_RESULT_GRID``), read when a result is created from a dose
+influence matrix, i.e. by the forward dose calculation, the optimization and the sequencing:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - ``result_grid``
+     - Stored quantities
+   * - ``"dose_grid"`` (default)
+     - On the dose grid. A result of 27 scenarios of 7 quantities on a 512 x 512 x 116 CT needs
+       23 GB on the CT grid and 1.6 GB on a 3 mm dose grid. CT-grid values are computed on
+       demand.
+   * - ``"ct_grid"``
+     - Resampled onto the CT grid when the result is created, as pyRadPlan did before the
+       default changed.
+   * - ``"both"``
+     - Both: the stored quantities on the dose grid and a copy on the CT grid
+       (``result.ct_quantities``, ``ct_beam_quantities``, ``ct_scenario_quantities``).
+
+``result.grid`` is the grid of the stored quantities, ``result.ct_grid`` the grid of the CT the
+result belongs to (``None`` for results of unknown origin, whose quantities are then taken to lie
+on the CT grid) and ``result.is_on_ct_grid`` tells whether they are the same. Whatever the
+setting, :meth:`~pyRadPlan.result.PlanResult.ct_quantity` returns any quantity, per-beam or
+per-scenario entry on the CT grid, interpolating linearly from the stored grid (zero outside it)
+where necessary; the interpolated cubes are cached on the result, within a memory limit.
 
 .. code-block:: python
 
-    # Compute dose for optimized fluence and resample to CT grid
-    result = dij.compute_result_ct_grid(fluence)
-    physical_dose_ct = result.physical_dose.values  # SimpleITK image on the CT grid
+    # Dose of the optimized fluence on the dose grid (default) ...
+    result = dij.compute_result(fluence)
+    dose = result.physical_dose.values          # SimpleITK image on result.grid
+
+    # ... and on the CT grid, for display or comparison with the CT
+    dose_ct = result.ct_quantity("physical_dose").values
+
+    # Explicitly for one result, independent of the setting
+    result = dij.compute_result(fluence, grid="ct_grid")
+
+    # The same result with every quantity on the CT grid
+    result_ct = result.to_grid()
 
     # Inspect which quantities are available
     print(dij.quantities)   # e.g. ['physical_dose', 'alpha_dose', 'sqrt_beta_dose']
+
+:meth:`~pyRadPlan.dij.Dij.compute_result_dose_grid` and
+:meth:`~pyRadPlan.dij.Dij.compute_result_ct_grid` always store on the dose grid and the CT grid,
+respectively.
+
+Plan analysis follows the grid of the quantity. :meth:`pyRadPlan.analysis.DVHCollection.from_structure_set`
+and :meth:`pyRadPlan.analysis.QICollection.from_structure_set` resample the *full* structures
+(not the overlap-cut ones of the optimization) onto the dose grid with nearest neighbor
+(:meth:`~pyRadPlan.cst.StructureSet.on_grid`), so the dose is not interpolated, or, with
+``grid="ct"``, interpolate the dose onto the CT grid and use the structures as they are. The
+difference between the two is the discretization error of the dose grid.
+:func:`~pyRadPlan.visualization.plot_slice` interpolates an overlay on another grid onto the
+CT grid, and the matRad export writes the cubes on the CT grid, as matRad expects them.
 
 Dose engines
 ------------

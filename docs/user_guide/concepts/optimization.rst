@@ -33,7 +33,10 @@ Under the hood, this function:
 2. Reads objectives from each VOI in ``cst``.
 3. Resolves required :ref:`quantities <concept_quantities>` from ``dij``.
 4. Calls the solver and returns a :class:`~pyRadPlan.result.PlanResult` with the quantities on
-   the CT grid and the optimal fluence vector (``result.fluence``).
+   the dose grid and the optimal fluence vector (``result.fluence``). The ``result_grid``
+   setting chooses the grid (``"dose_grid"``, ``"ct_grid"`` or ``"both"``, see
+   :ref:`result_grids`); ``result.ct_quantity("physical_dose")`` gives a quantity on the CT grid
+   whichever it is.
 
 .. _concept_initial_fluence:
 
@@ -673,18 +676,22 @@ computing the result images:
 
 .. code-block:: python
 
-    result = dij.compute_result_ct_grid(fluence, scenarios=True)
+    result = dij.compute_result(fluence, scenarios=True)
 
     nominal = result.physical_dose
     per_scenario = result.scenario.physical_dose     # one distribution per scenario
     third = per_scenario[3]                          # index = flat index in dij.scenarios
     label = result.scenario_labels[3]
+    third_on_ct = result.ct_quantity("physical_dose", scenario=3)   # on the CT grid
 
 Next to the usual quantities (``result.quantities``) and per-beam quantities
 (``result.beam_quantities``), the result holds ``result.scenario_quantities``: per quantity a
 list with one distribution per scenario (``None`` for scenarios that are not computed). The
 position in the list is the flat index of the scenario in the set, which is also the slot in
 the influence-matrix containers of the Dij; ``result.scenario_labels`` names the scenarios.
+Per-scenario results are where the dose grid pays off most: 27 scenarios of 7 quantities need
+23 GB on the CT grid of a 512 x 512 x 116 CT and 1.6 GB on a 3 mm dose grid, which is why
+results keep their quantities on the dose grid by default.
 
 Robustness in the GUI
 ~~~~~~~~~~~~~~~~~~~~~
