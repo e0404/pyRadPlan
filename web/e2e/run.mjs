@@ -211,7 +211,13 @@ try {
   await page.goto(`${base}?backend=mock&speed=0&sliceMode`);
   await tid("boot-splash").waitFor({ state: "detached", timeout: 15000 });
   await page.waitForFunction(() => window.__pyrpApp?.useApp.getState().session);
-  await openPhantom("TG119");
+  // The workflow's Load Phantom… dialog is the other way to open a phantom.
+  await tid("btn-load-phantom").click();
+  await tid("phantom-dialog").waitFor();
+  const phantomLabels = await tid("phantom-choice").locator("option").allTextContents();
+  expect(phantomLabels.includes("TG119 (local)"), "Load Phantom… lists TG119 as a local phantom");
+  await tid("phantom-choice").selectOption("TG119");
+  await tid("phantom-dialog-ok").click();
   await page.waitForFunction(() => document.querySelector('[data-testid="dot-load"]')?.getAttribute("data-status") === "done");
   await waitIdle();
   await computeResult();

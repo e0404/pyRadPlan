@@ -117,10 +117,11 @@ production host must send the same headers (or use a service-worker shim such as
 - The workflow grid follows the Qt widget's columns; the protocol's five stages map to its three
   dots: Loading = `data`, Dose Influence = worst of `stf`/`dij` (missing if `dij` is missing),
   Result Computation = `optimization`. The buttons are the Qt ones in the Qt places (Load File /
-  Load Folder / Import from Binary, Calc. Dose Influence / Load Dij, Optimize / Recalculate Dose /
-  Run Sequencing, Snapshot Result); there is no Run All, Generate STF or phantom selector, phantoms
-  are opened from File > Open Example Phantom as in Qt. "Import from Binary" ("Not yet implemented", as Qt) is
-  disabled. "Load Folder" opens the browser's folder chooser for DICOM data (`loadDicomFolder` in
+  Load Folder / Load Phantom…, Calc. Dose Influence / Load Dij, Optimize / Recalculate Dose /
+  Run Sequencing, Snapshot Result); there is no Run All or Generate STF. "Load Phantom…" opens a
+  dialog (`components/io/PhantomDialog.tsx`, Qt `_phantom_dialog.py`) with the phantoms of
+  `base_data.list {kind: "phantoms"}` in a dropdown, each marked `local` or `download`; phantoms
+  are also opened from File > Open Example Phantom as in Qt. "Load Folder" opens the browser's folder chooser for DICOM data (`loadDicomFolder` in
   `store/ioActions.tsx`; the first time in a tab after a note that the files stay in the browser): the
   files with the DICOM preamble are passed to the Python runtime of the tab with `data.scan_dicom`,
   the Import DICOM dialog (`components/io/DicomImportDialog.tsx`) picks CT series, structure set

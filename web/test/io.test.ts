@@ -14,7 +14,7 @@ import { askFolderKind, folderHasDicom, folderRoute, hasVoxelplanData, isDicomBy
 import { useDialogs } from "../src/store/dialogStore";
 import type { ReactElement } from "react";
 import { describeDownload, downloadFile, safeFilename, type DownloadEnv } from "../src/components/io/download";
-import { buildMenus, canSave, findEntry, type MenuInput } from "../src/components/io/menuModel";
+import { buildMenus, canSave, findEntry, phantomChoiceLabel, phantomChoices, type MenuInput } from "../src/components/io/menuModel";
 import { baseNameOf, formatLogLine, sanitizeTag, splashPhase, statusWithFurtherResults, visibleLogs } from "../src/components/io/models";
 import { orderSections } from "../src/components/settings/model";
 import { lockedByUiMode } from "../src/store/uiMode";
@@ -237,6 +237,20 @@ describe("menu model", () => {
     const menu = findEntry(fileMenu(menuInput()).entries, "phantoms");
     const names = menu?.kind === "submenu" ? menu.entries.filter((e) => e.kind === "item" && e.action === "loadPhantom").map((e) => e.id) : [];
     expect(names).toEqual(["phantom:TG119", "phantom:Liver"]);
+  });
+
+  it("offers the phantoms of Load Phantom… as local files, labelled with their location", () => {
+    const phantoms = {
+      rows: [
+        { name: "TG119", file: "TG119.mat", source: "bundled" as const, removable: false },
+        { name: "Mine.npz", file: "Mine.npz", source: "user" as const, removable: true },
+      ],
+      folders: [{ source: "user" as const, label: "Added by you", path: "/data/phantoms" }],
+    };
+    const choices = phantomChoices(info(), phantoms);
+    expect(choices.map(phantomChoiceLabel)).toEqual(["TG119 (local)", "Mine (local)"]);
+    expect(choices.map((c) => c.tooltip)).toEqual(["Shipped with pyRadPlan", "/data/phantoms/Mine.npz"]);
+    expect(phantomChoices(info(), null).map((c) => c.name)).toEqual(["TG119", "Liver"]);
   });
 
   it("checks the UI mode, dark mode and log panel entries", () => {

@@ -1,7 +1,7 @@
 import { useRef } from "react";
 import type { StageStatus } from "../api";
 import { actions, useApp, type Progress } from "../store/appStore";
-import { chooseAndLoadDij, chooseAndLoadFolder, exportPatient, loadFile, snapshotResult } from "../store/ioActions";
+import { chooseAndLoadDij, chooseAndLoadFolder, chooseAndLoadPhantom, exportPatient, loadFile, snapshotResult } from "../store/ioActions";
 import { resolvePendingChanges } from "../store/pendingChanges";
 import { FOLDER_IMPORT_TIP, folderImport, LOAD_FILE_TIP, loadAccept } from "./io/capabilities";
 import { statusWithFurtherResults } from "./io/models";
@@ -36,13 +36,15 @@ export function busyStatusText(busy: string, progress: Progress | null): string 
   return parts.length > 1 ? parts.join(" · ") : `${progress.label}…`;
 }
 
+const LOAD_PHANTOM_TIP = "Choose one of the provided phantoms (e.g. TG119) and load it";
+
 const SNAPSHOT_TIP =
   "Keep a copy of the current result in the workspace. Use File > Save Result… to write it to disk.";
 
 /**
  * Mirror of `pyRadPlan.gui.widgets.workflow.WorkflowWidget`: status row, busy bar and the stage
- * grid with the Qt buttons in the Qt places. Phantoms are opened from File > Open Example Phantom,
- * as in Qt.
+ * grid with the Qt buttons in the Qt places. Phantoms are opened from Load Phantom… or from
+ * File > Open Example Phantom, as in Qt.
  */
 export function WorkflowWidget() {
   const state = useApp((s) => s.state);
@@ -184,8 +186,14 @@ export function WorkflowWidget() {
           Export…
         </button>
 
-        <button className="btn" disabled title="Not yet implemented" data-testid="btn-import-binary">
-          Import from Binary
+        <button
+          className="btn"
+          disabled={!idle || !hasMethod("data.load_phantom")}
+          title={hasMethod("data.load_phantom") ? LOAD_PHANTOM_TIP : "This backend cannot load phantoms."}
+          onClick={() => void chooseAndLoadPhantom()}
+          data-testid="btn-load-phantom"
+        >
+          Load Phantom…
         </button>
         <span />
         <button

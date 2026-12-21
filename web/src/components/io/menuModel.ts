@@ -113,22 +113,49 @@ export function canSave(state: SessionState | null, entryId: string, object: Exp
   return typeof flag === "boolean" ? flag : state.has[HAS_KEY[object]];
 }
 
-export function phantomEntries(info: AppInfo | null, listing: PhantomListing | null, enabled: boolean, startHint = false): MenuEntry[] {
-  const entries: MenuEntry[] = [];
+/** Where a phantom comes from: a file on this computer, or one that must be downloaded first (none yet). */
+export type PhantomLocation = "local" | "download";
+
+/** A phantom offered by File > Open Example Phantom and the workflow's Load Phantom… (Qt `_phantom_dialog.py`). */
+export interface PhantomChoice {
+  name: string;
+  source: string;
+  location: PhantomLocation;
+  tooltip: string;
+}
+
+/** The phantoms of the listing, shipped ones first (a v0 backend falls back to `info.phantoms`). */
+export function phantomChoices(info: AppInfo | null, listing: PhantomListing | null): PhantomChoice[] {
   const rows: Array<{ name: string; file: string; source: string; path?: string }> =
     listing?.rows ?? (info?.phantoms ?? []).map((name) => ({ name, file: `${name}.mat`, source: "bundled" }));
-  let previous: string | null = null;
-  for (const row of rows) {
-    if (previous !== null && row.source !== previous) entries.push(sep(`phantom-sep-${row.source}`));
-    previous = row.source;
-    const name = row.name.replace(/\.(mat|npz)$/i, "");
+  return rows.map((row) => {
     const folder = listing?.folders.find((f) => f.source === row.source)?.path;
+    return {
+      name: row.name.replace(/\.(mat|npz)$/i, ""),
+      source: row.source,
+      location: "local",
+      tooltip: row.source === "bundled" ? "Shipped with pyRadPlan" : (row.path ?? (folder ? `${folder}/${row.file}` : row.file)),
+    };
+  });
+}
+
+/** Entry of the Load Phantom… dropdown, e.g. "TG119 (local)". */
+export function phantomChoiceLabel(choice: PhantomChoice): string {
+  return `${choice.name} (${choice.location})`;
+}
+
+export function phantomEntries(info: AppInfo | null, listing: PhantomListing | null, enabled: boolean, startHint = false): MenuEntry[] {
+  const entries: MenuEntry[] = [];
+  let previous: string | null = null;
+  for (const choice of phantomChoices(info, listing)) {
+    if (previous !== null && choice.source !== previous) entries.push(sep(`phantom-sep-${choice.source}`));
+    previous = choice.source;
     entries.push(
-      item(`phantom:${name}`, name, "loadPhantom", {
-        arg: name,
+      item(`phantom:${choice.name}`, choice.name, "loadPhantom", {
+        arg: choice.name,
         enabled,
-        tooltip: row.source === "bundled" ? "Shipped with pyRadPlan" : (row.path ?? (folder ? `${folder}/${row.file}` : row.file)),
-        highlight: startHint && row.source === "bundled" && name === START_HINT_PHANTOM,
+        tooltip: choice.tooltip,
+        highlight: startHint && choice.source === "bundled" && choice.name === START_HINT_PHANTOM,
       }),
     );
   }

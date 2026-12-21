@@ -174,8 +174,10 @@ class WorkflowWidget(WorkspaceWidget):
         # the duplication is intentional so the workflow reads top to bottom.
         self._btn_load_file = self._add_button("Load File", self._on_load_file)
         self._btn_load_folder = self._add_button("Load Folder", self._on_load_folder)
-        self._btn_import_bin = self._add_button(
-            "Import from Binary", self._on_import_binary, implemented=False
+        self._btn_load_phantom = self._add_button(
+            "Load Phantom…",
+            self._on_load_phantom,
+            tooltip="Choose one of the provided phantoms (e.g. TG119) and load it",
         )
         self._btn_calc_dose = self._add_button("Calc. Dose Influence", self._on_calc_dose)
         self._btn_load_dij = self._add_button("Load Dij", self._on_load_dij)
@@ -213,7 +215,7 @@ class WorkflowWidget(WorkspaceWidget):
         # Col 0: loading
         grid.addWidget(self._btn_load_file, 1, 0)
         grid.addWidget(self._btn_load_folder, 2, 0)
-        grid.addWidget(self._btn_import_bin, 3, 0)
+        grid.addWidget(self._btn_load_phantom, 3, 0)
         # Col 1: dose influence
         grid.addWidget(self._btn_calc_dose, 1, 1)
         grid.addWidget(self._btn_load_dij, 2, 1)
@@ -229,29 +231,17 @@ class WorkflowWidget(WorkspaceWidget):
         root.addStretch()
 
     def _add_button(
-        self,
-        text: str,
-        slot: Callable,
-        *,
-        implemented: bool = True,
-        tooltip: Optional[str] = None,
+        self, text: str, slot: Callable, *, tooltip: Optional[str] = None
     ) -> QPushButton:
-        """Create a button wired to *slot*.
+        """Create a button wired to *slot*, registered as an action button.
 
-        Implemented buttons are registered as action buttons (toggled by the
-        busy/enable cycle).  Buttons marked ``implemented=False`` are permanently
-        disabled with an explanatory tooltip and deliberately *not* registered,
-        so the busy cycle never re-enables them.
+        Action buttons are disabled while a computation runs (the busy/enable cycle).
         """
         btn = QPushButton(text)
         btn.clicked.connect(slot)
-        if not implemented:
-            btn.setEnabled(False)
-            btn.setToolTip(tooltip or "Not yet implemented")
-        else:
-            self._action_buttons.append(btn)
-            if tooltip:
-                btn.setToolTip(tooltip)
+        self._action_buttons.append(btn)
+        if tooltip:
+            btn.setToolTip(tooltip)
         return btn
 
     @staticmethod
@@ -1042,8 +1032,15 @@ class WorkflowWidget(WorkspaceWidget):
         if operation is not None:
             self._run_operation(operation, on_error=explain)
 
-    def _on_import_binary(self) -> None:
-        QMessageBox.information(self, "Binary Import", "Binary import is not yet implemented.")
+    def _on_load_phantom(self) -> None:
+        from ._phantom_dialog import PhantomDialog  # noqa: PLC0415
+
+        dialog = PhantomDialog(parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        name = dialog.phantom()
+        if name is not None:
+            self.load_phantom(name)
 
     def _on_refresh(self) -> None:
         self._ws.refresh()

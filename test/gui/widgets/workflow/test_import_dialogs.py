@@ -255,3 +255,47 @@ def test_merge_loaded_data_keeps_dose_as_imported_result(qapp):
     assert ws.result is None
     assert isinstance(ws.results["imported"], PlanResult)
     assert "physical_dose" in ws.results["imported"]
+
+
+def test_phantom_choices_list_the_shipped_tg119_as_local(qapp):
+    from pyRadPlan.gui.widgets.workflow._phantom_dialog import PhantomDialog, phantom_choices
+
+    choices = phantom_choices()
+    tg119 = next(c for c in choices if c.name == "TG119")
+    assert tg119.location == "local" and tg119.label == "TG119 (local)"
+    assert tg119.tooltip == "Shipped with pyRadPlan"
+
+    dialog = PhantomDialog(choices)
+    labels = [dialog._combo.itemText(i) for i in range(dialog._combo.count())]
+    assert labels == [c.label for c in choices]
+    assert dialog.phantom() == choices[0].name
+
+
+def test_phantom_dialog_without_phantoms_cannot_load(qapp):
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    from pyRadPlan.gui.widgets.workflow._phantom_dialog import PhantomDialog
+
+    dialog = PhantomDialog([])
+    ok = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok)
+    assert not ok.isEnabled() and dialog.phantom() is None
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_load_phantom_button_loads_the_chosen_phantom(qapp, monkeypatch, accepted):
+    from PySide6.QtWidgets import QDialog
+
+    from pyRadPlan.gui.widgets.workflow import _phantom_dialog
+    from pyRadPlan.gui.widgets.workflow import _workflow_widget as wf
+
+    choice = _phantom_dialog.PhantomChoice("Water", "local", "")
+    monkeypatch.setattr(_phantom_dialog, "phantom_choices", lambda: [choice])
+    code = QDialog.DialogCode.Accepted if accepted else QDialog.DialogCode.Rejected
+    monkeypatch.setattr(_phantom_dialog.PhantomDialog, "exec", lambda self: code)
+    loaded = []
+    monkeypatch.setattr(wf.WorkflowWidget, "load_phantom", lambda self, name: loaded.append(name))
+
+    w = WorkflowWidget(WorkspaceManager())
+    assert w._btn_load_phantom.text() == "Load Phantom…"
+    w._btn_load_phantom.click()
+    assert loaded == (["Water"] if accepted else [])

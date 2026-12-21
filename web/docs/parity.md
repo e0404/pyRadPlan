@@ -262,11 +262,11 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | Stop (cooperative; optimization keeps last iterate: under Pyodide the first interrupt requests the cooperative stop of an optimization, a second one discards it) | `:265-272,613-619` | verified on Pyodide | done | interrupt buffer / `session.cancel` (native) |
 | Busy bar (indeterminate → determinate nested fraction) | `:276-282,636-684` | verified on Pyodide | done | `progress` events |
 | Progress text in the status label while busy (Qt: the progress levels; web: label · detail · fraction, no separate detail line) | `:657-664,697` | done (mock e2e) | frontend | `progress` events |
-| Button grid exactly as Qt: Loading = Load File / Load Folder / Import from Binary, Dose Influence = Calc. Dose Influence / Load Dij, Result Computation = Optimize / Recalculate Dose, Export / Save = Snapshot Result; no Run All, Generate STF or phantom selector (phantoms: File > Open Example Phantom) | `:284-330` | verified on Pyodide | impl | – |
+| Button grid exactly as Qt: Loading = Load File / Load Folder / Load Phantom…, Dose Influence = Calc. Dose Influence / Load Dij, Result Computation = Optimize / Recalculate Dose, Export / Save = Snapshot Result; no Run All or Generate STF | `:284-330` | verified on Pyodide | impl | – |
 | Status dots Loading / Dose Influence / Result Computation (tooltips) | `:302-316,456-477` | verified on Pyodide | done | `state.stages` |
 | Load File | `:286` | verified on Pyodide | impl (formats as in File menu) | `data.load_file` |
 | Load Folder | `:287` | verified on Pyodide | impl (DICOM folders, as the File menu entry) | `data.scan_dicom` |
-| Import from Binary (Qt: permanently disabled "Not yet implemented") | `:288-290` | stub (as Qt; reason from the real capabilities) | mirror-off | – |
+| Load Phantom… (dialog: provided phantoms in a dropdown, each marked `local` or `download`) | `:177-181,1035-1043` | done (mock e2e) | impl | `base_data.list`, `data.load_phantom` |
 | Calc. Dose Influence (pending-edit check, bio-model check dialog, always generates the stf again; v1 amendment 20) | `:291,1199-1220` | verified on Pyodide | done | `workflow.calc_dose_influence` |
 | Load Dij (stf + dij from .mat; warns when the file has no dij) | `:292,1014-1035` | verified on Pyodide | impl | `data.load_dij` |
 | Optimize (pending-edit check, biological-objective check, opens the status window) | `:293,1268-1316` | verified on Pyodide | impl (status window) | `workflow.optimize`, `progress` events |
