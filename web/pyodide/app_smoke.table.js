@@ -372,6 +372,13 @@ result`,
   })),
   {
     v: 1,
+    method: "export.save",
+    note: "result npz on the CT grid (dose_grid: false)",
+    params: { object: "result", format: "npz", dose_grid: false },
+    expect: (r, resp) => resp.buffers[r.data.$array]?.nbytes > 1000 || `${resp.buffers[r.data.$array]?.nbytes} bytes`,
+  },
+  {
+    v: 1,
     python: (ctx) => `
 import pyRadPlan.app as app
 saved = app.dispatch({"id": 1, "session": "${ctx.session}", "method": "export.save", "params": {"object": "dij", "format": "mat"}})

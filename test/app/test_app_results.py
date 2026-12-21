@@ -390,7 +390,7 @@ def test_loading_without_a_ct_keeps_the_other_results_and_a_ct_replaces_them():
     session = Session(auto_plan=False)
     ws = session.workspace
     plan, snapshot = create_result({"physical_dose": _image()}), create_result({"let": _image()})
-    ws.set_many(ct=object(), results={"plan": plan, "first": snapshot}, active_result="plan")
+    ws.set_many(ct=_image(), results={"plan": plan, "first": snapshot}, active_result="plan")
     ws.pln = object()
     assert session.tracker.result_stale
 

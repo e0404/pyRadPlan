@@ -13,7 +13,7 @@ from pyRadPlan.ct import CT
 from pyRadPlan.cst import StructureSet
 from pyRadPlan.result import PlanResult, validate_result
 
-from ..base import BaseExporter
+from ..base import BaseExporter, check_export_grid
 from ._export_common import (
     RT_PLAN_FILE,
     RT_STRUCT_STORAGE,
@@ -141,6 +141,12 @@ class DicomExporter(BaseExporter):
         (1000 bins from zero to the maximum dose, volumes in cm3), computed on the dose grid
         with the masks of the structures. Needs a ``cst`` exported as RTSTRUCT in the same
         call, which the DVHs reference; otherwise a warning is issued and no DVHs are written.
+    grid : {"dose", "ct"}, default "dose"
+        The grid of the RTDOSE files of a ``result`` (or of ``results``): ``"dose"`` writes each
+        dose on the grid it is stored on, the dose grid of a plan result, cropped to the box
+        that holds the dose; ``"ct"`` writes it on the CT grid of the result. A result stored
+        on the CT grid is written there either way. The RT DVH module (``dvh``) is computed on
+        the grid written. A ``dose=`` image is written on its own grid.
     references : DicomReferences, optional
         Instances an earlier export wrote (its :attr:`exported`), for the objects this export
         does not write: the CT series (taking precedence over the series of the CT's
@@ -218,6 +224,7 @@ class DicomExporter(BaseExporter):
     export_plan: bool = True
     export_ct: bool = True
     dvh: bool = False
+    grid: str = "dose"
     references: Optional[DicomReferences] = None
     exported: Optional[DicomReferences] = None
     #: Plan referenced by the exported RTDOSE files; set by the RT plan export.
@@ -236,8 +243,10 @@ class DicomExporter(BaseExporter):
         dvh: bool = False,
         export_ct: bool = True,
         references: Optional[DicomReferences] = None,
+        grid: str = "dose",
     ):
         super().__init__(path)
+        self.grid = check_export_grid(grid)
         self.references = references
         self.exported = None
         self.export_plan = bool(export_plan)
@@ -434,6 +443,7 @@ class DicomExporter(BaseExporter):
                     plan_ref=self._plan_ref,
                     dvh=dvh_export,
                     skipped_beams=self._plan_ref.skipped_beams if self._plan_ref else (),
+                    grid=self.grid,
                 )
             )
         for name, label in result_labels(results).items():
@@ -447,6 +457,7 @@ class DicomExporter(BaseExporter):
                     dvh=dvh_export,
                     name=label,
                     series_number=2 + written_doses,
+                    grid=self.grid,
                 )
             )
         if (

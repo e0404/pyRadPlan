@@ -29,7 +29,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pyRadPlan.app._io import voxelplan_catalog, voxelplan_dose_entry
+from pyRadPlan.app._io import (
+    ADOPT_DOSE_GRID_HINT,
+    OWN_GRID_HINT,
+    voxelplan_catalog,
+    voxelplan_dose_entry,
+)
 
 _BROWSE = "__browse__"
 _CURRENT_CT = "__current_ct__"
@@ -176,6 +181,20 @@ class VoxelplanImportDialog(QDialog):
         self._form.addRow("Energy tolerance:", self._tolerance)
 
         self._form.addRow("Doses:", self._build_dose_widget())
+
+        self._own_grid = QCheckBox("Keep dose on its own grid")
+        self._own_grid.setChecked(True)
+        self._own_grid.setToolTip(OWN_GRID_HINT)
+        self._form.addRow(self._own_grid)
+
+        self._adopt_grid = QCheckBox("Use the grid of the dose for the dose calculation")
+        self._adopt_grid.setToolTip(ADOPT_DOSE_GRID_HINT)
+        self._adopt_touched = False
+        self._adopt_grid.clicked.connect(self._adopt_clicked)
+        self._form.addRow(self._adopt_grid)
+        self._own_grid.toggled.connect(lambda _: self._update_adopt())
+        self._import_dij.toggled.connect(lambda _: self._update_adopt())
+        self._dose_table.itemChanged.connect(lambda _: self._update_adopt())
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -390,6 +409,34 @@ class VoxelplanImportDialog(QDialog):
         self._import_dij.setEnabled(on and bool(entry and entry["has_dij"]))
         for widget in (self._mode_combo, self._machine_combo, self._tolerance):
             widget.setEnabled(on)
+        self._update_adopt()
+
+    def _checked_doses(self) -> list[str]:
+        return [
+            self._dose_table.item(row, 0).data(_PATH_ROLE)
+            for row in range(self._dose_table.rowCount())
+            if self._dose_table.item(row, 0).checkState() == Qt.CheckState.Checked
+        ]
+
+    def _adopt_clicked(self) -> None:
+        self._adopt_touched = True
+
+    def _update_adopt(self) -> None:
+        """Offer the dose grid for the plan, checked while a plan is imported with a dose.
+
+        The matrix of an imported ``.dij`` is on the CT grid, so it excludes the choice.
+        """
+        if not hasattr(self, "_adopt_grid"):
+            return
+        with_dose = bool(self._checked_doses())
+        dij = self._import_dij.isEnabled() and self._import_dij.isChecked()
+        allowed = with_dose and self._own_grid.isChecked() and not dij
+        self._adopt_grid.setEnabled(allowed)
+        if not self._adopt_touched:
+            plan = self._import_plan.isEnabled() and self._import_plan.isChecked()
+            self._adopt_grid.blockSignals(True)
+            self._adopt_grid.setChecked(allowed and plan)
+            self._adopt_grid.blockSignals(False)
 
     # ------------------------------------------------------------------ doses
 
@@ -489,7 +536,10 @@ class VoxelplanImportDialog(QDialog):
             path), ``load_plan``, ``radiation_mode``, ``machine`` (``None`` for Generic, a name
             or the path of a ``.mat``), ``energy_tolerance``, ``load_dij``, ``doses`` (the
             paths of the checked doses, in the order of the table) and ``keep_ct`` (import onto
-            the CT of the workspace). With ``keep_ct``, ``series`` is the first series that
+            the CT of the workspace), ``own_grid`` (keep the doses on their own grid, else
+            resample them onto the CT grid) and ``adopt_dose_grid`` (the plan takes the grid of
+            the first dose as its dose grid; checked as long as the user has not touched it
+            while a plan is imported with a dose). With ``keep_ct``, ``series`` is the first series that
             matches the CT and ``structures`` is ``None`` (keep those of the workspace) unless
             a file is chosen; if no series matches, only the doses are imported: ``series``,
             ``plan`` and ``structures`` are ``None``.
@@ -517,6 +567,8 @@ class VoxelplanImportDialog(QDialog):
                 if self._dose_table.item(row, 0).checkState() == Qt.CheckState.Checked
             ],
             "keep_ct": keep_ct,
+            "own_grid": self._own_grid.isChecked(),
+            "adopt_dose_grid": self._adopt_grid.isEnabled() and self._adopt_grid.isChecked(),
         }
 
 

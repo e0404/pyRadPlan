@@ -97,6 +97,20 @@ CT/contours, HDF5 dose (a row of the dose table), plan metadata reads, explicitl
 matrix import, the DICOM-or-Voxelplan question, the explanation for a folder with only nested
 or unrecognized files, "Current CT" (keep patient, with a plan and doses) and its grid mismatch.
 
+Doses on the dose grid (v1 amendment 39): both GUIs have the same options with the same
+texts and defaults, from the shared app layer. Export: "Export doses on the dose grid" (ticked)
+in the Save Result dialog and as the `dose_grid` option of the DICOM and binary exports (the
+export dialogs disable it without the doses part). Import: "Keep dose on its own grid" (ticked)
+and "Use the grid of the dose for the dose calculation" in the DICOM and Voxelplan import
+dialogs (the latter unticked for DICOM, ticked at first for a Voxelplan plan imported with a
+dose, disabled without a dose, without the first option and with the dose influence matrix).
+Differences: the session state has no grid per result, so the web Save Result checkbox is always
+enabled (Qt disables it, with a tooltip, when every result is on the CT grid); the web mock keeps
+an imported DICOM dose on its modelled dose grid and takes that voxel size for the plan, it
+checks no coverage; the Voxelplan import has no mock handler. Not exercised in the browser
+against Pyodide: the options reach the real backend through `data.import_*` / `export.*` params
+only.
+
 ## Runtime checks behind the stubs
 
 What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
@@ -158,9 +172,9 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | Save Plan… (.mat; pending-edit check) | `_file.py:83-84` → `_workflow_widget.py:1515-1534` | verified on Pyodide | impl (mat, pickle) | `export.save {object:"pln"}` |
 | Save Dij… (.mat) | `_file.py:85-86` → `_workflow_widget.py:1536-1537` | verified on Pyodide | impl (mat, pickle) | `export.save {object:"dij"}` |
 | Save CST… format choice + "cannot store objectives" warning | `_file.py:87-89` → `_workflow_widget.py:1540-1616` | verified on Pyodide | impl: mat, pickle, HDF5, npz, DICOM RTSTRUCT / SEG (zip); label maps NIfTI/NRRD/MetaImage and the NRRD Slicer segmentation: stub (SimpleITK WriteImage) | `export.save {object:"cst"}`, `app.info.capabilities.formats` |
-| Save Result… (Save Result dialog, then image files) | `_file.py:90-91` → `_workflow_widget.py:1618-1701` | verified on Pyodide | impl with the browser-capable formats (npz, mat `resultGUI`, DICOM CT + RTDOSE + RT (Ion) Plan of the active result as zip; one file or zip); NIfTI/NRRD/MetaImage: stub (WriteImage). Qt asks "Image files" or DICOM first | `export.save {object:"result"}` |
+| Save Result… (Save Result dialog with the "Export doses on the dose grid" checkbox, then image files) | `_file.py:90-91` → `_workflow_widget.py:1618-1701` | verified on Pyodide (checkbox: done, mock unit tests) | impl with the browser-capable formats (npz, mat `resultGUI`, DICOM CT + RTDOSE + RT (Ion) Plan of the active result as zip; one file or zip); NIfTI/NRRD/MetaImage: stub (WriteImage). Qt asks "Image files" or DICOM first | `export.save {object:"result", dose_grid}` |
 | Save Workspace… (HDF5 by default or pickle, incl. all results and the active name; requires CT; pending-edit check) | `_file.py:94-95` → `_workflow_widget.py:1489-1513` | verified on Pyodide | impl (HDF5, reloads in the browser; pickle: cross-runtime compatibility depends on the shim fix) | `export.save {object:"workspace"}` |
-| Export DICOM… / Export Binary… (parts dialog: DICOM CT, structures as RTSTRUCT or SEG, RT plan, doses, DVHs, anonymize; binary CT, masks, doses as NIfTI/NRRD/MetaImage) | `_file.py` → `_workflow_widget.py` `export_dicom`, `export_binary`, `_export_dialog.py` | verified on Pyodide (DICOM; `e2e:pyodide` stage `export`) | impl: DICOM as one zip (the doses of all results in one folder level, later bundles of the session reference the CT series and RTSTRUCT of earlier ones); binary shown disabled with the reason (SimpleITK WriteImage) | `export.options`, `export.bundle` (v1 amendment 33) |
+| Export DICOM… / Export Binary… (parts dialog: DICOM CT, structures as RTSTRUCT or SEG, RT plan, doses, DVHs, anonymize; binary CT, masks, doses as NIfTI/NRRD/MetaImage) | `_file.py` → `_workflow_widget.py` `export_dicom`, `export_binary`, `_export_dialog.py` | verified on Pyodide (DICOM; `e2e:pyodide` stage `export`) | impl: DICOM as one zip (the doses of all results in one folder level, later bundles of the session reference the CT series and RTSTRUCT of earlier ones); binary shown disabled with the reason (SimpleITK WriteImage); the option "Export doses on the dose grid" (`dose_grid`, ticked, disabled without the doses part, v1 amendment 39) comes with the other options | `export.options`, `export.bundle` (v1 amendment 33) |
 | UI Mode ▸ Agentic (the left column becomes an Agent tab plus one tab per plan of the planning agent; see "Agentic mode") | `_file.py:27-31,98-110`, `_main_win.py:179-330` | none (Qt only; `web/src/store/uiMode.ts` lists only default and educational) | stub: `pydantic_ai` not installed in Pyodide; needs provider keys and cross-origin network calls from the browser. Not offered in the web menu yet (open) | – |
 | UI Mode ▸ Default / Educational (exclusive, tooltips) | `_file.py:98-110,159-161` | verified on Pyodide | impl (frontend setting; plan form locks `advanced` fields) | `app.settings` (optional), descriptors `advanced` |
 | Exit | `_file.py:113-114` | n/a | n/a (closing the tab) | – |
@@ -286,7 +300,7 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | Element | Qt | Web | Target | Methods |
 |---|---|---|---|---|
 | Import Binary Patient (CT file, masks table File/Name/Type, Add file(s)/Add folder/Remove) | `_binary_import_dialog.py:61-193` | stub (as Qt; reason from the real capabilities) | stub: CT and masks are read with `sitk.ReadImage` | – |
-| Import DICOM (CT series, structure set, dose combos) | `_dicom_import_dialog.py:48-127` | verified on Pyodide | impl: same combos and defaults (first structure set, "Auto (plan physical dose)"); "No CT series found in this folder." as Qt; Cancel discards the upload. All DICOM reading is pydicom (compressed pixel data needs a plugin the browser lacks) | `data.import_dicom` |
+| Import DICOM (CT series, structure set, dose combos, "Keep dose on its own grid", "Use the grid of the dose for the dose calculation") | `_dicom_import_dialog.py:48-127` | verified on Pyodide (the two checkboxes: done, mock unit tests) | impl: same combos and defaults (first structure set, "Auto (plan physical dose)", own grid ticked, plan dose grid unticked); "No CT series found in this folder." as Qt; Cancel discards the upload. All DICOM reading is pydicom (compressed pixel data needs a plugin the browser lacks) | `data.import_dicom {own_grid, adopt_dose_grid}` |
 | Import Image (CT new / CT replace / structures / dose + result name, kind inference) | `_image_import_dialog.py:64-172` | stub (as Qt; reason from the real capabilities) | stub: needs `sitk.ReadImage` | – |
 
 ## Plan widget (`widgets/plan/_plan_widget.py`)

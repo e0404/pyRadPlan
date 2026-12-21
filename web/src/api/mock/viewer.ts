@@ -188,9 +188,10 @@ export function mockReferenceImages(s: MockSession): { value: string; label: str
 
 /**
  * Add an imported dose as a result of its own (quantity `physical_dose`), named after `name`
- * made unique. The mock reads no files: the dose is a single-field stand-in on the CT grid.
+ * made unique. The mock reads no files: the dose is a single-field stand-in on the CT grid, or
+ * with `ownGrid` (an import that keeps the dose on its own grid) on the mock's dose grid.
  */
-export function addMockDoseResult(s: MockSession, name: string): string {
+export function addMockDoseResult(s: MockSession, name: string, ownGrid = false): string {
   const e = syncViewer(s);
   const phantom = requirePhantom(s);
   const unique = uniqueResultName(name, e.results.keys());
@@ -198,7 +199,7 @@ export function addMockDoseResult(s: MockSession, name: string): string {
     volumes: new Map([["physical_dose", () => fakeDose(phantom, [90], 50, [0, 0, 0])]]),
     revisions: new Map([["physical_dose", tick()]]),
     scenarioLabels: [],
-    onDoseGrid: false,
+    onDoseGrid: ownGrid,
   });
   return unique;
 }

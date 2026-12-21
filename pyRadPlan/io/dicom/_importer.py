@@ -24,6 +24,12 @@ logger = logging.getLogger(__name__)
 _MODALITIES = ("CT", "RTSTRUCT", "SEG", "RTDOSE", "RTPLAN")
 
 
+def _ct_reference(ct: CT) -> sitk.Image:
+    """The 3D image of *ct* (its first phase for a 4D CT)."""
+    reference = ct.cube_hu
+    return reference[:, :, :, 0] if reference.GetDimension() == 4 else reference
+
+
 def _resample_dose_to_ct(dose: sitk.Image, ct: CT) -> sitk.Image:
     """Return *dose* on the grid of *ct*, resampling only when they differ.
 
@@ -32,9 +38,7 @@ def _resample_dose_to_ct(dose: sitk.Image, ct: CT) -> sitk.Image:
     values across the rest of the patient would invent dose that was never
     computed.
     """
-    reference = ct.cube_hu
-    if reference.GetDimension() == 4:
-        reference = reference[:, :, :, 0]
+    reference = _ct_reference(ct)
     if (
         dose.GetSize() == reference.GetSize()
         and np.allclose(dose.GetSpacing(), reference.GetSpacing())
@@ -53,6 +57,67 @@ def _resample_dose_to_ct(dose: sitk.Image, ct: CT) -> sitk.Image:
     return resample_image(
         dose, interpolator=sitk.sitkLinear, target_image=reference, extrapolate=0
     )
+
+
+#: Grids an imported dose can be placed on: its own (``"own"``) or the CT grid (``"ct"``).
+DOSE_IMPORT_GRIDS = ("own", "ct")
+
+
+def _axis_aligned(dose: sitk.Image, reference: sitk.Image) -> Optional[sitk.Image]:
+    """*dose* with the direction cosines of *reference*, or ``None`` if its axes are rotated.
+
+    A dose whose axes are those of the reference up to the sign (a descending frame offset
+    vector of an RTDOSE gives a negative slice axis) is flipped, which keeps every voxel at
+    its place in space. The sample positions and values do not change.
+    """
+    target = np.reshape(reference.GetDirection(), (3, 3))
+    current = np.reshape(dose.GetDirection(), (3, 3))
+    relation = target.T @ current
+    if not np.allclose(np.abs(relation), np.eye(3), rtol=0.0, atol=1e-4):
+        return None
+    signs = np.diag(relation)
+    if np.all(signs > 0):
+        return dose
+    size = np.array(dose.GetSize())
+    spacing = np.array(dose.GetSpacing())
+    origin = np.array(dose.GetOrigin())
+    direction = current.copy()
+    array = sitk.GetArrayFromImage(dose)  # (z, y, x)
+    for axis in np.flatnonzero(signs < 0):
+        origin = origin + (size[axis] - 1) * spacing[axis] * current[:, axis]
+        direction[:, axis] = -current[:, axis]
+        array = np.flip(array, axis=2 - axis)
+    flipped = sitk.GetImageFromArray(np.ascontiguousarray(array))
+    flipped.SetOrigin(tuple(float(v) for v in origin))
+    flipped.SetSpacing(tuple(float(v) for v in spacing))
+    flipped.SetDirection(tuple(float(v) for v in direction.ravel()))
+    return flipped
+
+
+def _place_dose(dose: sitk.Image, ct: CT, grid: str = "ct") -> sitk.Image:
+    """Return *dose* on its own grid (``grid="own"``) or on the grid of *ct* (``"ct"``).
+
+    The own grid is kept if it is aligned with the CT: the same axes, with any origin,
+    spacing and extent (an axis running the other way is flipped, see :func:`_axis_aligned`).
+    A dose whose grid is rotated against the CT is resampled onto the CT grid anyway (linear,
+    zero outside the dose grid), as the dose grids of the dose engines and the viewers assume
+    the orientation of the CT.
+    """
+    if grid not in DOSE_IMPORT_GRIDS:
+        raise ValueError(f"grid must be one of {DOSE_IMPORT_GRIDS}, not {grid!r}.")
+    if grid == "own":
+        aligned = _axis_aligned(dose, _ct_reference(ct))
+        if aligned is not None:
+            logger.info(
+                "Keeping the dose on its own grid %s at %s mm.",
+                aligned.GetSize(),
+                tuple(round(s, 3) for s in aligned.GetSpacing()),
+            )
+            return aligned
+        logger.info(
+            "The dose grid is rotated against the CT grid; resampling the dose onto the CT grid."
+        )
+    return _resample_dose_to_ct(dose, ct)
 
 
 def _first_phase(ct: CT) -> CT:
@@ -345,16 +410,19 @@ class DicomImporter(BaseImporter):
         return validate_cst(cst, ct=ct) if ct_3d is not ct else cst
 
     def load_dose(
-        self, dose_file: Optional[str] = None, ct: Optional[CT] = None
+        self, dose_file: Optional[str] = None, ct: Optional[CT] = None, grid: str = "ct"
     ) -> Optional[sitk.Image]:
-        """Load a dose distribution, resampled onto the CT grid.
+        """Load a dose distribution, by default resampled onto the CT grid.
 
         RTDOSE is almost always stored on its own grid -- typically coarser than
         the CT and covering only the irradiated region -- so the cube is
-        resampled onto the CT grid before it is returned. Everything downstream
-        (the viewer's overlays, dose/structure comparisons) indexes quantities
-        with CT voxel indices, and matRad's DICOM import interpolates onto the CT
-        grid for the same reason.
+        resampled onto the CT grid before it is returned (``grid="ct"``, the default).
+        Code that indexes quantities with CT voxel indices (the viewer's overlays,
+        dose/structure comparisons) needs that, and matRad's DICOM import interpolates
+        onto the CT grid for the same reason. With ``grid="own"`` the dose stays on its
+        own grid if that is aligned with the CT, which avoids resampling and keeps the
+        dose grid the planning system used; see :func:`~pyRadPlan.plan.plan_dose_grid`
+        for using it as the dose grid of a plan.
 
         Parameters
         ----------
@@ -364,11 +432,17 @@ class DicomImporter(BaseImporter):
         ct : CT, optional
             The CT defining the target grid. Defaults to the one this importer
             loaded most recently, and failing that it loads one.
+        grid : {"ct", "own"}
+            ``"ct"`` resamples the dose onto the CT grid (linear, zero outside the RTDOSE
+            cube). ``"own"`` keeps the grid of the RTDOSE, with any origin, spacing and
+            extent, as long as its axes are those of the CT (an axis running the other way
+            is flipped); a rotated (oblique) RTDOSE grid is resampled onto the CT grid with a
+            log message.
 
         Returns
         -------
         sitk.Image or None
-            The dose in Gy on the CT grid, or ``None`` if the source has no RTDOSE.
+            The dose in Gy on the grid chosen, or ``None`` if the source has no RTDOSE.
         """
         _, groups = self._classify()
         if not groups["RTDOSE"]:
@@ -382,7 +456,7 @@ class DicomImporter(BaseImporter):
 
         if ct is None:
             ct = self._ct if self._ct is not None else self.load_ct()
-        return _resample_dose_to_ct(dose, ct)
+        return _place_dose(dose, ct, grid)
 
     def load_plan(
         self,

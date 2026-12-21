@@ -212,6 +212,9 @@ runtimes: `?runtime=native` flips the mock to a native runtime), `src/store/ioAc
   format and file name (stand-in for QFileDialog); formats come from `capabilities.formats.export`
   (unavailable ones are listed disabled with their reason). Plan and workspace saves resolve pending
   plan edits first (`store/pendingChanges.ts`: editors register with `registerPendingSource`).
+  Save Result has the checkbox "Export doses on the dose grid" (`dose_grid` of `export.save`); the
+  texts and rules of the dose grid options of the import and export dialogs are in
+  `components/io/doseGridOptions.ts` (v1 amendment 39).
 - **Loading** uses a file chooser (`pickFile`, needs the user gesture, so the first call of a flow is
   the chooser). No drag and drop: the Qt GUI has none.
 - **Warnings after a run**: `log` events with `report: true` (the backend's `WarningReport`s, what

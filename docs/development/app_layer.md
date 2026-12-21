@@ -104,6 +104,13 @@ compares with the workspace CT), else `PreconditionError(code="grid_mismatch")`;
 added under `plan_name` (`<patient><number>`, made unique) as the active result by the loaded-data
 key `ADDED_RESULT_KEY` of `merge_loaded_data`, which also removes the matrix of the workspace when
 a load brings steering information without one; a failing plan or dose is reported, not raised;
+imported doses (`import_dicom`, `import_voxelplan`) stay on their own grid when `own_grid` (default)
+and the grid is aligned with the CT, as results of the CT (`dose_result`, `ct_grid`), and
+`adopt_dose_grid` (default off) makes the plan take the dose grid, by the loaded-data key
+`ADOPT_DOSE_GRID_KEY` of a `PlanDoseGrid` (`pyRadPlan.plan.plan_dose_grid`, decided in the
+operation's worker, applied to the final plan in `Session._commit_loaded`; the matrix of the
+workspace becomes outdated through the change of `pln`; not with a matrix brought by the load, which
+is on the CT grid);
 `is_voxelplan_file(path)` is true for any existing file with a Voxelplan extension (`.pln`,
 `.hed`, `.dos`), whatever its name, which Load File routes to the import dialog, and
 `voxelplan_file_choice(path)` preselects the patient, plan, series or dose its name gives, if any;

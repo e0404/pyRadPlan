@@ -209,6 +209,29 @@ difference between the two is the discretization error of the dose grid.
 :func:`~pyRadPlan.visualization.plot_slice` interpolates an overlay on another grid onto the
 CT grid, and the matRad export writes the cubes on the CT grid, as matRad expects them.
 
+Exports follow the stored grid as well: the DICOM RTDOSE, NIfTI, NRRD, MetaImage and NumPy
+exporters write the doses of a result on the grid they are stored on (``grid="dose"``, the
+default; DICOM crops them to the box that holds dose), or with ``grid="ct"`` on the CT grid
+(``ct_quantity``), and the Export and Save Result dialogs offer *Export doses on the dose grid*,
+ticked by default. A result stored on the CT grid, or whose CT grid is unknown, is written as it
+is either way, and the matRad export always writes the CT grid.
+
+.. code-block:: python
+
+    from pyRadPlan import save_data
+
+    save_data(file_name="dose.nii.gz", result=result)                              # dose grid
+    save_data(file_name="dose.nii.gz", result=result, exporter_options={"grid": "ct"})
+    save_data(file_name="dicom_out", format="dcm", ct=ct, result=result)           # RTDOSE on the dose grid
+
+Imported doses can stay on their own grid as well (``grid="own"`` of the importers, *Keep dose on
+its own grid* in the import dialogs) and then are results with ``ct_grid`` set to the CT grid.
+The dose grid of the plan can take the grid of an imported dose, so that a recalculation lands on
+the same voxels and the two can be compared voxel by voxel; see :doc:`patient_data`
+(*Importing doses*). Dose engines accept a full :class:`~pyRadPlan.core.Grid` as
+``pln.prop_dose_calc["dose_grid"]`` (instead of ``{"resolution": ...}``) and calculate on exactly
+that grid.
+
 The desktop GUI follows the same rule. The viewer interpolates the shown quantity onto the CT grid
 (only the one on screen is converted), and *Dose grid voxels* in its visualization options shows
 the stored dose-grid values as blocks instead. The plan analysis window computes DVHs and quality

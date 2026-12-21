@@ -27,6 +27,7 @@ class DicomHandler(DicomImporter, DicomExporter):
         dvh: bool = False,
         export_ct: bool = True,
         references=None,
+        grid: str = "dose",
     ):
         DicomImporter.__init__(self, path)
         DicomExporter.__init__(
@@ -42,4 +43,5 @@ class DicomHandler(DicomImporter, DicomExporter):
             dvh=dvh,
             export_ct=export_ct,
             references=references,
+            grid=grid,
         )

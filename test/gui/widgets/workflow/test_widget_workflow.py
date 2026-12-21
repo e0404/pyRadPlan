@@ -579,7 +579,7 @@ def test_results_loaded_without_ct_join_the_workspace(qapp):
     """Only a new patient replaces the results; a loaded plan result the active one."""
     ws = WorkspaceManager()
     w = WorkflowWidget(ws)
-    ws.set_many(ct=object(), result=_result())
+    ws.set_many(ct=_dose_image(0.0), result=_result())
     ws.add_result("saved", _result())
     ws.add_result("imported", _result())
     kept = ws.results
@@ -1577,7 +1577,7 @@ def test_save_result_dicom_writes_ct_and_rtdose(qapp, tmp_path, monkeypatch, ans
         return getattr(QMessageBox.StandardButton, answer)
 
     class _Dialog:
-        def __init__(self, keys, parent=None):
+        def __init__(self, keys, parent=None, **kwargs):
             self.keys = keys
 
         def exec(self):
@@ -1585,6 +1585,9 @@ def test_save_result_dicom_writes_ct_and_rtdose(qapp, tmp_path, monkeypatch, ans
 
         def selected_quantities(self):
             return ["physical_dose", "let"]
+
+        def dose_grid(self):
+            return True
 
     kinds = []
 
@@ -1631,7 +1634,7 @@ def test_save_result_writes_the_format_of_the_chosen_filter(
     ws.set_many(ct=ct, result={"physical_dose": sitk.Image(ct.cube_hu) + 2.0, "w": [1.0]})
 
     class _Dialog:
-        def __init__(self, keys, parent):
+        def __init__(self, keys, parent, **kwargs):
             assert keys == ["physical_dose"]
 
         def exec(self):
@@ -1639,6 +1642,9 @@ def test_save_result_writes_the_format_of_the_chosen_filter(
 
         def selected_quantities(self):
             return ["physical_dose"]
+
+        def dose_grid(self):
+            return True
 
     filters = []
 
@@ -1690,7 +1696,7 @@ def test_save_result_offers_the_quantities_of_all_results(qapp, tmp_path, monkey
     offered = []
 
     class _Dialog:
-        def __init__(self, keys, parent):
+        def __init__(self, keys, parent, **kwargs):
             offered.extend(keys)
 
         def exec(self):
@@ -1698,6 +1704,9 @@ def test_save_result_offers_the_quantities_of_all_results(qapp, tmp_path, monkey
 
         def selected_quantities(self):
             return ["measured/physical_dose"]
+
+        def dose_grid(self):
+            return True
 
     names = []
 

@@ -537,8 +537,9 @@ export async function saveResult(): Promise<boolean> {
     await showWarning(title, "The result has no exportable image quantities.");
     return false;
   }
-  const keys = await askSaveResult(quantities);
-  if (!keys) return false;
+  const picked = await askSaveResult(quantities);
+  if (!picked) return false;
+  const { keys, doseGrid } = picked;
   const choice = await askSaveFile({
     title,
     formats: formatsFor("result"),
@@ -546,7 +547,7 @@ export async function saveResult(): Promise<boolean> {
     note: keys.length > 1 ? resultArchiveNote : undefined,
   });
   return choice
-    ? performSave(title, { object: "result", format: choice.format.format, quantities: keys, basename: choice.basename })
+    ? performSave(title, { object: "result", format: choice.format.format, quantities: keys, dose_grid: doseGrid, basename: choice.basename })
     : false;
 }
 

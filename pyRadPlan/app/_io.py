@@ -32,8 +32,8 @@ import numpy as np
 
 from ._profiles import running_in_pyodide
 from ._session import Operation, PreconditionError, dij_payload
-from ._results import full_quantities, result_components
-from ._stages import ADDED_RESULT_KEY, LOAD_NOTES_KEY
+from ._results import dose_result, full_quantities, result_components
+from ._stages import ADDED_RESULT_KEY, ADOPT_DOSE_GRID_KEY, LOAD_NOTES_KEY
 from ._workspace import DEFAULT_RESULT_NAME, unique_result_name
 
 MIME_MAT = "application/x-matlab-data"
@@ -941,7 +941,7 @@ def prepare_import_image(
 
     def commit_dose(image: Any) -> str:
         result_name = unique_result_name(key_name, {*ws.results, ws.active_result})
-        ws.add_result(result_name, {"physical_dose": image})
+        ws.add_result(result_name, dose_result(image, ws.ct))
         return result_name
 
     return Operation("import_image", f"Importing dose from {basename}", compute_dose, commit_dose)
@@ -1095,15 +1095,52 @@ def prepare_scan_dicom(session: Any, directory: Any) -> Operation:
     )
 
 
+#: Tooltips of the dose import choices ``own_grid`` and ``adopt_dose_grid`` (both frontends).
+OWN_GRID_HINT = (
+    "Keep the dose on the grid it was calculated on, which is smaller than the CT grid, instead "
+    "of resampling it onto the CT grid. A dose whose axes are rotated against the CT is "
+    "resampled onto the CT grid."
+)
+ADOPT_DOSE_GRID_HINT = (
+    "Make the dose grid of the plan that of the dose, so that a recalculation lands on the same "
+    "voxels and can be compared with it voxel by voxel. If the grid does not cover the "
+    "structures with objectives, only its voxel size is taken. Replaces the dose grid of the "
+    "plan and outdates its dose influence matrix."
+)
+
+
+def _offer_dose_grid(data: dict[str, Any], dose: Any, ct: Any, cst: Any, notes: list[str]) -> None:
+    """Make the plan of the load take the grid of *dose* as its dose grid (``adopt_dose_grid``).
+
+    Puts the :class:`~pyRadPlan.plan.PlanDoseGrid` in *data* for the commit, which sets it on the
+    plan that results (:meth:`Session.merge_loaded`); *cst* are the structures its coverage is
+    checked against. A dose on the CT grid offers nothing: the plan has its own dose grid.
+    """
+    from pyRadPlan.core import same_grid  # noqa: PLC0415
+    from pyRadPlan.plan import plan_dose_grid  # noqa: PLC0415
+
+    if same_grid(dose, ct.cube_hu):
+        notes.append("The dose lies on the CT grid, so the dose grid of the plan was not changed.")
+        return
+    data[ADOPT_DOSE_GRID_KEY] = plan_dose_grid(dose, ct, cst)
+
+
 def prepare_import_dicom(session: Any, importer: Any, selection: Mapping[str, Any]) -> Operation:
     """Import the chosen CT series, structure set and dose of a scanned DICOM folder.
 
     *selection*: ``series_uid`` (``None``: the importer's choice), ``struct_file`` (``None``
-    skips structures), ``load_dose`` and ``dose_file`` (``None``: the plan's physical dose).
-    The dose is read on the CT grid. Merged as a load is.
+    skips structures), ``load_dose`` and ``dose_file`` (``None``: the plan's physical dose),
+    ``own_grid`` (default ``True``) and ``adopt_dose_grid`` (default ``False``). The dose is
+    kept on its own grid if that has the axes of the CT (``own_grid``), else it is read on the
+    CT grid; it becomes a result of the CT (``ct_grid``). With ``adopt_dose_grid`` the plan
+    takes the grid of the dose as its dose grid, see :func:`~pyRadPlan.plan.plan_dose_grid`
+    for what is taken if the grid does not cover the structures with objectives. Merged as a
+    load is.
     """
     _require_dicom()
     sel = dict(selection)
+    grid = "own" if sel.get("own_grid", True) else "ct"
+    adopt = bool(sel.get("adopt_dose_grid"))
 
     def compute() -> dict:
         with _dicom_decoder_precondition():
@@ -1114,6 +1151,7 @@ def prepare_import_dicom(session: Any, importer: Any, selection: Mapping[str, An
         # own progress advances it by that step's share.
         steps = 1 + bool(sel.get("struct_file")) + bool(sel.get("load_dose"))
         data: dict[str, Any] = {}
+        notes: list[str] = []
         with importer.progress("Importing DICOM", total=steps) as step:
             data["ct"] = importer.load_ct(series_uid=sel.get("series_uid"))
             step.advance()
@@ -1123,10 +1161,14 @@ def prepare_import_dicom(session: Any, importer: Any, selection: Mapping[str, An
                     data["cst"] = cst
                 step.advance()
             if sel.get("load_dose"):
-                dose = importer.load_dose(dose_file=sel.get("dose_file"), ct=data["ct"])
+                dose = importer.load_dose(dose_file=sel.get("dose_file"), ct=data["ct"], grid=grid)
                 if dose is not None:
                     data["dose"] = dose
+                    if adopt:
+                        _offer_dose_grid(data, dose, data["ct"], data.get("cst"), notes)
                 step.advance()
+        if notes:
+            data[LOAD_NOTES_KEY] = notes
         return data
 
     return Operation("import_dicom", "Importing DICOM data", compute, session._commit_loaded)
@@ -1559,15 +1601,15 @@ def _import_voxelplan_plan(  # noqa: PLR0913 - the import context
         step.advance()
 
 
-def _import_voxelplan_doses(
-    reader: Any, paths: Sequence[str], ct: Any, notes: list[str], step: Any
+def _import_voxelplan_doses(  # noqa: PLR0913 - the import context
+    reader: Any, paths: Sequence[str], ct: Any, notes: list[str], step: Any, grid: str = "ct"
 ) -> dict[str, Any]:
-    """Read the dose files *paths* on the grid of *ct*, named by their file names."""
+    """Read the dose files *paths*, named by their file names, on their own grid or that of *ct*."""
     doses: dict[str, Any] = {}
     for dose_path in paths:
         basename = os.path.basename(dose_path)
         try:
-            dose = reader.load_dose_file(dose_path, ct=ct)
+            dose = reader.load_dose_file(dose_path, ct=ct, grid=grid)
         except Exception as exc:  # noqa: BLE001 - a dose must not fail the import
             notes.append(f"The dose {basename} was not imported: {exc}")
         else:
@@ -1575,6 +1617,27 @@ def _import_voxelplan_doses(
             doses[name] = dose
         step.advance()
     return doses
+
+
+def _offer_voxelplan_dose_grid(
+    data: dict[str, Any], doses: Mapping[str, Any], ct: Any, kept_cst: Any, notes: list[str]
+) -> None:
+    """Offer the grid of the first imported dose off the CT grid to the plan (see above).
+
+    Doses on the CT grid offer nothing, silently: the dialogs tick the choice for a plan that is
+    imported with doses, which are mostly ``.dos`` files on the CT grid.
+    """
+    from pyRadPlan.core import same_grid  # noqa: PLC0415
+
+    if data.get("dij") is not None:
+        notes.append(
+            "The dose grid of the plan was not set to that of the dose: the dose influence "
+            "matrix imported with the plan is on the CT grid."
+        )
+        return
+    source = next((d for d in doses.values() if not same_grid(d, ct.cube_hu)), None)
+    if source is not None:
+        _offer_dose_grid(data, source, ct, data.get("cst", kept_cst), notes)
 
 
 def prepare_import_voxelplan(
@@ -1590,10 +1653,15 @@ def prepare_import_voxelplan(
     (``None``: Generic, a machine name or the path of a machine ``.mat``),
     ``energy_tolerance``, ``isocenter`` (``"auto"``, ``"pln"``, ``"dij"`` or a world vector, see
     ``VoxelplanImporter.load_plan``), ``load_dij`` (also the dose influence matrix of the plan, with
-    ``load_plan``; large) and ``doses`` (paths of dose files: dose cubes of the catalog's
-    ``doses`` or any ``.dos`` with its header, independent of the plan). Each dose becomes a
-    result of its own, named by its file name (suffixed if taken in this import). A plan or
-    dose that cannot be imported is reported and does not fail the rest. Merged as a load is.
+    ``load_plan``; large), ``doses`` (paths of dose files: dose cubes of the catalog's
+    ``doses`` or any ``.dos`` with its header, independent of the plan), ``own_grid`` (default
+    ``True``) and ``adopt_dose_grid`` (default ``False``). Each dose becomes a result of its own
+    (of the CT, ``ct_grid``), named by its file name (suffixed if taken in this import), on its
+    own grid if that has the axes of the CT (``own_grid``), else on the CT grid. With
+    ``adopt_dose_grid`` the plan takes the grid of the first dose that is not on the CT grid as
+    its dose grid (see :func:`~pyRadPlan.plan.plan_dose_grid`); not with ``load_dij``, whose
+    matrix is on the CT grid. A plan or dose that cannot be imported is reported and does not
+    fail the rest. Merged as a load is.
 
     With ``keep_ct`` the CT of the workspace stays: no CT is imported, ``series`` only places
     the files of the folder in its frame (``.dos``) and defines the grid that the structures,
@@ -1626,6 +1694,9 @@ def prepare_import_voxelplan(
     dose_paths = list(dict.fromkeys(os.fspath(p) for p in sel.get("doses") or []))
     with_plan = plan is not None and bool(sel.get("load_plan"))
     with_dij = with_plan and bool(sel.get("load_dij"))
+    dose_placement = "own" if sel.get("own_grid", True) else "ct"
+    adopt = bool(sel.get("adopt_dose_grid"))
+    kept_cst = session.workspace.cst if keep_ct else None
     reader = VoxelplanImporter(path, patient=sel.get("patient"), series=sel.get("series"))
     if keep_ct and (structures is not None or with_plan):
         grid = reader.ct_grid()
@@ -1666,9 +1737,11 @@ def prepare_import_voxelplan(
                 step.advance()
             if with_plan:
                 _import_voxelplan_plan(reader, sel, ct, with_dij, data, notes, step, keep_ct)
-            doses = _import_voxelplan_doses(reader, dose_paths, ct, notes, step)
+            doses = _import_voxelplan_doses(reader, dose_paths, ct, notes, step, dose_placement)
             if doses:
                 data["doses"] = doses
+                if adopt:
+                    _offer_voxelplan_dose_grid(data, doses, ct, kept_cst, notes)
         return data
 
     return Operation(
@@ -1858,17 +1931,21 @@ def _file_result(filename: str, mime: str, data: bytes, files=None) -> dict[str,
     return result
 
 
-def _result_images(session: Any, quantities: Optional[Sequence[str]]) -> dict[str, Any]:
-    """Return the images to save by key.
+def _result_images(
+    session: Any, quantities: Optional[Sequence[str]], dose_grid: bool = True
+) -> dict[str, Any]:
+    """Return the images to save by key, on the grid they are stored on or on the CT grid.
 
     Without *quantities* these are the whole-volume quantities of all results; a chosen
-    key may also name a per-beam or per-scenario component.
+    key may also name a per-beam or per-scenario component. With ``dose_grid=False`` the
+    images are resampled onto the CT grid (those stored there are not).
     """
     entries = session.workspace.result_entries()
-    available = result_components(entries)
+    grid = "stored" if dose_grid else "ct"
     if quantities is None:
         keys = list(full_quantities(entries))
     else:
+        available = result_components(entries)
         if isinstance(quantities, str):
             raise TypeError("quantities must be a list of component keys")
         keys = list(dict.fromkeys(quantities))
@@ -1879,7 +1956,8 @@ def _result_images(session: Any, quantities: Optional[Sequence[str]]) -> dict[st
             )
     if not keys:
         raise PreconditionError("The results have no exportable image quantities", "no_data")
-    return {key: available[key] for key in keys}
+    images = result_components(entries, grid, keys)
+    return {key: images[key] for key in keys}
 
 
 def _require(obj: Any, what: str) -> None:
@@ -1933,11 +2011,13 @@ def _save_inputs(
     fmt: str,
     quantities: Optional[Sequence[str]],
     structure_format: Optional[str],
+    dose_grid: bool = True,
 ) -> tuple[ExportFormat, dict[str, Any], Any, dict[str, Any]]:
     """Check a save and capture what it writes.
 
     Returns the format entry, the objects, the CT and further keyword arguments of
-    :func:`write_export` (the plan of a result DICOM export).
+    :func:`write_export` (the plan of a result DICOM export). The images of a result are on
+    the grid they are stored on, or on the CT grid with ``dose_grid=False``.
     """
     entry = _export_format(obj, fmt, structure_format)
     reason = entry.reason()
@@ -1951,7 +2031,7 @@ def _save_inputs(
         # ``result`` is the active one of ``results``, for readers of a single result.
         objects.update(results=ws.results, active_result=ws.active_result)
     elif obj == "result":
-        objects = _result_images(session, quantities)
+        objects = _result_images(session, quantities, dose_grid)
         if entry.format == "dcm":
             objects = _dicom_doses(objects)
             extra = {"plan": _dicom_plan(ws), "active_name": ws.active_result}
@@ -2125,6 +2205,7 @@ def prepare_save_path(  # noqa: PLR0913 - the save options
     structure_format: Optional[str] = None,
     label: Optional[str] = None,
     overwrite: bool = False,
+    dose_grid: bool = True,
 ) -> Operation:
     """Write a workspace object to *path* (Qt File > Save ...); returns the paths written.
 
@@ -2133,8 +2214,13 @@ def prepare_save_path(  # noqa: PLR0913 - the save options
     format's; another format's ending is refused. Pending plan-form edits are the
     frontend's to apply first. A DICOM save into a folder that holds DICOM files raises
     :class:`PreconditionError` ``"exists"`` unless *overwrite* is set, which replaces them.
+    The quantities of a result are written on the grid they are stored on (the dose grid of a
+    plan result), or resampled onto the CT grid with ``dose_grid=False``; matRad files always
+    hold CT-grid cubes.
     """
-    entry, objects, ct, extra = _save_inputs(session, object, format, quantities, structure_format)
+    entry, objects, ct, extra = _save_inputs(
+        session, object, format, quantities, structure_format, dose_grid
+    )
     target = os.fspath(path)
     if not writes_folder(entry, len(objects)):
         target = _file_target(target, entry)
@@ -2180,14 +2266,18 @@ def save(
     quantities: Optional[Sequence[str]] = None,
     structure_format: Optional[str] = None,
     basename: Optional[str] = None,
+    dose_grid: bool = True,
 ) -> dict[str, Any]:
     """Write a workspace object to a ``FileResult`` (``export.save``, Qt File > Save ...).
 
     Written by :func:`write_export` into a temporary folder, as :func:`prepare_save_path`
     writes to a path. Pending plan-form edits are the frontend's to apply first, as the Qt
-    widget asks for them before Save Plan and Save Workspace.
+    widget asks for them before Save Plan and Save Workspace. *dose_grid* is as in
+    :func:`prepare_save_path`.
     """
-    entry, objects, ct, extra = _save_inputs(session, object, format, quantities, structure_format)
+    entry, objects, ct, extra = _save_inputs(
+        session, object, format, quantities, structure_format, dose_grid
+    )
     base = _safe_name(os.path.splitext(basename)[0]) if basename else None
     if base and basename.lower().endswith(".nii.gz"):
         base = _safe_name(basename[: -len(".nii.gz")])

@@ -29,6 +29,7 @@ from ._profiles import running_in_pyodide
 from ._sequence_view import has_sequence, sequence_view
 from ._session_editors import SessionEditorsMixin
 from ._stages import (
+    ADOPT_DOSE_GRID_KEY,
     LOAD_NOTES_KEY,
     StageTracker,
     available_actions,
@@ -659,7 +660,7 @@ class Session(SessionEditorsMixin):
     def _commit_loaded(self, data: Mapping[str, Any]) -> list[str]:
         ws = self.workspace
         payload, warnings = merge_loaded_data(
-            data, ws.has("ct"), WORKSPACE_KEYS, ws.results, ws.active_result
+            data, ws.has("ct"), WORKSPACE_KEYS, ws.results, ws.active_result, ws.ct
         )
         warnings = [*(data.get(LOAD_NOTES_KEY) or ()), *warnings]
         for message in warnings:
@@ -677,17 +678,52 @@ class Session(SessionEditorsMixin):
                 message = f"Default plan not applied: {type(exc).__name__}: {exc}"
                 self._warn(message)
                 warnings.append(message)
+        if data.get(ADOPT_DOSE_GRID_KEY) is not None:
+            for message in self._adopt_dose_grid(data[ADOPT_DOSE_GRID_KEY], payload):
+                self._warn(message)
+                warnings.append(message)
         if payload:
             ws.set_many(**payload)
         return warnings
+
+    def _adopt_dose_grid(self, choice: Any, payload: dict[str, Any]) -> list[str]:
+        """Give the plan of a load the dose grid of an imported dose (``payload["pln"]``).
+
+        The plan is the one the load brings, else the plan of the workspace (a load with a CT
+        starts a new patient and leaves none). The dose influence matrix of the workspace
+        belongs to the grid of the plan it was computed with, so it is outdated by the change
+        like by any other change of the plan; a matrix the load brings is on another grid (the CT
+        grid, for Voxelplan) and keeps the plan as it is. Returns what the user should know.
+        """
+        from pyRadPlan.plan import set_plan_dose_grid  # noqa: PLC0415
+
+        ws = self.workspace
+        pln = payload["pln"] if "pln" in payload else ws.pln
+        if pln is None:
+            return ["The dose grid of the plan was not set to that of the dose: there is no plan."]
+        if payload.get("dij") is not None:
+            return [
+                "The dose grid of the plan was not set to that of the dose: the dose influence "
+                "matrix imported with it is on the CT grid."
+            ]
+        messages = list(choice.notes)
+        payload["pln"] = set_plan_dose_grid(pln, choice)
+        if "dij" not in payload and ws.dij is not None:
+            messages.append(
+                "The dose influence matrix is outdated: it was calculated on the previous dose "
+                "grid of the plan. Calculate it again."
+            )
+        return messages
 
     def merge_loaded(self, data: Mapping[str, Any]) -> list[str]:
         """Merge objects a host loaded itself into the workspace, as a load does.
 
         A CT starts a new patient and replaces all results; without one, a loaded plan
         result replaces the active result and other loaded results are added (see
-        :func:`merge_loaded_data`). Returns the user-facing warnings, which are also
-        reported as ``log`` events.
+        :func:`merge_loaded_data`). A :class:`~pyRadPlan.plan.PlanDoseGrid` under the key
+        ``ADOPT_DOSE_GRID_KEY`` makes the plan of the workspace take the dose grid of an
+        imported dose, which outdates the dose influence matrix. Returns the user-facing
+        warnings, which are also reported as ``log`` events.
         """
         self._require_idle()
         return self._commit_loaded(data)

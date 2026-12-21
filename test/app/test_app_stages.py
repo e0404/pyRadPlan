@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import SimpleITK as sitk
 
 from pyRadPlan.app import StageTracker, Workspace
 from pyRadPlan.app._stages import (
@@ -289,7 +290,8 @@ def test_added_result_takes_its_name_before_the_other_loaded_results():
 
 def test_added_result_of_a_new_patient_is_the_active_one():
     loaded = _result(3.0)
-    data = {"ct": 1, ADDED_RESULT_KEY: ("plan", loaded), "doses": {"plan": "image"}}
+    image = sitk.Image(2, 2, 2, sitk.sitkFloat32)
+    data = {"ct": image, ADDED_RESULT_KEY: ("plan", loaded), "doses": {"plan": image}}
     payload, _ = merge_loaded_data(data, True, WORKSPACE_KEYS, {"old": _result()})
     assert list(payload["results"]) == ["plan", "plan_2"]
     assert payload["active_result"] == "plan_2" and payload["results"]["plan_2"] is loaded

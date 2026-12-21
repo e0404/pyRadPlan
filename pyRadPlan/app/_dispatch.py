@@ -374,6 +374,8 @@ def _import_voxelplan(
         "load_dij": False,
         "doses": [],
         "keep_ct": False,
+        "own_grid": True,
+        "adopt_dose_grid": False,
         **selection,
     }
     scanned = getattr(session, "_browser_voxelplan", None)
@@ -423,12 +425,16 @@ def _import_dicom(
     struct_file: Optional[str] = None,
     load_dose: bool = True,
     dose_file: Optional[str] = None,
+    own_grid: bool = True,
+    adopt_dose_grid: bool = False,
 ) -> dict:
     selection = {
         "series_uid": series_uid,
         "struct_file": struct_file,
         "load_dose": load_dose,
         "dose_file": dose_file,
+        "own_grid": own_grid,
+        "adopt_dose_grid": adopt_dose_grid,
     }
     try:
         session.execute(_io.prepare_import_dicom_upload(session, selection))
@@ -473,8 +479,9 @@ def _export_save(
     quantities: Optional[list] = None,
     structure_format: Optional[str] = None,
     basename: Optional[str] = None,
+    dose_grid: bool = True,
 ) -> dict:
-    return _io.save(session, object, format, quantities, structure_format, basename)
+    return _io.save(session, object, format, quantities, structure_format, basename, dose_grid)
 
 
 @method("base_data.list", session=False)

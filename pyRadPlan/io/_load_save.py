@@ -12,7 +12,7 @@ from pyRadPlan.ct import CT
 from pyRadPlan.cst import StructureSet
 from pyRadPlan.result import PlanResult, validate_result
 
-from .base import ANY_OBJECT
+from .base import ANY_OBJECT, BaseExporter
 from .matlab import validate_matrad_patient
 from ._bundle import ExportBundle
 from ._factory import (
@@ -212,10 +212,11 @@ def _collect_objects(  # noqa: PLR0913 - mirrors save_data's convenience argumen
     return objects
 
 
-def _split_supported(objects: dict, fmt: str) -> dict:
+def _split_supported(objects: dict, fmt: str, grid: str = "dose") -> dict:
     """Keep the objects the exporter of ``fmt`` stores and warn once about the others.
 
-    A format that stores a dose but no result writes the physical dose of the result.
+    A format that stores a dose but no result writes the physical dose of the result, on the
+    grid it is stored on (``grid="dose"``) or on the CT grid (``"ct"``).
     """
     supports = get_exporter(fmt).supports
     if ANY_OBJECT in supports:
@@ -225,7 +226,7 @@ def _split_supported(objects: dict, fmt: str) -> dict:
         result = validate_result(result)
         if objects.get("dose") is None and "physical_dose" in result:
             objects = {k: v for k, v in objects.items() if k != "result"}
-            objects["dose"] = result["physical_dose"].values
+            objects["dose"] = BaseExporter.resolve_dose(None, result, grid)
     kept = {k: v for k, v in objects.items() if k in supports}
     dropped = [k for k in objects if k not in supports]
     if dropped:
@@ -293,7 +294,9 @@ def save_data(  # noqa: PLR0913 - convenience keyword arguments are intentional
         back to its physical dose; DICOM writes its dose quantities as RTDOSE files.
     exporter_options : dict, optional
         Keyword arguments forwarded to the exporter's constructor, e.g.
-        ``{"structure_format": "seg", "anonymize": True}`` for DICOM. DICOM refuses to
+        ``{"structure_format": "seg", "anonymize": True}`` for DICOM. ``{"grid": "ct"}`` writes
+        the doses of a ``result`` on the CT grid instead of the grid they are stored on (the
+        dose grid of a plan result) in DICOM, NIfTI, NRRD, MetaImage and NumPy files. DICOM refuses to
         replace DICOM files of the directory (all of them for an export of the CT or the
         structures, only those of the same names for plan and doses) unless
         ``{"overwrite": True}`` is given. The ``"topas"`` and ``"fred"`` formats write
@@ -320,11 +323,11 @@ def save_data(  # noqa: PLR0913 - convenience keyword arguments are intentional
     """
     objects = _collect_objects(data, ct, cst, dose, result, extra)
     fmt = _resolve_format(file_name, format)
-    objects = _split_supported(objects, fmt)
+    options = dict(exporter_options or {})
+    objects = _split_supported(objects, fmt, options.get("grid", "dose"))
 
     ext = default_extension(fmt)
     exporter_cls = get_exporter(fmt)
-    options = dict(exporter_options or {})
 
     # DICOM is directory-based and always writes the full multi-file set together.
     if not is_container_format(fmt):

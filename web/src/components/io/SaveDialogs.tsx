@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 import type { ExportFormat } from "../../api";
 import { showDialog } from "../../store/dialogStore";
 import { Dialog } from "../common";
+import { EXPORT_DOSE_GRID_HINT, EXPORT_DOSE_GRID_LABEL } from "./doseGridOptions";
 import { baseNameOf } from "./models";
 import "./io.css";
 
@@ -105,12 +106,20 @@ export interface QuantityChoice {
   text: string;
 }
 
+/** What the Save Result dialog resolves with: the checked component keys and the grid to write them on. */
+export interface SaveResultChoice {
+  keys: string[];
+  /** Write on the grid the quantities are stored on (else resample onto the CT grid): `export.save` `dose_grid`. */
+  doseGrid: boolean;
+}
+
 function SaveResultView(props: {
   quantities: QuantityChoice[];
-  close: (value: string[] | null) => void;
+  close: (value: SaveResultChoice | null) => void;
   isTop: () => boolean;
 }) {
   const [checked, setChecked] = useState<Record<string, boolean>>({});
+  const [doseGrid, setDoseGrid] = useState(true);
   const [status, setStatus] = useState("");
   const selected = props.quantities.filter((q) => checked[q.key]).map((q) => q.key);
   const setAll = (value: boolean) => setChecked(Object.fromEntries(props.quantities.map((q) => [q.key, value])));
@@ -119,7 +128,7 @@ function SaveResultView(props: {
       setStatus("Select at least one quantity to export.");
       return;
     }
-    props.close(selected);
+    props.close({ keys: selected, doseGrid });
   };
   return (
     <Dialog
@@ -162,6 +171,10 @@ function SaveResultView(props: {
           None
         </button>
       </div>
+      <label className="check" title={EXPORT_DOSE_GRID_HINT}>
+        <input type="checkbox" checked={doseGrid} data-testid="save-result-dose-grid" onChange={(e) => setDoseGrid(e.currentTarget.checked)} />
+        {EXPORT_DOSE_GRID_LABEL}
+      </label>
       <div className="form-error" data-testid="save-result-status">
         {status}
       </div>
@@ -169,7 +182,7 @@ function SaveResultView(props: {
   );
 }
 
-/** The Save Result dialog (Qt `SaveResultDialog`): resolves with the checked keys, or `null`. */
-export function askSaveResult(quantities: QuantityChoice[]): Promise<string[] | null> {
-  return showDialog<string[] | null>(({ close, isTop }) => <SaveResultView quantities={quantities} close={close} isTop={isTop} />);
+/** The Save Result dialog (Qt `SaveResultDialog`): resolves with the checked keys and the grid choice, or `null`. */
+export function askSaveResult(quantities: QuantityChoice[]): Promise<SaveResultChoice | null> {
+  return showDialog<SaveResultChoice | null>(({ close, isTop }) => <SaveResultView quantities={quantities} close={close} isTop={isTop} />);
 }
