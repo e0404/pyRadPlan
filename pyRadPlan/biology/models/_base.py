@@ -1,18 +1,16 @@
 from __future__ import annotations
 
-import inspect
 import logging
 import math
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from typing import Any, ClassVar, Optional, get_type_hints
+from typing import Any, ClassVar, Optional, Union
 
 import array_api_compat
-import numpy as np
-from pydantic import create_model
+from pydantic import ConfigDict, create_model, model_validator
 
-from pyRadPlan.core import AlgorithmConfig
+from pyRadPlan.core import AlgorithmConfig, PyRadPlanBaseModel
 from pyRadPlan.biology.tissues import TissueProperties
 
 from ._evaluator import BioModelEvaluator, ParametricEvaluator, _validate_name_tuple
@@ -32,21 +30,28 @@ logger = logging.getLogger(__name__)
 REFERENCE_PARAMETER_NAMES = ("alpha_x", "beta_x")
 
 
-class BiologicalModel(ABC):
+class BiologicalModel(PyRadPlanBaseModel, ABC):
     """
     Abstract base class for biological models.
 
-    A biological model is a lightweight, patient-agnostic bundle of parameters and pure
-    functions. Everything that depends on a particular machine or patient geometry (tissue
-    class lookup, pre-computed kernel tables, ...) lives in the
+    A biological model is a lightweight, patient-agnostic pydantic model: its parameters are
+    fields, validated when the model is created, and its behaviour is pure functions of them.
+    Everything that depends on a particular machine or patient geometry (tissue class lookup,
+    pre-computed kernel tables, ...) lives in the
     :class:`~pyRadPlan.biology.models.BioModelEvaluator` created by :meth:`evaluator` for one
     dose calculation.
 
-    Custom subclasses must provide immutable tuple declarations for aliases, required machine
-    quantities, evaluator outputs and supported radiation modes. Register a concrete subclass
-    with :func:`~pyRadPlan.biology.models.register_model`; constructor arguments are retained by
-    :meth:`__new__` for :attr:`parameters` and :meth:`to_dict`, so constructor parameters should
-    be serialisable.
+    Custom subclasses declare their parameters as fields and provide immutable tuple
+    declarations for aliases, required machine quantities, evaluator outputs and supported
+    radiation modes; every other class-level declaration has to be a ``ClassVar``. Register a
+    concrete subclass with :func:`~pyRadPlan.biology.models.register_model`. Fields should be
+    serialisable, as :attr:`parameters` and :meth:`to_dict` return them for the native plan
+    serialisation. Unknown parameters are rejected.
+
+    Models are compared and fingerprinted by content (see
+    :class:`~pyRadPlan.core.PyRadPlanBaseModel`): all fields count, so a model created with
+    default parameters equals one given the same values explicitly. Like all models they
+    are mutable and not hashable.
 
     Attributes
     ----------
@@ -90,6 +95,8 @@ class BiologicalModel(ABC):
         finite numbers, see :meth:`missing_tissue_parameters`.
     """
 
+    model_config = ConfigDict(extra="forbid")
+
     model: ClassVar[str]
     name: ClassVar[Optional[str]] = None
     description: ClassVar[str] = ""
@@ -106,27 +113,36 @@ class BiologicalModel(ABC):
     required_tissue_parameters: ClassVar[tuple[str, ...]] = ()
     _legacy_tissue_type: ClassVar[type[TissueProperties]] = TissueProperties
 
-    _parameters: dict[str, Any]
-
-    def __new__(cls, *args: Any, **kwargs: Any):
-        # Remember the explicitly passed constructor arguments so that a model can be
-        # serialised back into the {"model": ..., **parameters} form accepted by the factory.
-        obj = super().__new__(cls)
-        bound = inspect.signature(cls.__init__).bind(obj, *args, **kwargs)
-        obj._parameters = {k: v for k, v in bound.arguments.items() if k != "self"}
-        return obj
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_own_specification(cls, data: Any) -> Any:
+        """Accept a specification dict, whose ``"model"`` entry names this class."""
+        if isinstance(data, dict) and data.get("model") in (
+            getattr(cls, "model", None),
+            *cls.model_aliases,
+        ):
+            data = {key: value for key, value in data.items() if key != "model"}
+        return data
 
     @property
     def parameters(self) -> dict[str, Any]:
-        """Constructor arguments this model was created with (explicitly passed ones)."""
-        return dict(self._parameters)
+        """Parameters this model was created with (the fields set explicitly, not defaults)."""
+        return {
+            name: getattr(self, name)
+            for name in type(self).model_fields
+            if name in self.model_fields_set
+        }
 
     def to_dict(self) -> dict[str, Any]:
         """Return the serialisable specification: ``{"model": <name>, **parameters}``."""
-        return {"model": self.model, **self._parameters}
+        return {"model": self.model, **self.parameters}
 
-    def to_matrad(self) -> str:
+    def to_matrad(self, context: Union[str, dict] = "mat-file") -> str:
         """Model name as used by matRad's ``pln.bioModel``."""
+        if isinstance(context, dict):
+            context = context.get("matRad", "mat-file")
+        if context != "mat-file":
+            raise ValueError(f"Context {context} not supported")
         return self.matrad_name or self.model
 
     @property
@@ -201,46 +217,27 @@ class BiologicalModel(ABC):
     @classmethod
     def config_model(cls) -> type:
         """
-        Pydantic model of the constructor parameters (one field per parameter).
+        Pydantic model of the parameters (one field per field of the model).
 
-        Generated lazily per class from the ``__init__`` signature; used to validate and
-        edit parameter dicts (e.g. in the GUI) analogous to
-        :meth:`~pyRadPlan.core.ConfigurableAlgorithm.config_model`.
+        Generated lazily per class from the model's fields, with their defaults and
+        metadata but none of the model's validators, so that editing a configuration (e.g.
+        in the GUI) never loads base data; used to validate and edit parameter dicts
+        analogous to :meth:`~pyRadPlan.core.ConfigurableAlgorithm.config_model`.
         """
         if "_config_model" in cls.__dict__:
             return cls.__dict__["_config_model"]
 
-        try:
-            hints = get_type_hints(cls.__init__)
-        except (NameError, TypeError):
-            hints = {}
-        fields = {}
-        for name, param in inspect.signature(cls.__init__).parameters.items():
-            if name == "self" or param.kind in (
-                inspect.Parameter.VAR_POSITIONAL,
-                inspect.Parameter.VAR_KEYWORD,
-            ):
-                continue
-            default = ... if param.default is inspect.Parameter.empty else param.default
-            fields[name] = (hints.get(name, Any), default)
+        fields = {name: (info.annotation, info) for name, info in cls.model_fields.items()}
         model = create_model(f"{cls.__name__}Config", __base__=AlgorithmConfig, **fields)
         cls._config_model = model
         return model
 
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, BiologicalModel):
-            return NotImplemented
-        return type(self) is type(other) and _params_equal(self._parameters, other._parameters)
-
-    def __hash__(self) -> int:
-        return hash((type(self), repr(sorted(self._parameters.items()))))
-
-    def _fingerprint_content(self) -> dict[str, Any]:
-        return self._parameters
-
-    def __repr__(self) -> str:
-        params = ", ".join(f"{k}={v!r}" for k, v in self._parameters.items())
-        return f"{type(self).__name__}({params})"
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        if "__pydantic_fields_set__" not in state:
+            # Pickled before biological models were pydantic models: the plain object kept its
+            # explicitly passed constructor arguments in ``_parameters``.
+            state = type(self)(**state.get("_parameters", {})).__getstate__()
+        super().__setstate__(state)
 
     @abstractmethod
     def evaluator(self, machine: Any, voxel_params: dict[str, Any]) -> BioModelEvaluator:
@@ -657,19 +654,6 @@ def validate_reference_coefficients(voxel_params: Mapping[str, Any]) -> None:
                 f"but {n_invalid} voxel(s) are negative, infinite or NaN. Check the "
                 "alpha_x / beta_x of the structures used in this dose calculation."
             )
-
-
-def _params_equal(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    if a.keys() != b.keys():
-        return False
-    for key, value in a.items():
-        try:
-            equal = bool(value == b[key])
-        except ValueError:  # array-valued parameter
-            equal = np.array_equal(value, b[key])
-        if not equal:
-            return False
-    return True
 
 
 # Backwards-compatible name
