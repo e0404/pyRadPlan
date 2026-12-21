@@ -469,7 +469,7 @@ def same_grid(
 
 def grid_of_image(image: sitk.Image) -> Grid:
     """
-    The 3D grid of an image, of its first volume for a 4D image.
+    Return the 3D grid of an image, of its first volume for a 4D image.
 
     Parameters
     ----------

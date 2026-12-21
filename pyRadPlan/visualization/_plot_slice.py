@@ -102,7 +102,7 @@ _AXIS_ORDERS = {0: ("x", "y", "z"), 1: ("z", "x", "y"), 2: ("z", "y", "x")}
 def _overlay_on_reference(
     overlay: sitk.Image, image_volume: Optional[CT], cst: Optional[StructureSet]
 ) -> sitk.Image:
-    """The overlay on the grid of the CT shown, which it is drawn on voxel by voxel.
+    """Return the overlay on the grid of the CT shown, which it is drawn on voxel by voxel.
 
     A quantity of a plan result lies on the dose grid by default; it is resampled onto the CT
     grid (linear interpolation, zero outside the overlay's grid). An overlay already on the
@@ -415,7 +415,9 @@ def plot_slice(
         if isinstance(overlay, QuantityDistribution):
             overlay = overlay.values
         if isinstance(overlay, sitk.Image):
-            overlay = sitk.GetArrayViewFromImage(_overlay_on_reference(overlay, image_volume, cst))
+            # the view does not own the pixels: keep the (possibly resampled) image alive
+            overlay_image = _overlay_on_reference(overlay, image_volume, cst)
+            overlay = sitk.GetArrayViewFromImage(overlay_image)
         symmetric = bool(np.nanmin(overlay) < 0)
         if use_global_max:
             global_overlay_max = float(np.max(np.abs(overlay)))

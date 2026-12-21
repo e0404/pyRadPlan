@@ -113,7 +113,7 @@ def _volume(
     beam: Optional[int] = None,
     scenario: Optional[int] = None,
 ) -> Any:
-    """The image of a stored *distribution*, or of its counterpart on the CT grid."""
+    """Return the image of a stored *distribution*, or of its counterpart on the CT grid."""
     if grid == "ct":
         distribution = result.ct_quantity(name, beam=beam, scenario=scenario)
     return distribution.values
@@ -327,7 +327,7 @@ def _split_legacy_result(result: Mapping[str, Any], tags: Iterable[str]) -> dict
 
 
 def dose_result(image: Any, ct: Any = None) -> dict[str, Any]:
-    """The quantities of a result that holds the bare dose *image* as its physical dose.
+    """Return the quantities of a result that holds the bare dose *image* as its physical dose.
 
     The result belongs to the grid of *ct* (``ct_grid``), if given, so that its dose can be
     asked for on that grid (:meth:`~pyRadPlan.result.PlanResult.ct_quantity`) whatever grid

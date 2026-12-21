@@ -13,7 +13,7 @@ AnalysisGrid = Literal["dose", "ct"]
 
 
 def quantity_image(quantity: Any) -> Optional[sitk.Image]:
-    """The image of a quantity that has a geometry, ``None`` for arrays and masks."""
+    """Return the image of a quantity that has a geometry, ``None`` for arrays and masks."""
     if isinstance(quantity, QuantityDistribution):
         quantity = quantity.values
     return quantity if isinstance(quantity, sitk.Image) else None

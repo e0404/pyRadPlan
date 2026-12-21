@@ -616,7 +616,7 @@ class DoseEngineBase(ConfigurableAlgorithm, ProgressReporter, ABC):
 
         return new_cst
 
-    def select_voxels_from_cst(self, cst, dose_grid, selection_mode):
+    def select_voxels_from_cst(self, cst, dose_grid, selection_mode):  # noqa: PLR0912
         """
         Get mask of the voxels (on dose grid).
 
@@ -861,7 +861,7 @@ class DoseEngineBase(ConfigurableAlgorithm, ProgressReporter, ABC):
 
     def _structures_on_dose_grid(self, cst: StructureSet) -> Optional[StructuresOnGrid]:
         """
-        The structures on the dose grid with overlap priorities applied, for the Dij to keep.
+        Return the structures on the dose grid with overlap priorities applied, for the Dij to keep.
 
         Optimization needs them on every run; this resolves overlaps and resamples once. A
         structure set that cannot be handled leaves the Dij without them, as the optimization

@@ -228,7 +228,7 @@ def result_labels(names: Iterable[str]) -> dict[str, str]:
 def _distribution(
     result: PlanResult, quantity: str, index: Optional[int], grid: str
 ) -> Optional[Any]:
-    """A quantity (or its per-beam entry) of *result* as stored or on the CT grid."""
+    """Return a quantity (or its per-beam entry) of *result* as stored or on the CT grid."""
     if grid == "ct":
         return result.ct_quantity(quantity, beam=index)
     if index is None:

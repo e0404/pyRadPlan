@@ -716,7 +716,7 @@ class StructureSet(PyRadPlanBaseModel):
         emptied: Optional[list[int]] = None,
     ) -> dict[int, VOI]:
         """
-        The structures on the grid of ``new_ct`` by their index, optionally just those in ``only``.
+        Return the structures on the grid of ``new_ct`` by their index, optionally just those in ``only``.
 
         Resolving the overlap needs the masks of the structures that can cut the ones in
         ``only``, but it and the resampling skip all others. ``emptied`` is passed on to
@@ -789,7 +789,7 @@ class StructureSet(PyRadPlanBaseModel):
         self, only: Optional[Collection[int]] = None, emptied: Optional[list[int]] = None
     ) -> list[VOI]:
         """
-        The VOIs after :meth:`apply_overlap_priorities`, without copying the structure set.
+        Return the VOIs after :meth:`apply_overlap_priorities`, without copying the structure set.
 
         A VOI that is cut (:func:`_is_cut_by_overlap`) loses exactly the voxels of the VOIs
         with a strictly lower priority number that take part in the overlap handling

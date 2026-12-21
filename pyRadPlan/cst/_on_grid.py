@@ -284,7 +284,7 @@ class StructuresOnGrid(PyRadPlanBaseModel):
         ct: Optional[CT] = None,
     ) -> StructureSet:
         """
-        The structures of ``cst`` on ``grid``, taking the valid ones from the record.
+        Return the structures of ``cst`` on ``grid``, taking the valid ones from the record.
 
         The result equals ``cst.on_grid(grid, apply_overlap=apply_overlap, ct=ct)``. Neither
         ``cst`` nor the record is modified, and the structures themselves (names, types,
@@ -347,7 +347,7 @@ class StructuresOnGrid(PyRadPlanBaseModel):
         ct_grid: Grid,
         num_phases: int,
     ) -> list[Optional[VOIOnGrid]]:
-        """The record's structure of the same key for every structure of ``cst``, or None."""
+        """Return the record's structure of the same key for every structure of ``cst``, or None."""
         if (
             self.apply_overlap != apply_overlap
             or self.num_phases != num_phases

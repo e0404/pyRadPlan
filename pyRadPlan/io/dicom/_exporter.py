@@ -233,6 +233,7 @@ class DicomExporter(BaseExporter):
     def __init__(  # noqa: PLR0913 - exporter options
         self,
         path,
+        *,
         structure_format: str = "rtstruct",
         metadata: Any = None,
         anonymize=False,

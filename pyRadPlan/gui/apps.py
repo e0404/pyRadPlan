@@ -263,6 +263,30 @@ def launch_sequence_viewer(
     _launch_sequence_window(sequence, stf=stf)
 
 
+def _on_structure_grid(value: object, cst: object) -> object:
+    """Resample a 3D image *value* onto the CT grid of *cst*; other values are kept as they are.
+
+    Linear interpolation, zero outside the image's grid, as a dose shown over the CT. An image
+    of the size of the CT is taken to lie on its grid, so an image without geometry
+    (``sitk.GetImageFromArray``) is used voxel by voxel as before.
+    """
+    from pyRadPlan.core import grid_of_image, same_grid  # noqa: PLC0415
+    from pyRadPlan.core.resample import resample_image  # noqa: PLC0415
+
+    reference = getattr(getattr(cst, "ct_image", None), "cube_hu", None)
+    if (
+        not isinstance(value, sitk.Image)
+        or value.GetDimension() != 3
+        or reference is None
+        or value.GetSize()[:3] == reference.GetSize()[:3]
+        or same_grid(value, reference)
+    ):
+        return value
+    return resample_image(
+        value, interpolator=sitk.sitkLinear, target_grid=grid_of_image(reference), extrapolate=0
+    )
+
+
 def analysis_viewer(
     cst: Optional[StructureSet] = None,
     result: Optional[Union[PlanResult, Mapping, np.ndarray, sitk.Image]] = None,
@@ -321,6 +345,9 @@ def analysis_viewer(
     elif not isinstance(result, Mapping):
         # on the CT grid of the structures, whatever grid the result stores them on
         result = {name: result.ct_quantity(name).values for name in result.quantities}
+    # images given directly (a plan result's lie on the dose grid by default) are brought onto
+    # the CT grid of the structures as well, as their masks are taken there
+    result = {key: _on_structure_grid(value, cst) for key, value in result.items()}
 
     # Native array order for quantities and masks alike: QIs and DVHs are
     # order-invariant voxel reductions, but a quantity and its mask must agree.

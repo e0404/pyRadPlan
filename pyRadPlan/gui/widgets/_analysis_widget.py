@@ -427,6 +427,7 @@ class AnalysisWidget(QWidget):
         self,
         quantities: dict[str, np.ndarray],
         masks: dict[str, np.ndarray],
+        *,
         voi_colors: dict[str, tuple[int, int, int]] | None = None,
         overlay_units: dict[str, str] | None = None,
         overlay_labels: dict[str, str] | None = None,
@@ -703,7 +704,7 @@ class AnalysisWidget(QWidget):
         self._ref_doses_label.setText(label)
 
     def _grid_arrays(self, qty_name: str) -> Optional[GridArrays]:
-        """The quantity on the dose grid if it is analysed there, ``None`` for the CT grid.
+        """Return the quantity on the dose grid if it is analysed there, ``None`` for the CT grid.
 
         That is the case with "Dose grid" checked, unless the quantity is stored on the CT grid.
         """
@@ -718,7 +719,7 @@ class AnalysisWidget(QWidget):
         return self._dose_grid_data[qty_name]
 
     def analysis_grid(self, qty_name: str) -> str:
-        """The grid the DVHs and quality indicators of *qty_name* are computed on now.
+        """Return the grid the DVHs and quality indicators of *qty_name* are computed on now.
 
         ``"dose"`` with "Dose grid" checked, but ``"ct"`` for a quantity stored on the CT
         grid and without the option.
@@ -728,7 +729,7 @@ class AnalysisWidget(QWidget):
     def _analysis_inputs(
         self, qty_name: str
     ) -> tuple[np.ndarray, Mapping[str, np.ndarray], dict[tuple[str, str], DVH]]:
-        """The quantity, the structure masks and the DVH cache of the grid it is analysed on."""
+        """Return the quantity, the structure masks and the DVH cache of the grid it is analysed on."""
         grid = self._grid_arrays(qty_name)
         if grid is None:
             return self._quantities[qty_name], self._masks, self._dvh_cache

@@ -201,7 +201,7 @@ def plan_dose_grid(
     require_body: bool = False,
 ) -> PlanDoseGrid:
     """
-    The dose grid a plan takes from an imported dose.
+    Choose the dose grid a plan takes from an imported dose.
 
     Dose engines calculate on a grid of their own, by default derived from the CT grid at the
     resolution of the plan. Taking the grid of an imported dose instead makes a recalculation
@@ -305,7 +305,7 @@ def is_full_grid(value: Any) -> bool:
 
 
 def dose_grid_resolution(value: Any) -> Optional[list[float]]:
-    """The voxel size ``[x, y, z]`` of a ``prop_dose_calc["dose_grid"]`` value, if it has one."""
+    """Return the voxel size ``[x, y, z]`` of a ``prop_dose_calc["dose_grid"]`` value, if it has one."""
     resolution = value.get("resolution") if isinstance(value, dict) else None
     if resolution is None:
         resolution = getattr(value, "resolution", None)
@@ -317,7 +317,7 @@ def dose_grid_resolution(value: Any) -> Optional[list[float]]:
 
 def set_plan_dose_grid(pln: Any, choice: PlanDoseGrid) -> Any:
     """
-    A copy of *pln* whose dose calculation uses the dose grid of *choice*.
+    Return a copy of *pln* whose dose calculation uses the dose grid of *choice*.
 
     The other ``prop_dose_calc`` entries are kept. The copy is a different plan for what is
     computed from it: a dose influence matrix is on the grid of the dose calculation, so one

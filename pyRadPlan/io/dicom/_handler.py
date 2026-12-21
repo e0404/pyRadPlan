@@ -17,6 +17,7 @@ class DicomHandler(DicomImporter, DicomExporter):
     def __init__(  # noqa: PLR0913 - mirrors the exporter's options
         self,
         path,
+        *,
         structure_format: str = "rtstruct",
         metadata=None,
         anonymize: bool = False,

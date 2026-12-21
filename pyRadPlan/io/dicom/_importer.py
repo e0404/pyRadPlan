@@ -25,7 +25,7 @@ _MODALITIES = ("CT", "RTSTRUCT", "SEG", "RTDOSE", "RTPLAN")
 
 
 def _ct_reference(ct: CT) -> sitk.Image:
-    """The 3D image of *ct* (its first phase for a 4D CT)."""
+    """Return the 3D image of *ct* (its first phase for a 4D CT)."""
     reference = ct.cube_hu
     return reference[:, :, :, 0] if reference.GetDimension() == 4 else reference
 

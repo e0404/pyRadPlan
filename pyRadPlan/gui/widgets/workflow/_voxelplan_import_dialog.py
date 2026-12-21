@@ -182,19 +182,7 @@ class VoxelplanImportDialog(QDialog):
 
         self._form.addRow("Doses:", self._build_dose_widget())
 
-        self._own_grid = QCheckBox("Keep dose on its own grid")
-        self._own_grid.setChecked(True)
-        self._own_grid.setToolTip(OWN_GRID_HINT)
-        self._form.addRow(self._own_grid)
-
-        self._adopt_grid = QCheckBox("Use the grid of the dose for the dose calculation")
-        self._adopt_grid.setToolTip(ADOPT_DOSE_GRID_HINT)
-        self._adopt_touched = False
-        self._adopt_grid.clicked.connect(self._adopt_clicked)
-        self._form.addRow(self._adopt_grid)
-        self._own_grid.toggled.connect(lambda _: self._update_adopt())
-        self._import_dij.toggled.connect(lambda _: self._update_adopt())
-        self._dose_table.itemChanged.connect(lambda _: self._update_adopt())
+        self._build_grid_options()
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -410,6 +398,21 @@ class VoxelplanImportDialog(QDialog):
         for widget in (self._mode_combo, self._machine_combo, self._tolerance):
             widget.setEnabled(on)
         self._update_adopt()
+
+    def _build_grid_options(self) -> None:
+        self._own_grid = QCheckBox("Keep dose on its own grid")
+        self._own_grid.setChecked(True)
+        self._own_grid.setToolTip(OWN_GRID_HINT)
+        self._form.addRow(self._own_grid)
+
+        self._adopt_grid = QCheckBox("Use the grid of the dose for the dose calculation")
+        self._adopt_grid.setToolTip(ADOPT_DOSE_GRID_HINT)
+        self._adopt_touched = False
+        self._adopt_grid.clicked.connect(self._adopt_clicked)
+        self._form.addRow(self._adopt_grid)
+        self._own_grid.toggled.connect(lambda _: self._update_adopt())
+        self._import_dij.toggled.connect(lambda _: self._update_adopt())
+        self._dose_table.itemChanged.connect(lambda _: self._update_adopt())
 
     def _checked_doses(self) -> list[str]:
         return [

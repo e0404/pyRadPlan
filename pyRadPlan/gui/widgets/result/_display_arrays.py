@@ -44,7 +44,7 @@ def on_grid(image: sitk.Image, reference: sitk.Image, nearest: bool = False) -> 
 def viewer_array(
     image: sitk.Image, reference: Optional[sitk.Image] = None, nearest: bool = False
 ) -> np.ndarray:
-    """The array of *image* in the viewer's ``(z, x, y)`` order on the grid of *reference*."""
+    """Return the array of *image* in the viewer's ``(z, x, y)`` order on the grid of *reference*."""
     if reference is not None:
         image = on_grid(image, reference, nearest)
     return np.transpose(sitk.GetArrayFromImage(image), (0, 2, 1))
@@ -72,7 +72,7 @@ class DisplayCache:
         return (id(image), id(reference), bool(nearest) and not same_grid(image, reference))
 
     def array(self, image: sitk.Image, reference: sitk.Image, nearest: bool = False) -> np.ndarray:
-        """The array of *image* on the grid of *reference*, converted if not cached."""
+        """Return the array of *image* on the grid of *reference*, converted if not cached."""
         key = self._key(image, reference, nearest)
         with self._lock:
             hit = self._entries.get(key)
@@ -173,15 +173,15 @@ class DisplayArrays(Mapping):
         return int(z), int(x), int(y)
 
     def image(self, key: str) -> sitk.Image:
-        """The stored image of a component."""
+        """Return the stored image of a component."""
         return self._images[key]
 
     def images(self) -> list[sitk.Image]:
-        """The stored images of all components."""
+        """Return the stored images of all components."""
         return list(self._images.values())
 
     def with_mode(self, nearest: bool) -> DisplayArrays:
-        """The same components shown with the other way of interpolating."""
+        """Return the same components shown with the other way of interpolating."""
         return DisplayArrays(self._images, self._reference, self._cache, nearest)
 
     def on_reference_grid(self, key: str) -> bool:
@@ -194,7 +194,7 @@ class DisplayArrays(Mapping):
         return self._cache.is_loaded(self._images[key], self._reference, self._nearest)
 
     def value_at(self, key: str, index: tuple[int, int, int]) -> float:
-        """The value of a component at the viewer index ``(iz, ix, iy)``.
+        """Return the value of a component at the viewer index ``(iz, ix, iy)``.
 
         Read from the array if it is loaded, else from the stored image at the position of the
         voxel, with the interpolation the array would have, without converting the component.

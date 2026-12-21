@@ -538,7 +538,7 @@ def _voi_masks(
     return masks
 
 
-def gamma_index(  # noqa: PLR0913
+def gamma_index(  # noqa: PLR0912, PLR0913, PLR0915
     reference: Any,
     evaluated: Any,
     resolution: Optional[Sequence[float]] = None,

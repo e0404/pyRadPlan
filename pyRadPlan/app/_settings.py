@@ -380,7 +380,7 @@ _SECTION_HELP = {"general": GENERAL_HELP}
 
 
 def _section_notes(section: str, locked: Mapping[str, tuple[str, str]]) -> list[str]:
-    """The explanations of the settings of *section*, and why a persisted one is locked.
+    """Return the explanations of the settings of *section*, and why a persisted one is locked.
 
     *locked* maps the name of a locked setting to its label and the reason.
     """

@@ -267,7 +267,7 @@ class PlanResult(PyRadPlanBaseModel):
         return BeamAccessor(self.scenario_quantities)
 
     def _stored_images(self) -> list[sitk.Image]:
-        """The images of all stored quantities (those of the ``ct_*`` copies excluded)."""
+        """Return the images of all stored quantities (those of the ``ct_*`` copies excluded)."""
         return [
             entry.values
             for container in _CONTAINERS
@@ -337,7 +337,7 @@ class PlanResult(PyRadPlanBaseModel):
         self, name: str, *, beam: Optional[int] = None, scenario: Optional[int] = None
     ) -> Optional[QuantityDistribution]:
         """
-        A quantity (or its per-beam or per-scenario entry) on the CT grid.
+        Return a quantity (or its per-beam or per-scenario entry) on the CT grid.
 
         Without arguments besides *name*, the whole-volume quantity; *beam* selects the entry of
         a per-beam quantity, *scenario* that of a per-scenario quantity. If the stored
@@ -393,7 +393,7 @@ class PlanResult(PyRadPlanBaseModel):
     def _resampled(
         self, key: tuple, stored: QuantityDistribution, cache: bool
     ) -> QuantityDistribution:
-        """*stored* resampled onto the CT grid, from the cache of the result if still valid."""
+        """Resample *stored* onto the CT grid, from the cache of the result if still valid."""
         ct_grid = self.ct_grid
         with _CT_CACHE_LOCK:
             hit = self._ct_cache.get(key)
@@ -422,7 +422,7 @@ class PlanResult(PyRadPlanBaseModel):
 
     def to_grid(self, grid: Optional[Grid] = None) -> Self:
         """
-        A copy of the result with all quantities on one grid.
+        Return a copy of the result with all quantities on one grid.
 
         Parameters
         ----------

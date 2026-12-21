@@ -781,7 +781,7 @@ class ViewingWidget(WorkspaceWidget):
         )
 
     def _dose_grid_analysis(self) -> Optional[Callable[[str], object]]:
-        """Provider of quantities and structure masks on the grid a quantity is stored on.
+        """Provide quantities and structure masks on the grid a quantity is stored on.
 
         For the analysis window: ``provider(key)`` returns the stored (dose grid) array of the
         component *key* with the masks of the full structures resampled onto that grid, from

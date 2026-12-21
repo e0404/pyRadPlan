@@ -140,7 +140,7 @@ def grid_info(ct: Any) -> dict[str, Any]:
 
 
 def image_grid_info(image: Any) -> dict[str, Any]:
-    """The geometry of an image in the form of :func:`grid_info` (a 4-D image: its 3-D part)."""
+    """Return the geometry of an image in the form of :func:`grid_info` (a 4-D image: its 3-D part)."""
     dim = image.GetDimension()
     size = image.GetSize()[:3]
     direction = image.GetDirection()
@@ -624,7 +624,7 @@ class ViewCache:
         return self._cached(("mask", index), build)
 
     def analysis_grid(self, name: str, grid: str = "ct") -> str:
-        """The grid an analysis of the quantity *name* runs on, ``"ct"`` or ``"dose"``.
+        """Return the grid an analysis of the quantity *name* runs on, ``"ct"`` or ``"dose"``.
 
         ``"dose"`` is the grid the quantity is stored on, if that is another grid than the
         CT grid (:meth:`~pyRadPlan.result.PlanResult.is_on_ct_grid`); a quantity on the CT
@@ -661,7 +661,7 @@ class ViewCache:
         return self._cached(("volume_native", name), build)
 
     def dose_structures(self, name: str) -> Any:
-        """The structure set on the grid the quantity *name* is stored on.
+        """Return the structure set on the grid the quantity *name* is stored on.
 
         The full structures (``cst.on_grid(grid, apply_overlap=False)``, nearest neighbor),
         not the overlap-cut ones the optimization sees. Cached with the structure masks.
@@ -679,7 +679,7 @@ class ViewCache:
         )
 
     def stored_mask_array(self, name: str, index: int) -> np.ndarray:
-        """The uint8 ``(z, y, x)`` mask of the structure *index* on the grid *name* is stored on."""
+        """Return the uint8 ``(z, y, x)`` mask of the structure *index* on the grid *name* is stored on."""
         import SimpleITK as sitk  # noqa: PLC0415
 
         self._require_ct()
@@ -695,7 +695,7 @@ class ViewCache:
     def analysis_arrays(
         self, name: str, indices: Sequence[int], grid: str = "ct"
     ) -> tuple[np.ndarray, list[np.ndarray], str]:
-        """The quantity *name* and the masks of the structures on the grid of an analysis.
+        """Return the quantity *name* and the masks of the structures on the grid of an analysis.
 
         Returns the array, one mask per structure of *indices* and the grid used
         (:meth:`analysis_grid`).
