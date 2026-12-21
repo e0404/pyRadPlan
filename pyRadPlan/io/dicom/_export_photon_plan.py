@@ -53,7 +53,13 @@ from pydicom.sequence import Sequence
 from pyRadPlan.machines.base import MLC, Jaw
 from pyRadPlan.stf import FieldShape, FieldShapeAsBLD, FieldShapeAsMask, FieldShapeComposite
 
-from ._export_common import RT_PLAN_STORAGE, ExportContext, PlanReference, ds_list
+from ._export_common import (
+    RT_PLAN_FILE,
+    RT_PLAN_STORAGE,
+    ExportContext,
+    PlanReference,
+    ds_list,
+)
 from ._export_plan import (
     _resolve_machine,
     planned_fractions,
@@ -403,7 +409,7 @@ def export_photon_plan(  # noqa: PLR0913 - export options
     ds.BeamSequence = beam_items
     ds.ApprovalStatus = "UNAPPROVED"
 
-    ds.save_as(os.path.join(directory, "RTPLAN.dcm"), enforce_file_format=True)
+    ds.save_as(os.path.join(directory, RT_PLAN_FILE), enforce_file_format=True)
 
     return PlanReference(
         sop_instance_uid=str(ds.SOPInstanceUID),

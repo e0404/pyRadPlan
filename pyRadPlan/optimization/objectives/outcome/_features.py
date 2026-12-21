@@ -5,12 +5,14 @@ consume dose volumes but a handful of scalar descriptors computed per segment.
 This module provides those descriptors together with their analytic dose
 gradient, so an objective can chain ``dp/dfeature`` back onto the dose vector.
 
-Two kinds of feature exist:
+Three kinds of feature exist:
 
 * *dose* features (mean dose, Dx, ...) are recomputed from the segment's dose
   vector on every iteration and carry a non-zero gradient.
 * *geometry* features (volume, sphericity, ...) depend only on the segment mask,
   are computed once on the CT grid, and have a zero dose gradient.
+* *static* features (age, lung function, ...) are patient-specific constants
+  stored on the feature itself, with a zero dose gradient.
 
 Names and formulas follow pyanno4rt so that a model trained there yields the
 same values here, except for the surface area (and hence the sphericity) on grids
@@ -27,6 +29,7 @@ import numpy as np
 import SimpleITK as sitk
 
 from ....ai.modelhub import OutcomeFeature
+from ....ai.modelhub._pyanno4rt_loader import STATIC_FEATURE
 from ....core import Grid, xp_utils
 from ....core.resample import resample_image
 
@@ -231,7 +234,9 @@ class FeatureExtractor:
         segment_map = segment_map or {}
         self._masks = {
             segment: self._find_mask(cst, segment_map.get(segment, segment), segment)
-            for segment in dict.fromkeys(feature.segment for feature in self.features)
+            for segment in dict.fromkeys(
+                feature.segment for feature in self.features if feature.segment is not None
+            )
         }
         self._static = self._compute_geometry(ct)
         self.dose_feature_indices = tuple(
@@ -259,13 +264,16 @@ class FeatureExtractor:
         )
 
     def _compute_geometry(self, ct: Any) -> dict[int, float]:
-        """Evaluate all dose-independent features once, on the CT grid."""
+        """Evaluate all dose-independent features once (geometry on the CT grid)."""
         # sitk arrays are (z, y, x), so the (x, y, z) resolution has to be reversed.
         resolution = np.asarray(ct.grid.resolution_vector, dtype=np.float64)[::-1]
 
         static = {}
         for position, feature in enumerate(self.features):
             if feature.function in DOSE_FEATURES:
+                continue
+            if feature.function == STATIC_FEATURE:
+                static[position] = float(feature.value)
                 continue
             if feature.function not in GEOMETRY_FEATURES:
                 raise ValueError(
@@ -277,7 +285,7 @@ class FeatureExtractor:
 
         if static:
             logger.info(
-                "Geometry features: %s",
+                "Dose-independent features: %s",
                 {self.features[position].name: value for position, value in static.items()},
             )
         return static

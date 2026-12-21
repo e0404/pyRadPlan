@@ -463,6 +463,23 @@ def write_dataset(folder):
     return folder
 
 
+def write_dose_pair(folder, name, peak=4.5, header_name=None, modality="dose"):
+    """Write ``<name>.dos`` and its header: a dose on the synthetic CT grid, *peak* at (5, 3, 2).
+
+    The header is ``<header_name or name>.hed``; returns the path of the ``.dos``.
+    """
+    rows = "".join(f"  {k + 1}  {z:.4f}  3.0000  0.0000\n" for k, z in enumerate(_z_positions()))
+    header = HED.replace("modality ct", f"modality {modality}")
+    header = header.replace("data_type integer", "data_type float").replace(
+        "num_bytes 2", "num_bytes 4"
+    )
+    (folder / f"{header_name or name}.hed").write_text(header + rows)
+    values = np.zeros((DIM_Z, DIM_Y, DIM_X), dtype="<f4")
+    values[2, 3, 5] = peak
+    (folder / f"{name}.dos").write_bytes(values.tobytes())
+    return folder / f"{name}.dos"
+
+
 def write_second_series(folder):
     """Add series 001 with the same geometry and distinct HU values; return its header."""
     for suffix in (".hed", ".hed.xml", ".cst", ".vdx"):

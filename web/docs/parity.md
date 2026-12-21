@@ -49,13 +49,28 @@ carries for them stay in the plan. What is still Qt-only logic is listed in
 form, which the web ports in `planModel.ts`.
 
 Voxelplan / KonRad folder import is available as a browser prototype through Load Folder
-with the Pyodide backend. As in Qt, DICOM takes priority: a folder with a `.dcm` file or a file
-with the DICOM preamble is imported as DICOM. A file checklist uses the shared filename classifier and offers
-only formats used by this import flow (reports, backups and nested folders are ignored).
-Files at least 128 MiB and all `.dij` / `.dij.info` files start unchecked. Selected files are
-mounted read-only through WORKERFS; their contents are read on demand, not uploaded or copied
-wholesale into MEMFS. CT, structures, plan/steering and optional doses/full matrices use the
-same app-layer importer as Qt. Doses, structures and full matrices require explicit selection.
+with the Pyodide backend. As in Qt, Load Folder takes both kinds into account: the Voxelplan
+files are classified by name first (the shared classifier, no bytes read), DICOM by a `.dcm` name
+or the preamble, and a folder with both asks which to import (DICOM, the more common format, is the default;
+before, DICOM won silently). A folder with neither explains why instead of falling back
+to the DICOM warning: the backend cannot read Voxelplan folders (mock backend), Voxelplan files
+exist only in subfolders (which are named, `nested_voxelplan`, so one of them can be chosen;
+only files directly in the folder are read) or nothing was recognized. A file checklist offers
+only formats used by this import flow (reports, backups and nested folders are ignored) and lists
+the `.hed` / `.dos` files whose names give no patient (a hand-named dose and its header) in a
+group of their own, available to every patient. Files at least 128 MiB and all `.dij` / `.dij.info` files start unchecked. Selected
+files are mounted read-only through WORKERFS; their contents are read on demand, not uploaded or
+copied wholesale into MEMFS. CT, structures, plan/steering and optional doses/full matrices use
+the same app-layer importer as Qt. The import dialog lists the doses of the patient in a table
+(file, plan, type, unchecked at first, with a button that checks the nominal dose of the chosen
+plan) and, with a CT loaded, offers "Current CT" as Qt does: "Current CT (keep patient)" if a
+series has the grid of the loaded CT (`matches_ct`), with structures ("Keep current structures"),
+constraints, plan and matrix, else "Current CT (import doses only)" with a hint; a
+`grid_mismatch` of the backend is shown as a warning. The Qt-only "Add .dos files" button is a
+documented gap: a browser dialog cannot add files from elsewhere after the folder was picked, so
+only doses among the files checked in the first dialog (with their `.hed`) are listed. Load File
+of a `.pln`, `.hed` or `.dos` tells the user to use Load Folder (a browser file input yields a
+single file, not its folder). Structures, doses and full matrices require explicit selection.
 Mounted files are released after cancellation, success or failure.
 
 The prototype refuses oversized text metadata and estimates decoded array/structure memory
@@ -74,11 +89,13 @@ without materializing their payloads. An explicitly checked `.dij` can provide s
 isocenter samples without loading the complete matrix. With it unchecked, plan import may
 fall back to the plan target or lack steering. The prototype exposes fewer plan settings than
 Qt (no machine, radiation-mode or isocenter override); the mock backend does not mount files.
-Qt also routes a selected `.hed`/`.pln` to its folder; the browser directs these to Load Folder.
+Qt also routes a selected `.pln`, `.hed` or `.dos` to its folder; the browser directs these to Load Folder.
 
 Real worker regression: build the Pyodide wheels, then run `node e2e/voxelplan.mjs` in `web/`
 (set `PYTHON` to the native test interpreter). It checks defaults, cancellation/unmount,
-CT/contours, HDF5 dose, plan metadata reads and explicitly enabled full matrix import.
+CT/contours, HDF5 dose (a row of the dose table), plan metadata reads, explicitly enabled full
+matrix import, the DICOM-or-Voxelplan question, the explanation for a folder with only nested
+or unrecognized files, "Current CT" (keep patient, with a plan and doses) and its grid mismatch.
 
 ## Runtime checks behind the stubs
 
@@ -122,7 +139,7 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | Right: Info | `_main_win.py:263` | verified on Pyodide | frontend | `app.info` |
 | Tablet / phone layouts (configuration row above the viewer, single column on phones; collapsible groups) | none (desktop only) | done (mock e2e, `e2e:responsive`) | frontend (web only) | – |
 | Status bar: "<Widget>: <message>" for 10 s on a widget update failure | `_main_win.py:110-119` | done (mock e2e) | frontend | – |
-| Busy lock: computation disables Plan, Objectives and the whole File menu (Base Data / Settings stay enabled) | `_main_win.py:107,146-150` | done (mock e2e) | frontend | `state.busy` |
+| Busy lock: computation disables Plan, Objectives and the whole File menu (Base Data stays enabled; Qt also locks Settings, whose UI mode rebuilds its left column, the web keeps it enabled) | `_main_win.py:107,146-150` | done (mock e2e) | frontend | `state.busy` |
 | Close while busy: "Computation running … Quit anyway?" | `_main_win.py:152-174` | done (mock e2e) | frontend (`beforeunload` prompt while busy) | `state.busy` |
 | Beam drag routed into the plan form (beam editor), edited angles drawn as pending | `_main_win.py:99-101` | done (mock e2e) | impl | `view.beams` |
 | Pending plan edits offered before Save Plan / Save Workspace / steps (`add_pending_changes_source`) | `_main_win.py:102-104`, `widgets/workflow/_workflow_widget.py:1043-1101` | done (mock e2e) | frontend (dialog "Apply and continue / Continue without applying / Cancel", then `plan.set`) | `plan.set` |
@@ -143,7 +160,8 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | Save CST… format choice + "cannot store objectives" warning | `_file.py:87-89` → `_workflow_widget.py:1540-1616` | verified on Pyodide | impl: mat, pickle, HDF5, npz, DICOM RTSTRUCT / SEG (zip); label maps NIfTI/NRRD/MetaImage and the NRRD Slicer segmentation: stub (SimpleITK WriteImage) | `export.save {object:"cst"}`, `app.info.capabilities.formats` |
 | Save Result… (Save Result dialog, then image files) | `_file.py:90-91` → `_workflow_widget.py:1618-1701` | verified on Pyodide | impl with the browser-capable formats (npz, mat `resultGUI`, DICOM CT + RTDOSE + RT (Ion) Plan of the active result as zip; one file or zip); NIfTI/NRRD/MetaImage: stub (WriteImage). Qt asks "Image files" or DICOM first | `export.save {object:"result"}` |
 | Save Workspace… (HDF5 by default or pickle, incl. all results and the active name; requires CT; pending-edit check) | `_file.py:94-95` → `_workflow_widget.py:1489-1513` | verified on Pyodide | impl (HDF5, reloads in the browser; pickle: cross-runtime compatibility depends on the shim fix) | `export.save {object:"workspace"}` |
-| Export DICOM… / Export Binary… (parts dialog: DICOM CT, structures as RTSTRUCT or SEG, RT plan, doses, DVHs, anonymize; binary CT, masks, doses as NIfTI/NRRD/MetaImage) | `_file.py` → `_workflow_widget.py` `export_dicom`, `export_binary`, `_export_dialog.py` | verified on Pyodide (DICOM; `e2e:pyodide` stage `export`) | impl: DICOM as one zip; binary shown disabled with the reason (SimpleITK WriteImage) | `export.options`, `export.bundle` (v1 amendment 33) |
+| Export DICOM… / Export Binary… (parts dialog: DICOM CT, structures as RTSTRUCT or SEG, RT plan, doses, DVHs, anonymize; binary CT, masks, doses as NIfTI/NRRD/MetaImage) | `_file.py` → `_workflow_widget.py` `export_dicom`, `export_binary`, `_export_dialog.py` | verified on Pyodide (DICOM; `e2e:pyodide` stage `export`) | impl: DICOM as one zip (the doses of all results in one folder level, later bundles of the session reference the CT series and RTSTRUCT of earlier ones); binary shown disabled with the reason (SimpleITK WriteImage) | `export.options`, `export.bundle` (v1 amendment 33) |
+| UI Mode ▸ Agentic (the left column becomes an Agent tab plus one tab per plan of the planning agent; see "Agentic mode") | `_file.py:27-31,98-110`, `_main_win.py:179-330` | none (Qt only; `web/src/store/uiMode.ts` lists only default and educational) | stub: `pydantic_ai` not installed in Pyodide; needs provider keys and cross-origin network calls from the browser. Not offered in the web menu yet (open) | – |
 | UI Mode ▸ Default / Educational (exclusive, tooltips) | `_file.py:98-110,159-161` | verified on Pyodide | impl (frontend setting; plan form locks `advanced` fields) | `app.settings` (optional), descriptors `advanced` |
 | Exit | `_file.py:113-114` | n/a | n/a (closing the tab) | – |
 | Enable rules (pln / dij / cst / result / ct present) | `_file.py:122-128` | done (mock e2e) | impl | `state.actions` (v1 entries `save_*`) |
@@ -190,6 +208,7 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | Source Code (GitHub) | `_help.py:333-334` | done (mock e2e) | frontend (link) | – |
 | Third-party Licenses… (filter, Package / Version / License, license text) | `_help.py:154-243` | verified on Pyodide | impl (the packages of the Pyodide runtime) | `app.licenses` |
 | (web only) links to `THIRD_PARTY_NOTICES.txt` (JavaScript bundle, Pyodide runtime) and `LICENSE.txt` in the licenses view | – | done (mock e2e; files checked by `e2e/pages.mjs`) | frontend (build plugin) | – |
+| Check for Updates… and the update notice (setting `gui.check_for_updates`) | `widgets/_update_check.py` | not applicable | none: the hosted version is updated on the server; the setting is shown locked | – |
 | About pyRadPlan… (logo, version, Python, description, links, BSD note, NOT FOR CLINICAL USE box, Third-party Licenses button) | `_help.py:246-317` | verified on Pyodide | impl; texts from `pyRadPlan/app/about.json` in both | `app.info` |
 | (web only) About: "Privacy…" button, privacy line, web build (channel, version, commit) | – | done (mock e2e) | frontend | – |
 | (web only) First-visit disclaimer and privacy notice (must be acknowledged, backend starts afterwards), status-bar link, splash line | – | done (mock e2e, `e2e/pages.mjs`) | frontend | – |
@@ -502,6 +521,21 @@ Qt has no context menu here; editing goes through the click on the name.
 |---|---|---|---|---|
 | AI task dialog (model, treatment site, user prompt, system prompt, data context, Run / Close, usage line) | `ai/_ai_task_dialog.py:74-239` | stub (as Qt; reason from the real capabilities) | stub: `pydantic_ai` not installed in Pyodide; needs provider keys and network | `app.info.capabilities.features.ai` |
 | Availability tooltips (missing dependency / no model key) | `ai/__init__.py:13-40` | done (mock e2e) | impl (reason text from capabilities) | `app.info.capabilities` |
+
+## Agentic mode (`widgets/agent/`, `windows/_main_win.py`)
+
+Qt only: the web frontend has no agentic UI mode. Besides the missing AI runtime (see "Runtime
+checks behind the stubs"), it needs protocol methods for the run. The run lifecycle (start,
+pause / continue / resume after an error, selecting and publishing the plans, the workspace state
+per plan tab, clearing a run) is in `pyRadPlan.app.AgenticRun`; the Qt panel keeps the worker
+thread, its signals and the rendering, and the main window the plan tabs.
+
+| Element | Qt | Web | Target | Methods |
+|---|---|---|---|---|
+| Agent tab: Workflow box (status, phase dots, Load File / Load Folder, Run / Abort agent, Pause, Clear run) | `agent/_agent_panel.py` | none (Qt only) | stub: `pydantic_ai` not installed in Pyodide; needs provider keys and network; no protocol methods for `AgenticRun` yet (open) | – |
+| Agent tab: tabs Plan (plan editor) / Agentic Plan (model, budgets, task, goals with constraint tables and import / export, tools) / Progress (goals per plan) / Agentic Result (report, usage, table of all optimizations with "Load plan") | `agent/_agentic_plan_widget.py`, `_progress_plot.py`, `_result_widget.py` | none (Qt only) | stub: as above (open) | – |
+| Agent log and the Continue / Redirect / Finish box (paused, finished or failed run) | `agent/_agent_panel.py` | none (Qt only) | stub: as above (open) | – |
+| Plan tabs with a workspace state each (selected plans, "Load plan"; locked while busy; dropped with a new patient) | `_main_win.py:235-330` | none (Qt only) | stub: as above (open) | – |
 
 ## Dependencies outside `pyRadPlan/app` and `web/` (for the orchestrator)
 

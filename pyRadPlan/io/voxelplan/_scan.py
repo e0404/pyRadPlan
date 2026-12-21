@@ -7,18 +7,21 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-_BACKUP_PLN = re.compile(r"\.\d{4}[A-Za-z]{3}\d{2}_\d{6}\.pln$")
+_BACKUP_PLN = re.compile(r"\.\d{4}[A-Za-z]{3}\d{2}_\d{6}\.pln$", re.IGNORECASE)
 _NUM = r"(?P<base>.+?)(?P<num>\d{3})"
 
 _PATTERNS: list[tuple[re.Pattern, str]] = [
-    (re.compile(rf"^{_NUM}_(?P<kind>bc_dc|wc_dc|dc|ct|im)\.h5$"), "cube_h5"),
-    (re.compile(rf"^{_NUM}_(?P<field>\d+)\.(?P<kind>stf|bwf|dij\.info|dij)$"), "field"),
-    (re.compile(rf"^{_NUM}(?P<field>\d{{2}})\.mlc_th$"), "mlc_th"),
-    (re.compile(rf"^{_NUM}\.hed\.xml$"), "xml"),
-    (re.compile(rf"^{_NUM}\.ctx(?:\.gz)?$"), "ctx"),
-    (re.compile(rf"^{_NUM}\.(?P<kind>hed|vdx|cst|voi|pln|ct|dif|dvh|dos)$"), "plain"),
-    (re.compile(r"^(?P<base>.+)(?P<num>\d{3})_(?P<name>[^.]+)\.(?P<kind>hed|dvh)$"), "extra"),
-    (re.compile(r"^(?P<base>.+)\.(?P<kind>voi|voibits)$"), "patient"),
+    (re.compile(pattern, re.IGNORECASE), role)
+    for pattern, role in (
+        (rf"^{_NUM}_(?P<kind>bc_dc|wc_dc|dc|ct|im)\.h5$", "cube_h5"),
+        (rf"^{_NUM}_(?P<field>\d+)\.(?P<kind>stf|bwf|dij\.info|dij)$", "field"),
+        (rf"^{_NUM}(?P<field>\d{{2}})\.mlc_th$", "mlc_th"),
+        (rf"^{_NUM}\.hed\.xml$", "xml"),
+        (rf"^{_NUM}\.ctx(?:\.gz)?$", "ctx"),
+        (rf"^{_NUM}\.(?P<kind>hed|vdx|cst|voi|pln|ct|dif|dvh|dos)$", "plain"),
+        (r"^(?P<base>.+)(?P<num>\d{3})_(?P<name>[^.]+)\.(?P<kind>hed|dvh|dos)$", "extra"),
+        (r"^(?P<base>.+)\.(?P<kind>voi|voibits)$", "patient"),
+    )
 ]
 
 _H5_KEYS = {"ct": "ct_h5", "dc": "dc_h5", "bc_dc": "bc_dc_h5", "wc_dc": "wc_dc_h5", "im": "im_h5"}
@@ -28,6 +31,9 @@ _FIELD_KEYS = {"stf": "stf", "bwf": "bwf", "dij": "dij", "dij.info": "dij_info"}
 
 def classify_file(filename: str) -> Optional[dict]:
     """Classify a file name of a Voxelplan folder.
+
+    The ending is matched case-insensitively (files from VMS are upper case); ``kind`` is
+    lower case, ``base`` keeps the case of the name.
 
     Returns
     -------
@@ -43,7 +49,7 @@ def classify_file(filename: str) -> Optional[dict]:
         match = pattern.match(filename)
         if match:
             info = {"role": role, "num": None, **match.groupdict()}
-            info["kind"] = info.get("kind") or role
+            info["kind"] = (info.get("kind") or role).lower()
             return info
     return None
 
@@ -51,12 +57,40 @@ def classify_file(filename: str) -> Optional[dict]:
 def _hed_modality(path: str) -> Optional[str]:
     try:
         with open(path, encoding="latin-1") as f:
-            for _ in range(8):
-                line = f.readline()
-                if line.startswith("modality"):
-                    return line.split(None, 1)[1].strip().lower()
-    except (OSError, IndexError):
+            for line in f:
+                parts = line.split(None, 1)
+                if not parts:
+                    continue
+                key = parts[0].lower()
+                if key == "slice_no":
+                    break
+                if key == "modality" and len(parts) > 1:
+                    return parts[1].strip().lower()
+    except OSError:
         return None
+    return None
+
+
+def dose_header(path) -> Optional[str]:
+    """Path of the header (``X.hed``) of a ``X.dos`` in the same folder, ``None`` if absent.
+
+    The header is looked up case-insensitively in the folder listing.
+    """
+    folder, name = os.path.split(os.fspath(path))
+    stem, extension = os.path.splitext(name)
+    if extension.lower() != ".dos":
+        return None
+    wanted = f"{stem}.hed"
+    try:
+        listing = sorted(os.listdir(folder or "."))
+    except OSError:
+        return None
+    candidates = [entry for entry in listing if entry.lower() == wanted.lower()]
+    candidates.sort(key=lambda entry: entry != wanted)
+    for entry in candidates:
+        header = os.path.join(folder, entry)
+        if os.path.isfile(header):
+            return header
     return None
 
 

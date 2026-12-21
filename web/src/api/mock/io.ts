@@ -219,11 +219,11 @@ export function mockCapabilities(runtime: MockRuntime): Capabilities {
     imp({ format: "meta", label: "MetaImage", extensions: [".mha", ".mhd"], objects: ["ct", "cst", "dose"], image: true }),
     imp({
       format: "voxelplan",
-      label: "Voxelplan / KonRad plan or CT header (*.pln, *.hed)",
-      extensions: [".pln", ".hed"],
+      label: "Voxelplan / KonRad plan, CT header or dose (*.pln, *.hed, *.dos)",
+      extensions: [".pln", ".hed", ".dos"],
       objects: ["ct", "cst", "stf", "pln", "result", "dose"],
       folder: true,
-      note: "Opens the import dialog of its folder (desktop only)",
+      note: "Opens the import dialog of its folder; use Load Folder in the browser",
     }),
   ];
   return { features, formats: { import: imports, export: exports } };
@@ -628,7 +628,7 @@ function mockExportFiles(kind: ExportKind, parts: string[], doses: string[], opt
   if (parts.includes("ct")) files.push("CT_0001.dcm");
   if (parts.includes("cst")) files.push(options.structure_format === "seg" ? "SEG.dcm" : "RTSTRUCT.dcm");
   if (parts.includes("plan")) files.push("RTPLAN.dcm");
-  for (const key of doses) files.push(key.includes("/") ? `${key.split("/")[0]}/RTDOSE_${key.split("/")[1]}.dcm` : `RTDOSE_${key}.dcm`);
+  for (const key of doses) files.push(`RTDOSE_${key.replace("/", "_")}.dcm`);
   return files;
 }
 

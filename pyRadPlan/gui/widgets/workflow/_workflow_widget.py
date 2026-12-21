@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 from typing import Any, Callable, Optional
 
@@ -29,7 +30,7 @@ from pyRadPlan.app._io import (
     entry_for_filter,
     export_entries,
     export_filter,
-    folder_kind,
+    folder_kinds,
     image_keys,
     is_image_file,
     is_voxelplan_file,
@@ -774,8 +775,9 @@ class WorkflowWidget(WorkspaceWidget):
             return
         if is_voxelplan_file(filepath):
             choice = voxelplan_file_choice(filepath)
+            options = {"dose": choice["dose"]} if choice["dose"] else {}
             self._open_voxelplan_import_dialog(
-                choice["directory"], patient=choice["patient"], file_path=filepath
+                choice["directory"], patient=choice["patient"], file_path=filepath, **options
             )
             return
         self._load_into_workspace(filepath, "Loading patient data")
@@ -805,7 +807,12 @@ class WorkflowWidget(WorkspaceWidget):
         if not directory:
             return
 
-        kind = folder_kind(directory)
+        kinds = folder_kinds(directory)
+        kind = kinds[0] if kinds else None
+        if len(kinds) > 1:
+            kind = self._ask_folder_kind(kinds)
+            if kind is None:
+                return
         if kind == "dicom":
             self._open_dicom_import_dialog(directory)
         elif kind == "voxelplan":
@@ -817,8 +824,39 @@ class WorkflowWidget(WorkspaceWidget):
                 self,
                 "Load Folder",
                 "No DICOM series, Voxelplan / KonRad data or supported image files were "
-                "found in this folder.",
+                "found in this folder. Only files directly in the folder are read, not files "
+                "in subfolders.",
             )
+
+    def _ask_folder_kind(self, kinds: list[str]) -> Optional[str]:
+        """Ask which of the *kinds* of a folder to import, in their order; the first is the default.
+
+        *kinds* come from ``folder_kinds``, ordered by how common the format is.
+        """
+        labels = {"dicom": "DICOM", "images": "Image files", "voxelplan": "Voxelplan / KonRad"}
+        found = {
+            "dicom": "DICOM files",
+            "images": "image files (NIfTI, NRRD, MetaImage)",
+            "voxelplan": "Voxelplan / KonRad data",
+        }
+        names = [found[kind] for kind in kinds]
+        listed = ", ".join(names[:-1]) + " and " + names[-1]
+        box = QMessageBox(
+            QMessageBox.Icon.Question,
+            "Load Folder",
+            f"This folder holds {listed}. Which should be imported?",
+            QMessageBox.StandardButton.NoButton,
+            self,
+        )
+        buttons = [
+            (box.addButton(labels[kind], QMessageBox.ButtonRole.AcceptRole), kind)
+            for kind in kinds
+        ]
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(buttons[0][0])
+        box.exec()
+        clicked = box.clickedButton()
+        return next((kind for button, kind in buttons if button is clicked), None)
 
     def _open_binary_import_dialog(self, directory: str) -> None:
         """Open the binary (CT + per-file masks) import dialog and load the choice."""
@@ -883,12 +921,14 @@ class WorkflowWidget(WorkspaceWidget):
         patient: Optional[str] = None,
         plan: Optional[str] = None,
         file_path: Optional[str] = None,
+        dose: Optional[str] = None,
     ) -> None:
         """Scan a Voxelplan folder, ask what to import, and load the choice.
 
         Both phases run in the worker thread, like the DICOM import. *patient* and *plan*
         are preselected in the dialog. A *file_path* selects its plan or CT series once
-        the scan has classified it.
+        the scan has classified it; a *dose* file is checked in the dialog. The scan compares
+        the CT series with the CT of the workspace (``matches_ct``).
         """
         operation = self._prepare(
             "Import Voxelplan", "scan_voxelplan", directory=directory, patient=patient
@@ -897,25 +937,29 @@ class WorkflowWidget(WorkspaceWidget):
             self._run_operation(
                 operation,
                 on_done=lambda scan: self._start_voxelplan_import(
-                    scan["importer"], scan["catalog"], patient, plan, file_path
+                    scan["importer"], scan["catalog"], patient, plan, file_path, dose
                 ),
             )
 
-    def _start_voxelplan_import(
+    def _start_voxelplan_import(  # noqa: PLR0913 - the preselection
         self,
         importer: Any,
         catalog: dict,
         patient: Optional[str] = None,
         plan: Optional[str] = None,
         file_path: Optional[str] = None,
+        dose: Optional[str] = None,
     ) -> None:
         """Ask what to import from a scanned Voxelplan folder, then load it."""
         from ._voxelplan_import_dialog import VoxelplanImportDialog  # noqa: PLC0415
 
         if not catalog["patients"]:
-            QMessageBox.warning(
-                self, "Import Voxelplan", "No Voxelplan data found in this folder."
-            )
+            if dose is not None:
+                self._import_standalone_dose(importer, dose)
+            else:
+                QMessageBox.warning(
+                    self, "Import Voxelplan", "No Voxelplan data found in this folder."
+                )
             return
 
         series = None
@@ -923,7 +967,15 @@ class WorkflowWidget(WorkspaceWidget):
             choice = voxelplan_file_choice(file_path, catalog)
             patient, plan, series = choice["patient"], choice["plan"], choice["series"]
         dialog = VoxelplanImportDialog(
-            importer, self, catalog=catalog, patient=patient, plan=plan, series=series
+            importer,
+            self,
+            catalog=catalog,
+            patient=patient,
+            plan=plan,
+            series=series,
+            has_ct=self._ws.ct is not None,
+            dose=dose,
+            prefer_current_ct=file_path is not None and file_path.lower().endswith(".pln"),
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -932,6 +984,41 @@ class WorkflowWidget(WorkspaceWidget):
             "import_voxelplan",
             importer=importer,
             selection=dialog.selection(),
+        )
+        if operation is not None:
+            self._run_operation(operation, on_done=self._show_load_warnings)
+
+    def _import_standalone_dose(self, importer: Any, dose: str) -> None:
+        """Add a ``.dos`` of a folder without Voxelplan patients to the current patient."""
+        name = os.path.basename(dose)
+        if self._ws.ct is None:
+            QMessageBox.warning(
+                self,
+                "Import Voxelplan",
+                f"The folder of {name} holds no Voxelplan CT or plan. Load the CT of the "
+                "patient first; the dose is then added to it.",
+            )
+            return
+        answer = QMessageBox.question(
+            self,
+            "Import Voxelplan",
+            f"The folder of {name} holds no Voxelplan CT or plan. Add the dose to the current "
+            "patient, on its CT?",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        operation = self._prepare(
+            "Import Voxelplan",
+            "import_voxelplan",
+            importer=importer,
+            selection={
+                "patient": None,
+                "series": None,
+                "plan": None,
+                "structures": None,
+                "doses": [dose],
+                "keep_ct": True,
+            },
         )
         if operation is not None:
             self._run_operation(operation, on_done=self._show_load_warnings)

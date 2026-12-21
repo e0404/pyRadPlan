@@ -18,6 +18,7 @@ def engine_stub():
     engine._kernel_cache = {}
     engine._energy_index_cache = {}
     engine._depth_interpolator_cache = {}
+    engine._tail_sampler = None
     engine._focus_interpolator_cache = {}
     engine._calc_bio_dose = False
     engine._use_let_kernel = True

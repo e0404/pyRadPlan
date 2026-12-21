@@ -323,6 +323,10 @@ the folder:
 * The feature order is taken from ``feature_names`` in the ``configuration.json`` of the model
   folder when present, else from the estimator (``feature_names_in_``), else from the header of
   the training table.
+* Besides the features computed from dose and structures (pyanno4rt's ``Dynamic Feature``),
+  clinical covariates such as age (``Static Feature``) are read as constants. Their values are
+  those in ``input.json``, so they belong to the patient that file was written for: set them to
+  the values of the patient you plan.
 * Models trained with a feature preprocessing other than identity are refused.
 * ``scikit-learn`` is needed and not installed with pyRadPlan: ``pip install scikit-learn``.
 * The model file is a pickle, and unpickling runs code from the file. The trust records of the

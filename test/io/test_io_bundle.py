@@ -76,6 +76,7 @@ def test_every_registered_exporter_declares_supports():
         "cst",
         "dose",
         "result",
+        "results",
         "pln",
         "stf",
         "weights",

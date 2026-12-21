@@ -245,10 +245,27 @@ export interface IoMethods {
 
 export type { LogHistoryEntry };
 
+/** One readable file of a picked folder (`pyRadPlan.app._voxelplan_browser.browser_files`). */
+export interface VoxelplanFile {
+  /** Position in the `files` of the request. */
+  index: number;
+  name: string;
+  size: number;
+  kind: string;
+  /** The patient the name gives; `""` for a `.hed` / `.dos` of any other name, which belongs to every patient. */
+  patient: string;
+  /** Checked at first: below `large_bytes`, not a dose-influence file, not blocked. */
+  default: boolean;
+  blocked: boolean;
+}
+
 export interface VoxelplanFiles {
-  files: { index: number; name: string; size: number; kind: string; patient: string; default: boolean; blocked: boolean }[];
+  files: VoxelplanFile[];
+  /** Files directly in the folder that are not offered, and every file below it. */
   ignored: number;
   large_bytes: number;
+  /** Directories below the picked folder (`"sub"`, `"sub/deeper"`, at most 5) with files named like a patient's; they are not read. */
+  nested_voxelplan: string[];
 }
 
 export interface BrowserMemoryHints {
@@ -264,25 +281,78 @@ export interface ImportMemoryBudget {
   reserve_bytes: number | null;
 }
 
+/** A plan of a patient in the catalog (`_plan_entry` of `pyRadPlan.app._io`). */
+export interface VoxelplanPlan {
+  plan: string;
+  has_pln: boolean;
+  /** Number of `.stf` / `.bwf` files (fields). */
+  stf: number;
+  bwf: number;
+  has_steering: boolean;
+  /** Number of `.dij` files, whether they cover every field, and their size. */
+  dij: number;
+  has_dij: boolean;
+  dij_mb: number;
+  machines: string[];
+  /** The plan has a dose cube or `.dos` of its own (listed in the patient's `doses`). */
+  has_dose: boolean;
+  has_dvh: boolean;
+  has_cst: boolean;
+  has_voi: boolean;
+  complete: boolean;
+}
+
+/** A CT series of a patient (`_series_entry`), listed only if its `.hed` and `.ctx` are present. */
+export interface VoxelplanSeries {
+  series: string;
+  has_cst: boolean;
+  has_vdx: boolean;
+  size: number[] | null;
+  /** Its CT grid (from the header) is that of the CT of the workspace: structures, plan and matrix fit onto it. `false` without a CT. */
+  matches_ct: boolean;
+}
+
+/** A dose file of a patient: a dose cube (`dc`, `bc_dc`, `wc_dc`) or a `.dos` (`dos`). */
+export interface VoxelplanDose {
+  /** Path in the worker's mount; the selection names doses by it. */
+  path: string;
+  label: string;
+  kind: "dc" | "bc_dc" | "wc_dc" | "dos";
+  /** Number of the plan it belongs to, `null` for a `.dos` of no plan. */
+  plan: string | null;
+  /** File name without ending: names the result of the import. */
+  name: string;
+  /** The nominal dose of its plan. */
+  primary: boolean;
+}
+
+export interface VoxelplanPatient {
+  patient: string;
+  series: VoxelplanSeries[];
+  plans: VoxelplanPlan[];
+  structures: { path: string; label: string; kind: string; origin: string }[];
+  constraints: { path: string; label: string; origin: string }[];
+  doses: VoxelplanDose[];
+}
+
 export interface VoxelplanCatalog {
   patient: string | null;
-  patients: {
-    patient: string;
-    series: { series: string; size: number[] | null }[];
-    plans: { plan: string; complete: boolean; has_steering: boolean; has_dij: boolean; doses: string[] }[];
-    structures: { path: string; label: string; kind: string }[];
-    constraints: { path: string; label: string }[];
-  }[];
+  patients: VoxelplanPatient[];
 }
 
 export interface VoxelplanSelection {
   patient: string;
+  /** With `keep_ct`: the first series that matches the CT of the workspace, `null` if none does (doses only). */
   series: string | null;
   plan: string | null;
+  /** `"auto"`, a structure file or `null` (no structures; with `keep_ct`: keep those of the workspace). */
   structures: string | null;
   constraints: string | null;
   load_plan: boolean;
   load_dij: boolean;
+  /** Paths of the checked `doses` of the catalog, each becoming a result named by its file. */
   doses: string[];
   isocenter: "auto" | "pln";
+  /** Import onto the CT of the workspace (the doses always, structures / plan / matrix if `series` matches it). */
+  keep_ct?: boolean;
 }

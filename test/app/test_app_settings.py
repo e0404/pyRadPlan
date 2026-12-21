@@ -90,10 +90,14 @@ def test_settings_forms(client, restore_settings):
     general = _section(result, "general")["form"]
     assert [f["name"] for f in general["fields"]] == ["base_data_path"]
     gui = _section(result, "gui")["form"]
-    (ui_mode,) = gui["fields"]
+    ui_mode, check_for_updates = gui["fields"]
+    assert check_for_updates["name"] == "check_for_updates"
     assert ui_mode["type"] == "choice"
-    assert [c["value"] for c in ui_mode["choices"]] == ["default", "educational"]
-    assert gui["values"] == {"ui_mode": restore_settings.gui.ui_mode}
+    assert [c["value"] for c in ui_mode["choices"]] == ["default", "educational", "agentic"]
+    assert gui["values"] == {
+        "ui_mode": restore_settings.gui.ui_mode,
+        "check_for_updates": restore_settings.gui.check_for_updates,
+    }
     xp = _section(result, "xp")["form"]
     assert xp["values"]["prefer_gpu"] == restore_settings.xp.prefer_gpu
 
@@ -103,7 +107,7 @@ def test_settings_set_writes_the_singleton_and_the_environment(client, restore_s
 
     params = {"section": "gui", "values": {"ui_mode": "educational"}}
     result = client.ok("app.settings_set", params, session=False)["result"]
-    assert _section(result, "gui")["form"]["values"] == {"ui_mode": "educational"}
+    assert _section(result, "gui")["form"]["values"]["ui_mode"] == "educational"
     assert restore_settings.gui.ui_mode == "educational"
     assert os.environ["PYRADPLAN_GUI_UI_MODE"] == "educational"
 

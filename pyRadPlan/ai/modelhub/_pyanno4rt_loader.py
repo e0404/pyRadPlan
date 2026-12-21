@@ -34,6 +34,9 @@ from typing import Any, Optional, Union
 
 logger = logging.getLogger(__name__)
 
+#: Function name of a feature with a constant, patient-specific value.
+STATIC_FEATURE = "Static Value"
+
 #: Estimator file names (without suffix) understood by this loader, in order of preference.
 _PREDICTOR_STEMS = ("model", "predictor")
 
@@ -52,18 +55,23 @@ class OutcomeFeature:
     ----------
     name : str
         Column name in the training table; used to recover the feature order.
-    segment : str
-        Name of the segment (VOI) the feature is computed on.
+    segment : str or None
+        Name of the segment (VOI) the feature is computed on; ``None`` for a static
+        feature.
     function : str
-        Feature function, e.g. ``"Dose Mean"`` or ``"Segment Volume"``.
+        Feature function, e.g. ``"Dose Mean"`` or ``"Segment Volume"``, or
+        :data:`STATIC_FEATURE` for a patient-specific constant.
     argument : Any
         Optional argument of the feature function (e.g. the level of a Dx).
+    value : float, optional
+        Value of a static feature (e.g. age or a lung-function test).
     """
 
     name: str
-    segment: str
+    segment: Optional[str]
     function: str
     argument: Any = None
+    value: Optional[float] = None
 
 
 @dataclass
@@ -130,23 +138,31 @@ def _select_component(config: dict, component: Optional[str]) -> tuple[str, dict
 
 
 def _parse_features(model_cfg: dict) -> list[OutcomeFeature]:
-    """Read the dynamic feature columns of a pyanno4rt dataset definition."""
+    """Read the dynamic and static feature columns of a pyanno4rt dataset definition."""
     features = []
     for column in model_cfg.get("dataset", {}).get("columns", []):
         if not isinstance(column, dict):
             continue
         for kind, params in column.items():
-            if kind != "Dynamic Feature":
-                continue
-            features.append(
-                OutcomeFeature(
-                    name=params["column"],
-                    segment=params["segment"],
-                    function=params["function"],
-                    argument=params.get("argument"),
+            if kind == "Dynamic Feature":
+                features.append(
+                    OutcomeFeature(
+                        name=params["column"],
+                        segment=params["segment"],
+                        function=params["function"],
+                        argument=params.get("argument"),
+                    )
                 )
-            )
-    if not features:
+            elif kind == "Static Feature":
+                features.append(
+                    OutcomeFeature(
+                        name=params["column"],
+                        segment=None,
+                        function=STATIC_FEATURE,
+                        value=float(params["value"]),
+                    )
+                )
+    if all(feature.function == STATIC_FEATURE for feature in features):
         raise ValueError("The outcome component defines no 'Dynamic Feature' columns.")
     return features
 
@@ -166,7 +182,7 @@ def _select_features(
     if unknown or duplicates:
         raise ValueError(
             f"The feature names of the outcome model given by {origin} do not match the "
-            f"'Dynamic Feature' columns of the configuration: without a configured feature "
+            "feature columns of the configuration: without a configured feature "
             f"{unknown}, listed more than once {duplicates}, configured but not listed "
             f"{unlisted}."
         )
@@ -391,7 +407,7 @@ def load_pyanno4rt_model(
         (e.g. ``model.h5``).
     ValueError
         If the feature names recorded with the model are not among the
-        ``Dynamic Feature`` columns of ``input.json``, if these columns are
+        feature columns of ``input.json``, if these columns are
         missing from the training table, or if the number of features does
         not match the estimator.
 

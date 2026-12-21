@@ -936,7 +936,7 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
     | Method | Cost | Params | Result |
     |---|---|---|---|
     | `export.options` | read | `{}` | `{kinds: [{kind: "dicom" \| "binary" \| "workspace", label, description, available, reason, parts: [{id, label, available, reason, default, locked}], doses: [{key, label, result}], options: [{id, label, type: "bool", value, tooltip?} \| {id, label, type: "choice", value, choices: [{value, label, available, reason}]}]}]}` from the session's state. Parts: DICOM `ct`, `cst`, `plan` (RT plan of the active result), `doses` (physical and RBE-weighted doses of all results); binary `ct`, `cst` (one mask per structure), `doses`; workspace `ct` (locked), `cst`, `pln`, `dij` (steering information and dose influence), `results`. Options: DICOM `structure_format` (`rtstruct` \| `seg`), `dvh`, `anonymize`; binary `format` (`nifti` \| `nrrd` \| `meta`); workspace `format` (`hdf5` \| `pickle`) |
-    | `export.bundle` | long | `{kind, parts: string[], doses?: string[] (default: all offered), options?: {...}, basename?}` | `FileResult`: a zip (DICOM, binary) or the workspace file. `PreconditionError(code="not_available")` for an unavailable kind, part or choice, `code="no_data"` without a part to export; `ValueError` for unknown parts, doses or options |
+    | `export.bundle` | long | `{kind, parts: string[], doses?: string[] (default: all offered), options?: {...}, basename?}` | `FileResult`: a zip (DICOM, binary) or the workspace file. The DICOM zip holds one folder level: the doses of all results (`RTDOSE_<quantity>.dcm` for the active result, `RTDOSE_<result>_<quantity>.dcm` for the others, see amendment 36). `PreconditionError(code="not_available")` for an unavailable kind, part or choice, `code="no_data"` without a part to export; `ValueError` for unknown parts, doses or options |
 
     In the browser the binary kind is unavailable (no SimpleITK `WriteImage`); DICOM and
     workspace exports work.
@@ -946,10 +946,10 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
 
     | Method | Params | Result |
     |---|---|---|
-    | `data.voxelplan_files` | `{files: [{name, size}]}` (metadata only) | `{files: [{index, name, size, kind, patient, default, blocked}], ignored, large_bytes}` |
-    | `data.scan_voxelplan` | `{directory}` (worker-local mount) | Shared Voxelplan catalog; keeps the importer on the session |
+    | `data.voxelplan_files` | `{files: [{name, size}]}` (metadata only; at most 10,000 files, else `ValueError`) | `{files: [{index, name, size, kind, patient, default, blocked}], ignored, large_bytes, nested_voxelplan}` (amendment 35) |
+    | `data.scan_voxelplan` | `{directory}` (worker-local mount) | Shared Voxelplan catalog (`voxelplan_catalog`, amendment 35); keeps the importer on the session |
     | `data.voxelplan_memory` | `{memory_context?}` | `{budget_bytes, basis: "allocator" / "heap" / "fallback", used_bytes, capacity_bytes, reserve_bytes}`; displays estimated additional import headroom |
-    | `data.import_voxelplan` | `{selection, memory_context?}` (selection: patient, series, plan, structures, constraints, load_plan, load_dij, doses, isocenter) | Updated session state; checks catalog selections and estimated memory before loading |
+    | `data.import_voxelplan` | `{selection, memory_context?}` (selection: patient, series, plan, structures, constraints, load_plan, load_dij, doses, isocenter, keep_ct; `doses` are paths of the catalog's `doses`) | Updated session state; checks catalog selections and estimated memory before loading; `PreconditionError(code="grid_mismatch")` for structures or a plan onto a CT of another grid; `ValueError` for `keep_ct` without a CT in the workspace |
     | `data.discard_voxelplan` | `{}` | `{}`; drops session references |
 
     Pyodide's optional `Backend.mountFiles` / `unmountFiles` use worker-local `browser.mount`
@@ -964,3 +964,48 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
     reserves 15% of estimated capacity (at least 256 MiB) and avoids charging existing session
     arrays twice. Capacity hints are not measurements of free physical RAM; runtime counters
     unavailable to a non-browser caller trigger a conservative 1 GiB fallback.
+35. 2026-12-17 (Voxelplan doses and Current CT, Load Folder routing): **changed** the doses of a
+    plan (a list of kinds, now `has_dose`) and of the selection (kinds, now paths), otherwise
+    additive; the shapes below follow the desktop import dialog (`voxelplan_catalog`,
+    `prepare_import_voxelplan` in `pyRadPlan.app._io`).
+
+    - `data.voxelplan_files`: `files[].patient` is `""` for a `.hed` / `.dos` of any other name
+      (a hand-named dose and its header; every patient may use it). `nested_voxelplan` lists up
+      to 5 directories below the picked folder (`"sub"`, `"sub/deeper"`, relative to it) that hold
+      files named like a patient's. They are never read (`ignored` counts them), and the frontend
+      names them when the folder holds nothing else. A file `name` is its relative path
+      (`webkitRelativePath`: `<picked folder>/<sub>/<file>`) or a plain file name.
+    - `data.scan_voxelplan` result: `{patient, patients: [{patient, series, plans, structures,
+      constraints, doses}]}`. A series is `{series, has_cst, has_vdx, size, matches_ct}` and is
+      listed only if its `.hed` and `.ctx` are present; `matches_ct` is true if its CT grid (from
+      the header, to 1e-3 mm) is that of the workspace CT, always false without one. A plan is
+      `{plan, has_pln, stf, bwf, has_steering, dij, has_dij, dij_mb, machines, has_dose, has_dvh,
+      has_cst, has_voi, complete}`; `has_dose` replaces its former list of dose kinds. `doses` are
+      all doses of the patient, `{path, label, kind: "dc" \| "bc_dc" \| "wc_dc" \| "dos", plan,
+      name, primary}`, including the `.dos` files of no patient; `name` names the result.
+    - `selection.doses` are the `path`s of the catalog's doses to import, each as a result of its
+      own, independent of the plan (`ValueError` for any other path). `selection.keep_ct`
+      imports onto the workspace CT: the doses always; structures (`null`: keep those of the
+      workspace), plan, weights and matrix with the first `series` whose `matches_ct` is true.
+      Without a matching series only doses can be imported (`series`, `plan`, `structures`
+      `null`), else the call fails with `PreconditionError(code="grid_mismatch")`. The weights
+      become a result named after the plan and the active one; the matrix of the workspace is
+      removed with a new plan.
+    - Load Folder (frontend routing, no protocol change): the Voxelplan files are classified by
+      name first with `data.voxelplan_files`, DICOM by `.dcm` name or preamble. A folder with
+      both asks which to import (DICOM is the default, as in Qt); with neither it
+      explains why (backend without `data.voxelplan_files` or `mountFiles`, Voxelplan files only
+      in subfolders (`nested_voxelplan`), or nothing recognized) instead of the DICOM warning.
+      Load File of a `.pln`, `.hed` or `.dos` tells the user to use Load Folder.
+36. 2026-12-17 (export, one folder and session identifiers): **changed** the DICOM zip of
+    `export.bundle` (and the folder of the desktop export): the doses of all selected results
+    are in one folder level with the CT, structures and plan, no subfolder per result. The doses
+    of the active result keep their names (`RTDOSE_<quantity>.dcm`) and reference `RTPLAN.dcm`;
+    those of the other results are `RTDOSE_<result>_<quantity>.dcm` and reference no plan. The
+    study and frame of reference UIDs of the CT are kept on its `dicom_info` (filled where
+    missing after an export that is not anonymized), and the session remembers the CT series and
+    RTSTRUCT it wrote, so that a later bundle of the session without the CT or the structures
+    references them. No method or parameter changes. The desktop `export_path` additionally raises
+    `PreconditionError(code="foreign_folder")` (`data.files`) for an export without the CT into a
+    folder holding DICOM files of another study, and its `exists` files are those the export
+    replaces or removes.
