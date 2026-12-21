@@ -95,7 +95,7 @@ after it was computed (same rule as the Qt `WorkflowWidget`).
 | `workflow.calc_dose_influence` | – | `SessionState` |
 | `workflow.optimize` | `{solver?, max_iter?}` | `SessionState` |
 | `workflow.run_all` | – | `SessionState` |
-| `view.volume` | `{name}` with `name = "ct"` or a quantity from `quantities` | `Volume` |
+| `view.volume` | `{name, grid?}` with `name = "ct"` or a quantity from `quantities` | `Volume` |
 | `view.structure_masks` | `{names?}` | `{grid, masks: [{name, color, data: {$array uint8}}]}` |
 | `analysis.dvh` | `{quantity?}` | `{quantity, unit, curves: [{name, color, dose: {$array}, volume: {$array}}]}` |
 
@@ -115,8 +115,11 @@ bixel_width, iso_center: [x,y,z] | null, dose_grid_resolution: [x,y,z] | null, e
 ```
 
 Array axis order is `(z, y, x)` (the order of `sitk.GetArrayFromImage`); `spacing` / `origin` are
-`(x, y, z)` in mm, LPS. Result quantities are delivered resampled on the CT grid so every volume of
-a session shares one grid; the frontend never resamples.
+`(x, y, z)` in mm, LPS. By default (`grid: "ct"`) result quantities are delivered resampled on the
+CT grid, so every volume of a session shares one grid. With `grid: "stored"` (amendment 38) a
+quantity is delivered on the grid it is stored on, and `grid` says which: the frontend maps the
+volumes of different grids onto each other (the viewer, nearest neighbor or trilinear, see
+`web/docs/renderer.md`), it never resamples a cube.
 
 ## Amendments
 
@@ -539,7 +542,7 @@ doses) is kept. A recalculation keeps nothing of the previous doses of the activ
 
 | Method | Cost | Params | Result |
 |---|---|---|---|
-| `view.volume` (extended) | read | `{name, phase?, encoding?: "float32" \| "auto"}` | v0 `Volume`; `name` may be any component key; `"auto"` sends the CT as int16 when all values are integral and within int16 (else float32); default `"float32"` (v0) |
+| `view.volume` (extended) | read | `{name, phase?, encoding?: "float32" \| "auto", grid?: "ct" \| "stored"}` | v0 `Volume`; `name` may be any component key; `"auto"` sends the CT as int16 when all values are integral and within int16 (else float32); default `"float32"` (v0). `grid` (amendment 38) `"ct"` (default, v0) resamples a result quantity onto the CT grid; `"stored"` sends it on the grid it is stored on, with that grid in `grid` (the CT, and a quantity stored on the CT grid, always have the CT grid); any other value is a `ValueError` |
 | `view.structure_masks` (extended) | read | `{names?: (string \| number)[], encoding?: "uint8" \| "bits" \| "crops"}` | every mask entry carries `index` (the structure's position). `"uint8"`: v0 plus `index`. `"bits"`: `{grid, encoding: "bits", planes: ArrayRef[], masks: [{name, index, color, plane, bit, num_voxels, bbox}]}`, each plane a `(z, y, x)` uint8 / uint16 / uint32 volume holding up to 32 structures, bit `bit` of plane `plane` set inside the structure. `"crops"`: `{grid, encoding: "crops", masks: [{name, index, color, num_voxels, bbox: [z0, y0, x0, z1, y1, x1] \| null, data: ArrayRef \| null}]}`, the uint8 crop of shape `(z1-z0, y1-y0, x1-x0)` (ends exclusive) |
 | `view.beams` | read | `{draft?: {gantry_angles, couch_angles, iso_center?}}` | `{source: "stf" \| "plan" \| null, iso_centers: Vec3[], beams: [{index, name, label, gantry, couch, iso_center, source_direction, orbit_u?, orbit_w?, orbit_axis?, pending}]}` |
 | `view.sequence` (amendment 30) | read | `{}` | `SequenceView` (below); `PreconditionError(code="no_sequence")` while `sequencing.sequenced` is false |
@@ -1026,3 +1029,23 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
     quantity stored on the CT grid is analysed there whatever is asked for. The responses of
     `analysis.qi` and `analysis.dvh` (without `keys`) and every set of `analysis.dvh {keys}`
     carry `grid: "ct" | "dose"`, the grid actually used. `analysis.gamma` stays on the CT grid.
+38. 2026-12-21 (volumes on their stored grid): **added** `grid?: "ct" | "stored"` (default
+    `"ct"`, the behavior until now) to `view.volume`. With `"stored"` a result quantity is sent
+    on the grid it is stored on (the dose grid of a plan result, see amendment 37), not resampled
+    onto the CT grid: for a 512 x 512 x 116 CT and a 3 mm dose grid a cube of about 13 MB instead
+    of 120 MB. The response is the v0 `Volume` whose `grid` is the geometry of that array (shape
+    `(nz, ny, nx)`, `spacing` / `origin` `(x, y, z)`, `direction`); `range` is that of the sent
+    values. The CT, and a quantity that is stored on the CT grid (`result_grid: "ct_grid"`,
+    imported results), always have the CT grid in `grid`, so a frontend compares `grid` with the
+    CT grid instead of assuming one. The grid of a computed result is aligned with the CT (same
+    direction); a frontend that cannot map a stored grid (another direction) asks again with
+    `grid: "ct"`. An unknown `grid` is a `ValueError`. The viewer interpolates like the session
+    does when it resamples: linear, a CT voxel within half a stored voxel beyond the outermost
+    voxel centres takes the nearest value, further out it is 0 (`web/docs/renderer.md`).
+    **changed** `app.settings`: a form of a section may carry `notes` (as every `FormSchema`);
+    the `general` section explains `result_grid` there, and a persisted setting that cannot be
+    changed (an environment variable or a `.env` next to the working directory takes precedence)
+    adds "<label> cannot be changed here: <reason>." Frontends show the notes below the form, as
+    the Qt Preferences dialog shows the explanation and the lock reason of the field. The web
+    frontend fetches only the shown quantity (on its stored grid) and the others when they are
+    selected; `analysis.gamma` and the difference map ask for `grid: "ct"`.

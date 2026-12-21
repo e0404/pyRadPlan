@@ -37,6 +37,15 @@ uniform ivec3 uCtDirV;
 uniform ivec3 uQtyOrigin;
 uniform ivec3 uQtyDirH;
 uniform ivec3 uQtyDirV;
+// A quantity on another grid than the CT (mode 1: nearest voxel, 2: trilinear; 0: same grid, the
+// texel mapping above): CT voxel -> continuous quantity index q = c * ratio + bias per axis.
+uniform int uQtyMode;
+uniform ivec3 uQtyCtOrigin;
+uniform ivec3 uQtyCtDirH;
+uniform ivec3 uQtyCtDirV;
+uniform vec3 uQtyRatio;
+uniform vec3 uQtyBias;
+uniform vec3 uQtySize;
 uniform vec2 uCtWindow;
 uniform vec2 uQtyWindow;
 uniform float uOpacity;
@@ -53,6 +62,32 @@ int lutIndex(float v, vec2 win) {
   return int(clamp(floor(t * 256.0), 0.0, 255.0));
 }
 
+float qtyAt(ivec3 t) {
+  return float(texelFetch(uQty, t, 0).r);
+}
+
+// Same as pyRadPlan.core.xp_utils blend: an exactly sampled voxel ignores its (possibly NaN) neighbour.
+float blend(float a, float b, float t) {
+  return t == 0.0 ? a : a + (b - a) * t;
+}
+
+// The quantity at the centre of the CT voxel c, as the resampling onto the CT grid with the
+// extrapolation value 0: outside beyond half a voxel of the outer voxel centres, the edge voxel within.
+float qtyOnCt(ivec3 c) {
+  vec3 q = vec3(c) * uQtyRatio + uQtyBias;
+  if (any(lessThan(q, vec3(-0.5))) || any(greaterThanEqual(q, uQtySize - 0.5))) return 0.0;
+  q = clamp(q, vec3(0.0), uQtySize - 1.0);
+  if (uQtyMode == 1) return qtyAt(ivec3(floor(q + 0.5)));
+  ivec3 lo = ivec3(floor(q));
+  ivec3 hi = min(lo + 1, ivec3(uQtySize) - 1);
+  vec3 w = q - vec3(lo);
+  float x00 = blend(qtyAt(ivec3(lo.x, lo.y, lo.z)), qtyAt(ivec3(hi.x, lo.y, lo.z)), w.x);
+  float x10 = blend(qtyAt(ivec3(lo.x, hi.y, lo.z)), qtyAt(ivec3(hi.x, hi.y, lo.z)), w.x);
+  float x01 = blend(qtyAt(ivec3(lo.x, lo.y, hi.z)), qtyAt(ivec3(hi.x, lo.y, hi.z)), w.x);
+  float x11 = blend(qtyAt(ivec3(lo.x, hi.y, hi.z)), qtyAt(ivec3(hi.x, hi.y, hi.z)), w.x);
+  return blend(blend(x00, x10, w.y), blend(x01, x11, w.y), w.z);
+}
+
 void main() {
   vec2 uv = (uFragToSlice * vec3(gl_FragCoord.xy, 1.0)).xy;
   if (uv.x < 0.0 || uv.y < 0.0 || uv.x >= uSliceSize.x || uv.y >= uSliceSize.y) {
@@ -67,8 +102,12 @@ void main() {
     color = texelFetch(uCtLut, ivec2(lutIndex(hu, uCtWindow), 0), 0).rgb;
   }
   if (uShowQty) {
-    ivec3 t = uQtyOrigin + iuv.x * uQtyDirH + iuv.y * uQtyDirV;
-    float q = float(texelFetch(uQty, t, 0).r);
+    float q;
+    if (uQtyMode == 0) {
+      q = qtyAt(uQtyOrigin + iuv.x * uQtyDirH + iuv.y * uQtyDirV);
+    } else {
+      q = qtyOnCt(uQtyCtOrigin + iuv.x * uQtyCtDirH + iuv.y * uQtyCtDirV);
+    }
     // Zero is transparent, as the Qt viewer sets it to NaN before display.
     if (q != 0.0 && !isnan(q)) {
       vec3 c = texelFetch(uQtyLut, ivec2(lutIndex(q, uQtyWindow), 0), 0).rgb;

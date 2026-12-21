@@ -35,7 +35,7 @@ TypeScript with a thin React wrapper (`components/SliceViewer.tsx`).
 |---|---|
 | `texelFetch` on `R16I` (`isampler3D`) for int16 CT, `R32F` for float32 CT/dose, `R8UI`/`R16UI`/`R32I` | **verified** (mock CT is int16, dose float32; real app layer sends float32 CT per amendment 12) |
 | Nearest-voxel display (pyqtgraph `ImageItem` draws voxels as squares) | **verified**: `texelFetch` needs no filtering, so float textures work without `OES_texture_float_linear` |
-| Float linear filtering | `OES_texture_float_linear` reported present in SwiftShader/Edge (verified); not used. Integer textures are never filterable; a smooth display would need `R16F`/`R32F` + `LINEAR` |
+| Float linear filtering | `OES_texture_float_linear` reported present in SwiftShader/Edge (verified); not used. Integer textures are never filterable; the smooth display of a quantity on another grid interpolates by hand in the shader (below) |
 | `MAX_3D_TEXTURE_SIZE` | **verified 2048** (Edge 157, ANGLE/SwiftShader); WebGL2 spec minimum is 256 (spec fact); desktop GPUs typically report 2048 (assumed from ANGLE D3D11/GL limits) |
 | Fallback for larger volumes or failed allocation (`GL_OUT_OF_MEMORY`) | **implemented and verified**: the volume stays on the CPU and only the displayed slice is uploaded (1-voxel-deep 3-D texture, same shader). Forced with `?sliceMode` |
 | 512 × 512 × 300 volume | **assumed fine** on desktop: 157 MB as int16, 315 MB as float32 (GPU) plus the same in the JS heap; each dim ≤ 2048. Not measured. On memory-tight devices the float32 CT from the backend is the cost driver: converting HU to int16 client-side (or sending int16) halves it |
@@ -89,3 +89,35 @@ uint8 volume per structure (which costs `n_structures × voxels` bytes today).
   one bit of a v1 `"bits"` plane; contours, bounds and the target centre of mass read all three
   without expanding them. The frontend requests `"crops"` from a v1 backend.
 - **int16 CT**: `view.volume {encoding: "auto"}`; the `R16I` texture path was already in place.
+
+## Quantities on their own grid (dose grid)
+
+`view.volume {grid: "stored"}` sends a quantity on the grid it is stored on, so the quantity texture
+can have another size, spacing and origin than the CT (`renderer/quantityGrid.ts`). For grids with
+the same direction (every computed result) the renderer maps a CT voxel `c` to the continuous
+index of the quantity per axis, `q = c * s_ct / s_q + (D^T (o_ct - o_q)) / s_q` (`quantityMap`);
+other directions are not mapped, the frontend requests the CT-grid volume for them.
+
+- **Convention** (the one of `pyRadPlan/core/xp_utils/_image_interpolation.py`, which resamples the
+  result onto the CT grid in Python): `q < -0.5` or `q >= size - 0.5` is outside and gives 0;
+  inside, `q` is clamped to `[0, size - 1]` (within half a voxel beyond the outer voxel centres
+  the outermost value holds). Linear: `lo = floor(q)`, `hi = min(lo + 1, size - 1)`, blended
+  along x, then y, then z with `a + (b - a) t` (`a` when `t = 0`); nearest: `floor(q + 0.5)`
+  of the clamped `q` (halves round up). Fixtures from the Python resampler
+  (`web/scripts/gen_mock_fixtures.py`, `grid_resample.json`) are checked in `test/quantityGrid.test.ts`.
+- **Shader**: `uQtyMode` 0 is the old path (quantity on the CT grid: `texelFetch` at the same
+  texel), 1 samples the nearest quantity voxel, 2 interpolates trilinearly by hand from eight
+  `texelFetch` reads (no filtering hardware, so `R32F` needs no extension). The CT voxel of the
+  fragment is `uQtyCtOrigin + i * uQtyCtDirH + j * uQtyCtDirV`; `uQtyRatio`, `uQtyBias` and
+  `uQtySize` carry the per-axis mapping. `ViewerSettings.doseGridVoxels` ("Dose grid voxels")
+  selects nearest, the default is trilinear. A float32 shader may differ from the float64 Python
+  reference for CT voxels that are within rounding of a half way point between two quantity voxels
+  (nearest) or of a voxel centre.
+- **CPU side** (`resampleSlice`, `sampleQuantity`): isolines are traced on the quantity resampled
+  onto the displayed CT slice with the same mapping and interpolation (a six-slice LRU), the colour
+  range and "local min/max" read the stored cube (`sliceRange` with the source grid), the cursor
+  readout samples each held quantity at the CT voxel under the cursor, and in the slice-mode fallback
+  the slice is resampled on the CPU and uploaded as for the CT grid. Nothing downloads or builds a
+  CT-grid cube.
+- Only the voxel indices are mapped: like the CT, a quantity is displayed in the order of its array
+  axes, so a stored grid is shown correctly when it has the direction of the CT.

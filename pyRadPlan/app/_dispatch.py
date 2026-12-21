@@ -250,8 +250,10 @@ def _run_all(
 
 
 @method("view.volume")
-def _volume(session: Session, name: str, phase: int = 0, encoding: str = "float32") -> dict:
-    return session.views.volume(name, phase, encoding)
+def _volume(
+    session: Session, name: str, phase: int = 0, encoding: str = "float32", grid: str = "ct"
+) -> dict:
+    return session.views.volume(name, phase, encoding, grid)
 
 
 @method("view.structure_masks")

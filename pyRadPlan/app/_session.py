@@ -1129,9 +1129,12 @@ class Session(SessionEditorsMixin):
     # Views
     # ------------------------------------------------------------------
 
-    def volume(self, name: str, phase: int = 0) -> dict[str, Any]:
-        """``"ct"`` or a result quantity as a ``Volume`` on the CT grid, ``(z, y, x)``."""
-        return self.views.volume(name, phase)
+    def volume(self, name: str, phase: int = 0, grid: str = "ct") -> dict[str, Any]:
+        """``"ct"`` or a result quantity as a ``Volume``, ``(z, y, x)``.
+
+        On the CT grid, or with ``grid="stored"`` on the grid the quantity is stored on.
+        """
+        return self.views.volume(name, phase, grid=grid)
 
     def structure_masks(self, names: Optional[Sequence[str]] = None) -> dict[str, Any]:
         """uint8 masks of the structures on the CT grid, ``(z, y, x)``."""

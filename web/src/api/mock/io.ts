@@ -33,7 +33,8 @@ import type {
   SettingsSectionId,
 } from "../protocol/io";
 import { MethodError, precondition, type MockContext, type MockHandlers, type MockSession } from "./mockBackend";
-import { addMockDoseResult } from "./viewer";
+import { addMockDoseResult, setMockResultGrid } from "./viewer";
+import settingsGeneral from "./fixtures/settings_general.json";
 import { zip } from "./zip";
 
 export type MockRuntime = "pyodide" | "native";
@@ -287,7 +288,16 @@ export function recordLogEvent<E extends { event: string; session?: string }>(ev
 // Settings
 // ---------------------------------------------------------------------------
 
-function settingsSections(runtime: MockRuntime): Array<{ id: SettingsSectionId; title: string; fields: FieldDescriptor[]; values: Record<string, unknown> }> {
+interface MockSettingsSection {
+  id: SettingsSectionId;
+  title: string;
+  fields: FieldDescriptor[];
+  values: Record<string, unknown>;
+  /** Explanations below the form (`FormSchema.notes`). */
+  notes?: string[];
+}
+
+function settingsSections(runtime: MockRuntime): MockSettingsSection[] {
   const web = runtime === "pyodide";
   const locked = (reason: string) => (web ? { editable: false, reason } : {});
   return [
@@ -303,8 +313,11 @@ function settingsSections(runtime: MockRuntime): Array<{ id: SettingsSectionId; 
           description: "Shared base data folders searched after your own, separated like PATH (';' on Windows, ':' elsewhere); each holds e.g. phantoms/ and machines/ folders.",
           ...locked(BROWSER_REASONS.host_paths),
         },
+        // Recorded from `pyRadPlan.app` (`npm run fixtures`), with its explanation.
+        settingsGeneral.result_grid as FieldDescriptor,
       ],
-      values: { base_data_path: "" },
+      values: { base_data_path: "", result_grid: settingsGeneral.result_grid.default },
+      notes: settingsGeneral.notes,
     },
     {
       id: "xp",
@@ -716,8 +729,8 @@ function stem(filename: string): string {
   return base.replace(/\.[^.]*$/, "");
 }
 
-function formSchema(section: { id: SettingsSectionId; title: string; fields: FieldDescriptor[] }, values: Record<string, unknown>): FormSchema {
-  return { id: `settings:${section.id}`, title: `${section.title} settings`, fields: section.fields, values: { ...values }, explicit: [] };
+function formSchema(section: MockSettingsSection, values: Record<string, unknown>): FormSchema {
+  return { id: `settings:${section.id}`, title: `${section.title} settings`, fields: section.fields, values: { ...values }, explicit: [], notes: section.notes ?? [] };
 }
 
 const IMAGE_EXTENSIONS = /\.(nii|nii\.gz|nrrd|mha|mhd|dcm)$/i;
@@ -1053,6 +1066,7 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
       });
       if (details.length) throw new MethodError("ValidationError", "Invalid settings", "invalid", details);
       settings.set(id, { ...(settings.get(id) ?? {}), ...values });
+      if (id === "general" && typeof values.result_grid === "string") setMockResultGrid(values.result_grid);
       return settingsResult();
     },
 

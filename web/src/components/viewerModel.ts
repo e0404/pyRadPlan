@@ -1,5 +1,6 @@
 import type { Volume } from "../api";
 import { defaultIsolineLevels } from "../renderer/analysis";
+import { sameGrid, type QuantityInterpolation } from "../renderer/quantityGrid";
 import type { ViewerSettings } from "../store/appStore";
 
 /** `[min, max]` of a `[center, width]` window, or the fallback range when unset. */
@@ -41,6 +42,32 @@ export function displayModel(ct: Volume | null, quantities: Record<string, Volum
     quantityWindow: windowRange(viewer.quantityWindow, quantityRange),
     isolineLevels: viewer.isolineLevels.length ? viewer.isolineLevels : defaultIsolineLevels(quantityRange[1]),
   };
+}
+
+/** Tooltip of the "Dose grid voxels" switch while it applies (Qt `_DOSE_GRID_TOOLTIP`). */
+export const DOSE_GRID_TOOLTIP =
+  "Show the stored values of the displayed quantity as blocks of its own (dose grid)\n" +
+  "voxels, taken from the nearest one, instead of interpolating them onto the CT grid.\n" +
+  "Isolines, structures and the cursor stay on the voxels of the CT.";
+
+/**
+ * Whether the "Dose grid voxels" switch applies: the shown quantity is stored on another grid than
+ * the CT. `reason` is the tooltip of the disabled switch.
+ */
+export function doseGridSwitch(ct: Volume | null, quantity: Volume | null): { available: boolean; reason: string } {
+  if (!ct || !quantity) return { available: false, reason: "No result to show" };
+  if (sameGrid(ct.grid, quantity.grid)) {
+    return {
+      available: false,
+      reason: "The displayed quantity is stored on the CT grid:\nthere are no dose grid voxels to show.",
+    };
+  }
+  return { available: true, reason: DOSE_GRID_TOOLTIP };
+}
+
+/** How a quantity on another grid than the CT is sampled at the CT voxels. */
+export function quantityInterpolation(viewer: Pick<ViewerSettings, "doseGridVoxels">): QuantityInterpolation {
+  return viewer.doseGridVoxels ? "nearest" : "linear";
 }
 
 /** About five "nice" tick values covering `[min, max]`. */

@@ -28,25 +28,13 @@ from PySide6.QtWidgets import (
 
 from pyRadPlan._settings import PyRadPlanSettings, get_settings
 from pyRadPlan.app._settings import (
+    GENERAL_HELP as _GENERAL_HELP,
     PERSISTED,
     SECTION_TITLES,
     apply_settings_values,
     locked_reason,
     persist_settings_values,
 )
-
-
-#: Explanations shown below the form of the General tab, by setting.
-_GENERAL_HELP = {
-    "result_grid": (
-        "Result grid: where a plan result keeps its quantities.\n"
-        "dose_grid (default): on the grid of the dose calculation, which is far smaller than "
-        "the CT grid; the viewer and the analyses compute CT-grid values when they need them.\n"
-        "ct_grid: resampled onto the CT grid when the result is created, as before.\n"
-        "both: keeps both, at the memory of both.\n"
-        "Applies to results computed from now on."
-    )
-}
 
 
 def _nested_model_fields(model_cls: type[BaseModel]) -> dict[str, type[BaseModel]]:
@@ -177,7 +165,7 @@ class SettingsDialog(QDialog):
 
     @staticmethod
     def _general_tab(form: QWidget, fields: list[str]) -> QScrollArea:
-        """The General form with the explanations of its settings below."""
+        """Build the General form with the explanations of its settings below."""
         content = QWidget()
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 0, 0, 0)

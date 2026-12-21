@@ -155,6 +155,32 @@ def test_result_grid_is_set_through_the_general_section(
     assert restore_settings.result_grid == "both"
 
 
+def test_general_form_explains_the_result_grid(client, restore_settings):
+    form = _section(client.ok("app.settings", session=False)["result"], "general")["form"]
+    assert form["notes"] == [app_settings.GENERAL_HELP["result_grid"]]
+    assert "dose_grid (default)" in form["notes"][0]
+    other = _section(client.ok("app.settings", session=False)["result"], "gui")["form"]
+    assert other["notes"] == []
+
+
+def test_a_locked_result_grid_says_why_in_the_notes(client, restore_settings, monkeypatch):
+    monkeypatch.setattr("pyRadPlan._settings.EXTERNAL_ENV", frozenset({"PYRADPLAN_RESULT_GRID"}))
+    form = _section(client.ok("app.settings", session=False)["result"], "general")["form"]
+    fields = {f["name"]: f for f in form["fields"]}
+    assert fields["result_grid"]["editable"] is False
+    reason = fields["result_grid"]["reason"]
+    assert "PYRADPLAN_RESULT_GRID" in reason
+    assert form["notes"] == [
+        app_settings.GENERAL_HELP["result_grid"],
+        f"Result grid cannot be changed here: {reason}.",
+    ]
+
+
+def test_result_grid_help_is_the_text_of_the_qt_preferences():
+    menus = pytest.importorskip("pyRadPlan.gui.menus._settings")
+    assert menus._GENERAL_HELP["result_grid"] == app_settings.GENERAL_HELP["result_grid"]
+
+
 def test_settings_locked_without_host_paths(client, restore_settings, monkeypatch):
     monkeypatch.setattr(app_settings, "running_in_pyodide", lambda: True)
     result = client.ok("app.settings", session=False)["result"]

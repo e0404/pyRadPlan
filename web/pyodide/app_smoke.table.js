@@ -153,6 +153,14 @@ data = load_data("/tmp/smoke/tg119_native.pkl")
   { v: 1, method: "objectives.catalog", expect: (r) => has(r, "objectives") },
   { v: 1, method: "workflow.snapshot", params: { tag: "smoke" } },
   { v: 1, method: "view.volume", params: { name: "ct", encoding: "auto" } },
+  {
+    v: 1,
+    method: "view.volume",
+    params: { name: "physical_dose", grid: "stored" },
+    expect: (r, resp) =>
+      resp.buffers[r.data.$array]?.nbytes === 4 * prod(r.grid.shape) ||
+      `buffer size ${resp.buffers[r.data.$array]?.nbytes} for the grid ${r.grid.shape}`,
+  },
   { v: 1, method: "view.structure_masks", params: { encoding: "bits" } },
   { v: 1, method: "view.beams", expect: (r) => has(r, "beams") },
   { v: 1, method: "analysis.dvh", params: { range: "shared" } },

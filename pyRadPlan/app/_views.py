@@ -136,7 +136,11 @@ def _image_3d(image: Any, phase: int = 0) -> Any:
 
 def grid_info(ct: Any) -> dict[str, Any]:
     """Shape ``(nz, ny, nx)``, spacing / origin ``(x, y, z)`` and 3x3 direction of the CT."""
-    image = ct.cube_hu
+    return image_grid_info(ct.cube_hu)
+
+
+def image_grid_info(image: Any) -> dict[str, Any]:
+    """The geometry of an image in the form of :func:`grid_info` (a 4-D image: its 3-D part)."""
     dim = image.GetDimension()
     size = image.GetSize()[:3]
     direction = image.GetDirection()
@@ -553,14 +557,22 @@ class ViewCache:
 
         return self._cached(("volume", "ct", int(phase), "int16"), build)
 
-    def volume(self, name: str, phase: int = 0, encoding: str = "float32") -> dict[str, Any]:
+    def volume(
+        self, name: str, phase: int = 0, encoding: str = "float32", grid: str = "ct"
+    ) -> dict[str, Any]:
         """Return a ``Volume`` (see ``web/PROTOCOL.md``) with its data as a numpy array.
 
-        *encoding* ``"auto"`` sends the CT as int16 when that is lossless.
+        *encoding* ``"auto"`` sends the CT as int16 when that is lossless. *grid* ``"ct"``
+        resamples a result quantity onto the CT grid; ``"stored"`` sends it on the grid it
+        is stored on (the dose grid of a plan result) and says so in the ``grid`` of the
+        answer, which is the CT grid for the CT and for quantities stored there.
         """
         if encoding not in ("float32", "auto"):
             raise ValueError(f"Unknown volume encoding {encoding!r}; use 'float32' or 'auto'")
-        data = self.volume_array(name, phase)
+        if grid not in ("ct", "stored"):
+            raise ValueError(f"Unknown volume grid {grid!r}; use 'ct' or 'stored'")
+        stored = grid == "stored" and name != "ct"
+        data = self.stored_array(name) if stored else self.volume_array(name, phase)
         payload = data
         if encoding == "auto" and name == "ct":
             compact = self.ct_int16(phase)
@@ -569,11 +581,16 @@ class ViewCache:
         unit = quantity_unit(name)
         if unit == "":
             unit = component_info(self._get("results"), name)["unit"]
+        geometry = (
+            image_grid_info(_image_3d(result_entry(self._get("results"), name)))
+            if stored
+            else grid_info(self._get("ct"))
+        )
         return {
             "name": name,
             "unit": unit,
             "data": payload,
-            "grid": grid_info(self._get("ct")),
+            "grid": geometry,
             "range": _finite_range(data),
         }
 
@@ -633,6 +650,8 @@ class ViewCache:
         source = result_entry(self._get("results"), name)
         if source is None:
             raise KeyError(f"No volume quantity {name!r} in the results")
+        if self.analysis_grid(name, "dose") == "ct":
+            return self.volume_array(name)
 
         def build() -> np.ndarray:
             return np.ascontiguousarray(
