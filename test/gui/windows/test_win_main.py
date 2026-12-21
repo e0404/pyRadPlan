@@ -446,6 +446,9 @@ def test_settings_dialog_applies_to_singleton_and_env(qapp, monkeypatch):
     monkeypatch.delenv("PYRADPLAN_XP_PREFER_GPU", raising=False)
     monkeypatch.delenv("PYRADPLAN_AI_AGENTS_MODEL", raising=False)
     monkeypatch.setenv("PYRADPLAN_AI_MODEL", "stale-legacy-value")
+    # the dialog writes every general field to the environment: have the undo registered
+    monkeypatch.setenv("PYRADPLAN_RESULT_GRID", "")
+    monkeypatch.delenv("PYRADPLAN_RESULT_GRID")
 
     try:
         dialog = SettingsDialog()

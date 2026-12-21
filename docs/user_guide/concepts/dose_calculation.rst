@@ -209,6 +209,12 @@ difference between the two is the discretization error of the dose grid.
 :func:`~pyRadPlan.visualization.plot_slice` interpolates an overlay on another grid onto the
 CT grid, and the matRad export writes the cubes on the CT grid, as matRad expects them.
 
+The desktop GUI follows the same rule. The viewer interpolates the shown quantity onto the CT grid
+(only the one on screen is converted), and *Dose grid voxels* in its visualization options shows
+the stored dose-grid values as blocks instead. The plan analysis window computes DVHs and quality
+indicators on the CT grid, or on the dose grid with *Dose grid*. *Result grid* in
+*Settings > Preferences > General* sets ``result_grid`` for the next start.
+
 Dose engines
 ------------
 

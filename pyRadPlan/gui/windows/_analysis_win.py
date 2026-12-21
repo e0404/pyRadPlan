@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 import weakref
 
 import numpy as np
@@ -10,7 +10,7 @@ import SimpleITK as sitk
 
 from PySide6.QtWidgets import QMainWindow, QWidget
 
-from pyRadPlan.gui.widgets._analysis_widget import AnalysisWidget
+from pyRadPlan.gui.widgets._analysis_widget import AnalysisWidget, GridArrays
 
 #: Open analysis windows, kept alive because they are deliberately top-level
 #: (see :class:`AnalysisWindow`) and therefore have no Qt parent to own them.
@@ -46,6 +46,7 @@ class AnalysisWindow(QMainWindow):
         axes: str = "zyx",
         ct: np.ndarray | None = None,
         ct_geometry: dict[str, Any] | None = None,
+        dose_grid: Callable[[str], GridArrays | None] | None = None,
     ) -> None:
         # Keep ownership separate from Qt parenting to preserve the taskbar entry.
         super().__init__()
@@ -69,6 +70,7 @@ class AnalysisWindow(QMainWindow):
             axes=axes,
             ct=ct,
             ct_geometry=ct_geometry,
+            dose_grid=dose_grid,
         )
 
         _OPEN_WINDOWS.add(self)
@@ -107,6 +109,7 @@ def show_analysis(  # noqa: PLR0913
     axes: str = "zyx",
     ct: np.ndarray | None = None,
     ct_geometry: dict[str, Any] | None = None,
+    dose_grid: Callable[[str], GridArrays | None] | None = None,
 ) -> Any:
     """Create and show an :class:`AnalysisWindow` for the given data.
 
@@ -147,6 +150,11 @@ def show_analysis(  # noqa: PLR0913
     ct_geometry:
         ``origin``, ``spacing`` and ``direction`` of the grid in SimpleITK's
         (x, y, z) convention; the gamma analysis needs the spacing.
+    dose_grid:
+        Optional provider of the quantities on the grid they are stored on, which offers the
+        "Dose grid" option of the DVH / QI tab: called with the key of a quantity, it returns
+        a :class:`~pyRadPlan.gui.widgets._analysis_widget.GridArrays` (the quantity and the
+        structure masks on its grid), or ``None`` for a quantity that is on the CT grid.
 
     Returns
     -------
@@ -208,6 +216,7 @@ def show_analysis(  # noqa: PLR0913
         axes=axes,
         ct=ct,
         ct_geometry=ct_geometry,
+        dose_grid=dose_grid,
     )
     window.show()
     return window

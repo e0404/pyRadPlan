@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from .._display_names import result_key_labels
+from ._display_arrays import DisplayArrays
 from ._orientation_marker import OrientationMarker
 
 #: Colour of the beam axis overlay; distinct from the red isocenter marker.
@@ -66,6 +67,13 @@ _ISO_WIDTH = 5
 _ISO_HINT_SLICES = 5
 #: VOI contours kept per viewer, keyed by (VOI, plane, slice), so scrolling back is free.
 _CONTOUR_CACHE_SIZE = 4096
+
+
+def _as_float(array: np.ndarray) -> np.ndarray:
+    """*array* as it is if it holds floating point numbers, else as float64 (no copy if possible)."""
+    if np.issubdtype(array.dtype, np.floating):
+        return array
+    return array.astype(float)
 
 
 def _isocurve_path(
@@ -406,6 +414,7 @@ class QuantityWidget(QWidget):
         overlay_unit: str | dict[str, str] = "Gy",
         isocenter: Optional[np.ndarray] = None,
         overlay_label: dict[str, str] | None = None,
+        active_quantity: Optional[str] = None,
     ) -> None:
         """Assign imaging data.
 
@@ -420,6 +429,10 @@ class QuantityWidget(QWidget):
             Unit label for quantity overlay.
         isocenter : ndarray, optional
             Isocenter coordinates in voxel space (z, x, y) matching the viewer's slice orientation.
+        active_quantity : str, optional
+            The quantity to show first; by default the physical quantity, else the first one.
+            A :class:`~pyRadPlan.gui.widgets.result._display_arrays.DisplayArrays` converts
+            only the quantities that are shown, so naming it saves converting another one.
 
         A new image shows the isocenter slice (the middle one without an isocenter), and
         follows the isocenter until the user picks a slice; from then on the same
@@ -428,15 +441,21 @@ class QuantityWidget(QWidget):
         new_image = ct_volume is not self._ct_source
         self._ct_source = ct_volume
         if new_image or self._ct is None:
-            self._ct = ct_volume.astype(float, copy=False)
+            self._ct = _as_float(ct_volume)
         # Keep only the CT's range: the quantities are replaced below.
         self._range_cache = {k: v for k, v in self._range_cache.items() if v[0] is self._ct}
         self._quantities = {}
         self._active_quantity_name = None
 
         if quantity_volume is not None:
-            if isinstance(quantity_volume, dict):
-                self._quantities = self._process_dict_quantity(quantity_volume)
+            if isinstance(quantity_volume, (dict, DisplayArrays)):
+                # Display arrays convert a component when it is read and list the entries of
+                # beams and scenarios by flat keys already.
+                self._quantities = (
+                    quantity_volume
+                    if isinstance(quantity_volume, DisplayArrays)
+                    else self._process_dict_quantity(quantity_volume)
+                )
                 if self._quantities:
                     if "Physical quantity" in self._quantities:
                         self._active_quantity_name = "Physical quantity"
@@ -444,8 +463,10 @@ class QuantityWidget(QWidget):
                         self._active_quantity_name = "physical_quantity"
                     else:
                         self._active_quantity_name = next(iter(self._quantities))
+                    if active_quantity in self._quantities:
+                        self._active_quantity_name = active_quantity
             else:
-                self._quantities["Physical quantity"] = quantity_volume.astype(float, copy=False)
+                self._quantities["Physical quantity"] = _as_float(quantity_volume)
                 self._active_quantity_name = "Physical quantity"
 
         if isinstance(overlay_unit, dict):
@@ -464,6 +485,32 @@ class QuantityWidget(QWidget):
         self._configure_slider(reset=self._follow_isocenter)
         self.update_slice()
         self._update_orientation_marker()
+
+    def set_quantity_arrays(self, quantities: DisplayArrays) -> None:
+        """Replace the arrays of the quantities, e.g. by the same ones shown another way.
+
+        Keeps the displayed quantity, the windows and the slice.
+        """
+        self._quantities = quantities
+        if self._active_quantity_name not in quantities:
+            self._active_quantity_name = next(iter(quantities), None)
+        self._prune_range_cache()
+        self.update_slice()
+
+    def _prune_range_cache(self) -> None:
+        """Forget the ranges of all arrays but the CT and the displayed quantity.
+
+        The cache holds the arrays it knows the range of, so it must not collect the ones
+        shown earlier, which a lazily converting viewer may have dropped meanwhile.
+        """
+        active = (
+            self._quantities.get(self._active_quantity_name)
+            if self._active_quantity_name is not None
+            else None
+        )
+        self._range_cache = {
+            k: v for k, v in self._range_cache.items() if v[0] is self._ct or v[0] is active
+        }
 
     def clear_data(self) -> None:
         """Remove all imaging data and rendered items (e.g. workspace cleared)."""
@@ -567,14 +614,20 @@ class QuantityWidget(QWidget):
         lines.append(f"Index: [{ix}, {iy}, {iz}] (sitk) / [{iz}, {iy}, {ix}] (numpy)")
         lines.append(f"CT: {self._ct[iz, ix, iy]:.0f} HU")
         labels = result_key_labels(self._quantities)
-        for name, arr in self._quantities.items():
+        for name in self._quantities:
             base = name.split()[0] if " " in name else name
             if base.endswith(("_beam", "_scenario")):
                 continue
             unit = self._overlay_units.get(name, getattr(self, "_overlay_units_default", ""))
-            value = f"{labels[name]}: {arr[iz, ix, iy]:.4g}"
+            value = f"{labels[name]}: {self._quantity_value(name, index):.4g}"
             lines.append(f"{value} {unit}" if unit else value)
         return "\n".join(lines)
+
+    def _quantity_value(self, name: str, index: tuple[int, int, int]) -> float:
+        """Value of a quantity at a voxel; of a lazily converted one without converting it."""
+        if isinstance(self._quantities, DisplayArrays):
+            return self._quantities.value_at(name, index)
+        return float(self._quantities[name][index])
 
     def _position_info_label(self) -> None:
         margin = 6
@@ -583,25 +636,28 @@ class QuantityWidget(QWidget):
         )
 
     def _process_dict_quantity(self, quantity_dict: dict) -> dict[str, np.ndarray]:
-        """Process a dict of quantity volumes into a flat ``{name: array}`` mapping."""
+        """Process a dict of quantity volumes into a flat ``{name: array}`` mapping.
+
+        Floating point arrays are used as they are (float32 stays float32).
+        """
         result: dict[str, np.ndarray] = {}
         for k, v in quantity_dict.items():
             if isinstance(v, list):
                 for i, beam_vol in enumerate(v):
                     try:
-                        arr = beam_vol.astype(float, copy=False)
+                        arr = _as_float(beam_vol)
                     except AttributeError:
                         if isinstance(beam_vol, sitk.Image):
-                            arr = sitk.GetArrayFromImage(beam_vol).transpose(2, 1, 0).astype(float)
+                            arr = sitk.GetArrayFromImage(beam_vol).transpose(2, 1, 0)
                         else:
                             continue
                     result[f"{k} {i}"] = arr
             else:
                 try:
-                    arr = v.astype(float, copy=False)
+                    arr = _as_float(v)
                 except AttributeError:
                     if isinstance(v, sitk.Image):
-                        arr = sitk.GetArrayFromImage(v).transpose(2, 1, 0).astype(float)
+                        arr = sitk.GetArrayFromImage(v).transpose(2, 1, 0)
                     else:
                         continue
                 result[k] = arr
@@ -1726,6 +1782,7 @@ class QuantityWidget(QWidget):
             self._active_quantity_name = name
         else:
             self._active_quantity_name = None
+        self._prune_range_cache()
         self.update_slice()
 
     def get_data_range(self, mode: str) -> tuple[float, float]:

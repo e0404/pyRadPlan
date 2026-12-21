@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from functools import partial
-from typing import Any, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 import numpy as np
 
@@ -58,6 +59,17 @@ _GROUPBOX_STYLE = (
 _NONE_LABEL = "— None —"
 
 
+class GridArrays(NamedTuple):
+    """A quantity and the structure masks on the grid the quantity is stored on."""
+
+    #: The quantity, in the axis order of the masks.
+    values: np.ndarray
+    #: Mask of each structure by name.
+    masks: Mapping[str, np.ndarray]
+    #: Voxel size in mm along (x, y, z), if known.
+    spacing: Optional[tuple[float, float, float]] = None
+
+
 class AnalysisWidget(QWidget):
     """Widget displaying DVH plot, QI table, and Gamma analysis.
 
@@ -89,6 +101,11 @@ class AnalysisWidget(QWidget):
         self._overlay_units: dict[str, str] = {}
         self._overlay_labels: dict[str, str] = {}
         self._dvh_cache: dict[tuple[str, str], DVH] = {}  # (qty_name, voi_name)
+        # The same for the analysis on the grid a quantity is stored on, see ``dose_grid_checkbox``.
+        self._dose_dvh_cache: dict[tuple[str, str], DVH] = {}
+        self._dose_grid: Optional[Callable[[str], Optional[GridArrays]]] = None
+        # What the provider gave per quantity; ``None`` for a quantity on the CT grid.
+        self._dose_grid_data: dict[str, Optional[GridArrays]] = {}
         # Keyed by (qty_name, params signature); filled lazily for the shown
         # quantity only, since the D_x/V_x parameters are user-editable.
         self._qi_cache: dict[tuple[str, str], QICollection] = {}
@@ -199,7 +216,28 @@ class AnalysisWidget(QWidget):
         )
         self.all_scenarios_checkbox.setVisible(False)
         self.all_scenarios_checkbox.toggled.connect(self._replot)
-        form.addRow(self.all_scenarios_checkbox)
+
+        self.dose_grid_checkbox = QCheckBox("Dose grid")
+        self.dose_grid_checkbox.setToolTip(
+            "Analyse each quantity on the grid it is stored on (the dose grid), with the\n"
+            "full structures resampled onto it, instead of interpolating the quantity\n"
+            "onto the CT grid. A quantity stored on the CT grid is analysed there."
+        )
+        self.dose_grid_checkbox.setVisible(False)
+        self.dose_grid_checkbox.toggled.connect(self._replot)
+
+        options = QHBoxLayout()
+        options.setContentsMargins(0, 0, 0, 0)
+        options.addWidget(self.all_scenarios_checkbox)
+        options.addWidget(self.dose_grid_checkbox)
+        options.addStretch(1)
+        form.addRow(options)
+
+        #: Which grid the shown quantities are analysed on, while "Dose grid" is checked.
+        self.grid_label = QLabel()
+        self.grid_label.setWordWrap(True)
+        self.grid_label.setVisible(False)
+        form.addRow(self.grid_label)
 
         panel_layout.addWidget(qty_group, 1)
 
@@ -399,6 +437,7 @@ class AnalysisWidget(QWidget):
         axes: str = "zyx",
         ct: Optional[np.ndarray] = None,
         ct_geometry: Optional[dict[str, Any]] = None,
+        dose_grid: Optional[Callable[[str], Optional[GridArrays]]] = None,
     ) -> None:
         """Set all data, populate controls, and trigger the initial plot.
 
@@ -436,17 +475,31 @@ class AnalysisWidget(QWidget):
         ct_geometry:
             ``origin``, ``spacing`` and ``direction`` of the grid in SimpleITK's
             (x, y, z) convention; the gamma analysis needs the spacing.
+        dose_grid:
+            Optional provider of the quantities on the grid they are stored on. It offers
+            the "Dose grid" option, which computes the DVHs and quality indicators there, with
+            the structures resampled onto that grid: ``dose_grid(key)`` gives the
+            :class:`GridArrays` of a quantity, or ``None`` for one that lies on the CT grid
+            (the arrays of *quantities*), which is then analysed there. The gamma analysis
+            stays on the arrays of *quantities*.
         """
-        self._quantities = quantities or {}
+        self._quantities = quantities if quantities is not None else {}
         self._masks = masks or {}
         self._voi_types = dict(voi_types) if voi_types else {}
         self._voi_colors = dict(voi_colors) if voi_colors else {}
         self._overlay_units = overlay_units or {}
         self._overlay_labels = overlay_labels or {}
         self._dvh_cache = {}
+        self._dose_dvh_cache = {}
         self._qi_cache = {}
         self._shown_quantity = ""
         self._ref_doses_by_quantity = {}
+        self._dose_grid = dose_grid
+        self._dose_grid_data = {}
+        self.dose_grid_checkbox.blockSignals(True)
+        self.dose_grid_checkbox.setChecked(False)
+        self.dose_grid_checkbox.blockSignals(False)
+        self.dose_grid_checkbox.setVisible(dose_grid is not None)
 
         qty_names = list(self._quantities.keys())
 
@@ -649,21 +702,54 @@ class AnalysisWidget(QWidget):
         label = "V_x:" if unit == ureg.dimensionless else f"V_x [{format_unit_symbol(unit)}]:"
         self._ref_doses_label.setText(label)
 
+    def _grid_arrays(self, qty_name: str) -> Optional[GridArrays]:
+        """The quantity on the dose grid if it is analysed there, ``None`` for the CT grid.
+
+        That is the case with "Dose grid" checked, unless the quantity is stored on the CT grid.
+        """
+        if self._dose_grid is None or not self.dose_grid_checkbox.isChecked():
+            return None
+        if qty_name not in self._dose_grid_data:
+            try:
+                self._dose_grid_data[qty_name] = self._dose_grid(qty_name)
+            except (KeyError, LookupError, ValueError) as exc:
+                logger.warning("Could not get %r on the dose grid: %s", qty_name, exc)
+                self._dose_grid_data[qty_name] = None
+        return self._dose_grid_data[qty_name]
+
+    def analysis_grid(self, qty_name: str) -> str:
+        """The grid the DVHs and quality indicators of *qty_name* are computed on now.
+
+        ``"dose"`` with "Dose grid" checked, but ``"ct"`` for a quantity stored on the CT
+        grid and without the option.
+        """
+        return "ct" if self._grid_arrays(qty_name) is None else "dose"
+
+    def _analysis_inputs(
+        self, qty_name: str
+    ) -> tuple[np.ndarray, Mapping[str, np.ndarray], dict[tuple[str, str], DVH]]:
+        """The quantity, the structure masks and the DVH cache of the grid it is analysed on."""
+        grid = self._grid_arrays(qty_name)
+        if grid is None:
+            return self._quantities[qty_name], self._masks, self._dvh_cache
+        return grid.values, grid.masks, self._dose_dvh_cache
+
     def _dvh_for(self, qty_name: str, voi_name: str) -> DVH | None:
         """Return (and cache) the DVH of *qty_name* in structure *voi_name*."""
+        if qty_name not in self._quantities:
+            return None
+        values, masks, cache = self._analysis_inputs(qty_name)
         key = (qty_name, voi_name)
-        if key in self._dvh_cache:
-            return self._dvh_cache[key]
-        if qty_name not in self._quantities or voi_name not in self._masks:
+        if key in cache:
+            return cache[key]
+        if voi_name not in masks:
             return None
         try:
-            dvh = DVH.compute(
-                quantity=self._quantities[qty_name], mask=self._masks[voi_name], name=voi_name
-            )
+            dvh = DVH.compute(quantity=values, mask=masks[voi_name], name=voi_name)
         except (ValueError, TypeError) as exc:
             logger.debug("Could not compute %r DVH for structure %r: %s", qty_name, voi_name, exc)
             return None
-        self._dvh_cache[key] = dvh
+        cache[key] = dvh
         return dvh
 
     def _qis_for(
@@ -681,13 +767,14 @@ class AnalysisWidget(QWidget):
         if qty_name not in self._quantities or not self._masks:
             return None
 
+        values, masks, _ = self._analysis_inputs(qty_name)
         dose_unit = safe_unit(self._overlay_units.get(qty_name, ""))
-        key = (qty_name, f"{ref_vols}|{ref_doses}|{dose_unit}")
+        key = (qty_name, f"{ref_vols}|{ref_doses}|{dose_unit}|{self.analysis_grid(qty_name)}")
         if key not in self._qi_cache:
             try:
                 self._qi_cache[key] = QICollection.from_masks(
-                    self._masks,
-                    self._quantities[qty_name],
+                    masks,
+                    values,
                     ref_vols=ref_vols,
                     ref_doses=ref_doses,
                     dose_unit=dose_unit,
@@ -714,7 +801,9 @@ class AnalysisWidget(QWidget):
             ref_vols = list(DEFAULT_REF_VOLS)
         if ref_doses is None and qty_name in self._quantities:
             try:
-                ref_doses = QICollection.default_ref_doses(self._quantities[qty_name]) or None
+                ref_doses = (
+                    QICollection.default_ref_doses(self._analysis_inputs(qty_name)[0]) or None
+                )
             except ValueError:
                 ref_doses = None
 
@@ -864,6 +953,30 @@ class AnalysisWidget(QWidget):
                 secondary_name=self.secondary_selector.current_label(),
             )
         self.dvh_widget.plot(dvhs, **plot_kwargs)
+        self._update_grid_label(qty_name, secondary)
+
+    def _update_grid_label(self, primary: str, secondary: str) -> None:
+        """Say which grid the shown quantities are analysed on, while "Dose grid" is checked.
+
+        A quantity stored on the CT grid stays on it.
+        """
+        shown = self.dose_grid_checkbox.isChecked() and self._dose_grid is not None
+        self.grid_label.setVisible(shown)
+        if not shown:
+            return
+        parts = []
+        for role, name in (("Primary", primary), ("Compare", secondary)):
+            if not name:
+                continue
+            grid = self._grid_arrays(name)
+            if grid is None:
+                parts.append(f"{role}: CT grid (the quantity is stored there)")
+            elif grid.spacing is not None:
+                x, y, z = grid.spacing
+                parts.append(f"{role}: dose grid ({x:g} x {y:g} x {z:g} mm)")
+            else:
+                parts.append(f"{role}: dose grid")
+        self.grid_label.setText("\n".join(parts))
 
     # ------------------------------------------------------------------
     # DVH / QI table interaction

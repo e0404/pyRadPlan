@@ -199,6 +199,7 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | AI… (agents_model, display usage, modelhub_*) | `pyRadPlan/_settings.py:184-201` | stub (as Qt; reason from the real capabilities) | stub: AI not installed | `app.settings` |
 | GUI… (ui_mode) | `pyRadPlan/_settings.py:273-317` | verified on Pyodide | impl (frontend-held; same descriptor form) | `app.settings` |
 | Preferences… (tabs General / XP / AI / GUI; OK applies, red validation status) | `_settings.py:232-233,169-207` | verified on Pyodide | impl: General `base_data_path` stub (host paths), others as above | `app.settings`, `app.settings_set` |
+| Preferences… General `result_grid` (dose_grid / ct_grid / both; saved to the per-user `.env`, locked when set by an environment variable; help text below the form explains the three modes) | `_settings.py` (`_GENERAL_HELP`, `PERSISTED["general"]`) | not yet (shown by the generic form without help text, saved with the other general fields through `app.settings_set`, which persists it) | impl: add the help text and show the lock reason (`locked_reason`) | `app.settings`, `app.settings_set` |
 
 ## Help menu (`menus/_help.py`)
 
@@ -451,6 +452,7 @@ No constraints editor exists in Qt (`:9`); only objectives.
 | CT / CST / Quantity / Isolines / Isocenter checkboxes | `:63-87` | verified on Pyodide | done | – |
 | Beams checkbox (disabled until beam angles exist) | `:89-92,151-157` | verified on Pyodide | impl | `view.beams` |
 | Orientation checkbox | `:94-102` | verified on Pyodide | done | – |
+| "Dose grid voxels" checkbox (shows the stored dose-grid values as blocks of dose-grid voxels instead of the linear interpolation onto the CT grid; isolines and cursor stay in the CT voxel index space; disabled with a tooltip when the shown quantity is stored on the CT grid or there is no result) | `result/visualization_widget.py` (`dose_grid_checkbox`), `_result_widget.py` (`_on_dose_grid_toggled`, `_update_dose_grid_toggle`) | not yet | impl: nearest-neighbour resample of the shown component only (`view.volume` with a nearest option, or the stored dose-grid cube plus its grid) | `view.volume` |
 | Overlay quantity selector (two combos: quantity group incl. the groups of further results, component full / beam i / scenario i: label of the group's own result; scenario components after a robust optimization verified on Pyodide with a worst-case grid plan) | `:117-126`, `widgets/_quantity_selector.py:20-188` | verified on Pyodide | impl | `state.results`, `view.volume` (component keys) |
 | Set isolines dialog (OK / Cancel / Reset; says "(Gy)") | `:130-132,167-199` | done (mock e2e) | done | – |
 | Recenter | `:134-136` | done (mock e2e) | done | – |
@@ -497,6 +499,7 @@ Qt has no context menu here; editing goes through the click on the name.
 | Primary quantity selector (group + component; opens on the viewer's quantity, incl. a scenario; the quantity combo stretches and the component combo fits its text without squeezing it, long scenario labels elided with the full text as tooltip) | `_analysis_widget.py:182-186`, `widgets/_quantity_selector.py:52-62` | verified on Pyodide | impl | `state.results` |
 | Compare quantity selector ("— None —"; dashed curves; second x axis for incompatible units) | `_analysis_widget.py:188-193,766-779` | verified on Pyodide | impl | `analysis.dvh` (`unit_info`), `analysis.compare_units` |
 | All scenarios checkbox (thin band curves of every scenario of the primary group; shown only when the group has scenarios) | `_analysis_widget.py:195-202,788-794` | verified on Pyodide | impl | `analysis.dvh {keys}` |
+| "Dose grid" checkbox (DVHs and QIs on the dose grid of each result with the full dose-grid structures instead of the CT grid; hidden without dose-grid data; a quantity stored on the CT grid stays on the CT grid, said in a label below the checkboxes; both grids are cached) | `_analysis_widget.py` (`dose_grid_checkbox`, `grid_label`, `GridArrays`), `_result_widget.py` (`_dose_grid_analysis`) | not yet | impl: `analysis.dvh` / `analysis.qi` already take `grid: "dose"`; show the grid the answer reports. "Compare grids" (CT solid, dose dashed) is not in Qt either | `analysis.dvh {grid}`, `analysis.qi {grid}` |
 | Structures groups by type, colour swatch + checkbox, All / None | `_analysis_widget.py:456-552,752-764` | verified on Pyodide | impl | `state.structures` |
 | Structure colour pick (analysis-local in Qt) | `_analysis_widget.py:540-552` | done (mock e2e) | frontend (local) | – |
 | QI parameters D_x [%] (default "2 5 50 95 98", shared) | `_analysis_widget.py:262-267` | verified on Pyodide | impl | `analysis.qi {ref_vols}` |
