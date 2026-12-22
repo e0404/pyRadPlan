@@ -18,6 +18,11 @@ as a *selection* ``{"kind", "parts", "doses", "options"}``, written to a path by
 - ``binary``: ``ct.<ext>``, one binary mask per structure in ``masks/`` and one image per
   dose in ``doses/`` (NIfTI, NRRD or MetaImage), the folder Import Binary Patient reads.
 - ``workspace``: the chosen workspace objects in one HDF5 or pickle file.
+
+The doses of both are written on the grid they are stored on, the dose grid of a plan result,
+unless the option ``dose_grid`` is off: then they are resampled onto the CT grid
+(:meth:`~pyRadPlan.result.PlanResult.ct_quantity`). A result stored on the CT grid is written
+there either way.
 """
 
 from __future__ import annotations
@@ -99,6 +104,17 @@ def _bool_option(option_id: str, label: str, value: bool = False, tooltip: str =
     return option
 
 
+#: The option of the DICOM and binary kinds that chooses the grid of the doses.
+DOSE_GRID_OPTION = _bool_option(
+    "dose_grid",
+    "Export doses on the dose grid",
+    True,
+    "Write the doses on the grid they were calculated on, which is smaller than the CT grid; "
+    "unticked, they are resampled onto the CT grid. A dose stored on the CT grid (imported, "
+    "or from a calculation with the result grid set to the CT grid) is written there either way",
+)
+
+
 def _dose_entries(ws: Any, dicom: bool) -> list[dict]:
     """List the dose quantities of all results, the active result first (DICOM: dose types)."""
     from pyRadPlan.io.dicom._export_dose import RESULT_DOSE_TYPES  # noqa: PLC0415
@@ -160,6 +176,7 @@ def _dicom_kind(ws: Any) -> dict:
             "Structures as",
             [_choice("rtstruct", "RTSTRUCT (contours)", rtstruct), _choice("seg", "SEG (masks)")],
         ),
+        dict(DOSE_GRID_OPTION),
         _bool_option(
             "dvh",
             "Add DVHs to the RTDOSE files",
@@ -191,7 +208,8 @@ def _binary_kind(ws: Any) -> dict:
     options = [
         _choice_option(
             "format", "Image format", [_choice(f, label) for f, label, _ in BINARY_FORMATS]
-        )
+        ),
+        dict(DOSE_GRID_OPTION),
     ]
     return {"parts": parts, "doses": doses, "options": options, "reason": reason}
 
@@ -334,7 +352,8 @@ def _capture(session: Any, choice: Mapping[str, Any]) -> dict[str, Any]:
         data["objects"] = {k: v for k, v in objects.items() if v is not None}
         return data
     data["cst"] = ws.cst if "cst" in parts else None
-    images = full_quantities(ws.result_entries())
+    grid = "stored" if choice["options"]["dose_grid"] else "ct"
+    images = full_quantities(ws.result_entries(), grid, choice["doses"])
     data["doses"] = {key: images[key] for key in choice["doses"]}
     if choice["kind"] == "dicom":
         data["plan"] = _dicom_plan(ws) if "plan" in parts else {"pln": ws.pln}

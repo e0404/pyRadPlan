@@ -49,8 +49,14 @@ def test_options_describe_every_kind(pipeline):
     assert [p["id"] for p in dicom["parts"]] == ["ct", "cst", "plan", "doses"]
     assert all(p["available"] and p["default"] for p in dicom["parts"])
     assert [d["key"] for d in dicom["doses"]] == ["physical_dose"]
-    assert {o["id"] for o in dicom["options"]} == {"structure_format", "dvh", "anonymize"}
+    assert [o["id"] for o in dicom["options"]] == [
+        "structure_format",
+        "dose_grid",
+        "dvh",
+        "anonymize",
+    ]
     assert [p["id"] for p in kinds["binary"]["parts"]] == ["ct", "cst", "doses"]
+    assert [o["id"] for o in kinds["binary"]["options"]] == ["format", "dose_grid"]
     workspace = kinds["workspace"]
     assert next(p for p in workspace["parts"] if p["id"] == "ct")["locked"]
     formats = workspace["options"][0]["choices"]

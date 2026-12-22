@@ -67,7 +67,7 @@ def test_parts_dialog_follows_the_spec(widget):
         "kind": "dicom",
         "parts": ["ct", "cst"],
         "doses": ["physical_dose"],
-        "options": {"structure_format": "seg", "dvh": False, "anonymize": True},
+        "options": {"structure_format": "seg", "dose_grid": True, "dvh": False, "anonymize": True},
     }
 
     workspace = ExportDialog(_spec(widget.session, "workspace"))

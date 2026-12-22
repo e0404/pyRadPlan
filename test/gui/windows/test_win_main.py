@@ -419,7 +419,11 @@ def test_settings_dialog_shows_subconfig_tabs(qapp):
     titles = [dialog._tabs.tabText(i) for i in range(dialog._tabs.count())]
     # The top-level fields that are no sub-configuration form the General tab.
     assert titles[0] == "General"
-    assert list(dialog._general_form._editors) == ["base_data_path", "provided_phantoms_path"]
+    assert list(dialog._general_form._editors) == [
+        "base_data_path",
+        "provided_phantoms_path",
+        "result_grid",
+    ]
     assert "XP (Backend)" in titles
     assert "AI" in titles
     assert "GUI" in titles
@@ -455,6 +459,9 @@ def test_settings_dialog_applies_to_singleton_and_env(qapp, monkeypatch):
     monkeypatch.delenv("PYRADPLAN_XP_PREFER_GPU", raising=False)
     monkeypatch.delenv("PYRADPLAN_AI_AGENTS_MODEL", raising=False)
     monkeypatch.setenv("PYRADPLAN_AI_MODEL", "stale-legacy-value")
+    # the dialog writes every general field to the environment: have the undo registered
+    monkeypatch.setenv("PYRADPLAN_RESULT_GRID", "")
+    monkeypatch.delenv("PYRADPLAN_RESULT_GRID")
 
     try:
         dialog = SettingsDialog()

@@ -7,6 +7,7 @@ import { useState } from "react";
 import { showDialog } from "../../store/dialogStore";
 import type { DicomCatalog, DicomSelection } from "../../api/protocol/io";
 import { Dialog } from "../common";
+import { ADOPT_GRID_HINT, ADOPT_GRID_LABEL, OWN_GRID_HINT, OWN_GRID_LABEL, dicomGridOptions } from "./doseGridOptions";
 import "./io.css";
 
 const NO_DOSE = "__none__";
@@ -23,6 +24,8 @@ export function defaultDicomSelection(catalog: DicomCatalog): DicomSelection {
     struct_file: catalog.structs[0]?.file ?? null,
     load_dose: catalog.doses.length > 0,
     dose_file: null,
+    own_grid: true,
+    adopt_dose_grid: false,
   };
 }
 
@@ -32,12 +35,17 @@ function DicomImportView(props: { catalog: DicomCatalog; close: (value: DicomSel
   const [series, setSeries] = useState(initial.series_uid ?? "");
   const [struct, setStruct] = useState(initial.struct_file ?? NO_STRUCT);
   const [dose, setDose] = useState(catalog.doses.length ? AUTO_DOSE : NO_DOSE);
+  const [ownGrid, setOwnGrid] = useState(initial.own_grid ?? true);
+  const [adopt, setAdopt] = useState(initial.adopt_dose_grid ?? false);
+  const grid = dicomGridOptions({ loadDose: dose !== NO_DOSE, ownGrid, adopt });
   const accept = () =>
     props.close({
       series_uid: series || null,
       struct_file: struct === NO_STRUCT ? null : struct,
       load_dose: dose !== NO_DOSE,
       dose_file: dose === NO_DOSE || dose === AUTO_DOSE ? null : dose,
+      own_grid: grid.own_grid,
+      adopt_dose_grid: grid.adopt_dose_grid,
     });
   return (
     <Dialog
@@ -87,6 +95,14 @@ function DicomImportView(props: { catalog: DicomCatalog; close: (value: DicomSel
           ))}
         </select>
       </div>
+      <label className="check" title={OWN_GRID_HINT}>
+        <input type="checkbox" checked={ownGrid} disabled={!grid.ownGridEnabled} data-testid="dicom-own-grid" onChange={(e) => setOwnGrid(e.currentTarget.checked)} />
+        {OWN_GRID_LABEL}
+      </label>
+      <label className="check" title={ADOPT_GRID_HINT}>
+        <input type="checkbox" checked={adopt} disabled={!grid.adoptEnabled} data-testid="dicom-adopt-grid" onChange={(e) => setAdopt(e.currentTarget.checked)} />
+        {ADOPT_GRID_LABEL}
+      </label>
     </Dialog>
   );
 }

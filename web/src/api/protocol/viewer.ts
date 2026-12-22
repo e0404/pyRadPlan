@@ -37,6 +37,13 @@ export interface StructureChanges {
 // ---------------------------------------------------------------------------
 
 export type VolumeEncoding = "float32" | "auto";
+/**
+ * Where `view.volume` sends a result quantity: resampled onto the CT grid (`"ct"`, default) or on
+ * the grid it is stored on (`"stored"`, amendment 38), with that grid in the response's `grid`.
+ */
+export type VolumeGrid = "ct" | "stored";
+/** Grid an analysis ran on (amendment 37). */
+export type AnalysisGrid = "ct" | "dose";
 export type MaskEncoding = "uint8" | "bits" | "crops";
 
 export interface BitsMaskEntry {
@@ -119,6 +126,8 @@ export interface DvhCurveV1 {
 
 export interface DvhSet {
   key: string;
+  /** Grid the curves were computed on (amendment 37). */
+  grid?: AnalysisGrid;
   /** Axis label (`QUANTITY_META`). */
   label: string;
   /** Selector label ("dose, beam 0"), v1 amendment 5. */
@@ -144,6 +153,8 @@ export interface QiMetric {
 
 export interface QiResult {
   quantity: string;
+  /** Grid the metrics were computed on (amendment 37). */
+  grid?: AnalysisGrid;
   label: string;
   /** Selector label ("dose, beam 0"), v1 amendment 5. */
   name?: string;
@@ -265,7 +276,7 @@ export interface SequenceView {
 
 export interface ViewerMethods {
   "view.sequence": { params: Record<string, never>; result: SequenceView };
-  "view.volume": { params: { name: string; phase?: number; encoding?: VolumeEncoding }; result: Volume };
+  "view.volume": { params: { name: string; phase?: number; encoding?: VolumeEncoding; grid?: VolumeGrid }; result: Volume };
   "view.structure_masks": {
     params: { names?: number[]; encoding?: MaskEncoding };
     result: StructureMasks | BitsMasks | CropMasks;
@@ -282,11 +293,12 @@ export interface ViewerMethods {
       num_points?: number;
       keys?: string[];
       range?: "shared" | "per_structure";
+      grid?: AnalysisGrid;
     };
-    result: DvhResult & Partial<DvhSetsResult> & { label?: string; unit_info?: UnitInfo };
+    result: DvhResult & Partial<DvhSetsResult> & { label?: string; unit_info?: UnitInfo; grid?: AnalysisGrid };
   };
   "analysis.qi": {
-    params: { quantity: string; names?: number[]; ref_vols?: number[]; ref_doses?: number[] };
+    params: { quantity: string; names?: number[]; ref_vols?: number[]; ref_doses?: number[]; grid?: AnalysisGrid };
     result: QiResult;
   };
   "analysis.compare_units": { params: { a: string; b: string }; result: { shareable: boolean; scale: number | null } };

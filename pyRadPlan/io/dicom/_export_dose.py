@@ -6,7 +6,7 @@ import warnings
 
 import numpy as np
 import SimpleITK as sitk
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Literal, Optional, Sequence
 
 from pydicom.dataset import Dataset
 from pydicom.tag import Tag
@@ -15,6 +15,7 @@ from pydicom.valuerep import format_number_as_ds
 
 from pyRadPlan.result import PlanResult
 
+from ..base import check_export_grid
 from ._export_dvh import DvhExport, add_dvh_module
 from ._export_common import (
     RT_DOSE_STORAGE,
@@ -224,23 +225,39 @@ def result_labels(names: Iterable[str]) -> dict[str, str]:
     return labels
 
 
+def _distribution(
+    result: PlanResult, quantity: str, index: Optional[int], grid: str
+) -> Optional[Any]:
+    """Return a quantity (or its per-beam entry) of *result* as stored or on the CT grid."""
+    if grid == "ct":
+        return result.ct_quantity(quantity, beam=index)
+    if index is None:
+        return result.quantities[quantity]
+    return result.beam_quantities[quantity][index]
+
+
 def _dose_items(
-    result: PlanResult, per_beam: bool, skipped_beams: Sequence[int], name: Optional[str]
+    result: PlanResult,
+    per_beam: bool,
+    skipped_beams: Sequence[int],
+    name: Optional[str],
+    grid: str = "dose",
 ) -> list[tuple[str, str, str, Optional[int], Any]]:
     """List ``(file name, quantity, dose type, beam index or None, distribution)`` of a result."""
     prefix = f"{_safe_label(name)}_" if name is not None else ""
     items: list[tuple[str, str, str, Optional[int], Any]] = []
     for quantity, dose_type in RESULT_DOSE_TYPES.items():
-        distribution = result.quantities.get(quantity)
-        if distribution is not None:
+        if quantity in result.quantities:
+            distribution = _distribution(result, quantity, None, grid)
             items.append(
                 (f"RTDOSE_{prefix}{quantity}.dcm", quantity, dose_type, None, distribution)
             )
     if per_beam:
         for quantity, dose_type in RESULT_DOSE_TYPES.items():
-            for index, distribution in enumerate(result.beam_quantities.get(quantity, ())):
+            for index in range(len(result.beam_quantities.get(quantity, ()))):
                 if index not in skipped_beams:
                     file_name = f"RTDOSE_{prefix}{quantity}_beam{index + 1}.dcm"
+                    distribution = _distribution(result, quantity, index, grid)
                     items.append((file_name, quantity, dose_type, index, distribution))
     return items
 
@@ -268,6 +285,7 @@ def export_result(  # noqa: PLR0913 - export options
     skipped_beams: Sequence[int] = (),
     name: Optional[str] = None,
     series_number: int = 2,
+    grid: Literal["dose", "ct"] = "dose",
 ) -> list[str]:
     """
     Write the dose quantities of a plan result as RTDOSE files.
@@ -282,6 +300,11 @@ def export_result(  # noqa: PLR0913 - export options
     ``RTDOSE_<name>_<quantity>[_beam<N>].dcm`` (the name made safe for file names) and the
     quantity in the Dose Comment is followed by the name, so that the doses of several
     results can share a directory. ``series_number`` is the Series Number of the first file.
+    ``grid`` chooses the grid of the files: ``"dose"`` (default) writes every dose on the grid it
+    is stored on, which is the dose grid of a plan result (cropped to the box with dose, see
+    :func:`export_dose`), ``"ct"`` on the CT grid of the result
+    (:meth:`~pyRadPlan.result.PlanResult.ct_quantity`; a result on the CT grid is written
+    as it is either way).
 
     Returns
     -------
@@ -305,7 +328,8 @@ def export_result(  # noqa: PLR0913 - export options
             stacklevel=3,
         )
 
-    items = _dose_items(result, per_beam, skipped_beams, name)
+    check_export_grid(grid)
+    items = _dose_items(result, per_beam, skipped_beams, name, grid)
     if per_beam and not any(item[3] is not None for item in items):
         warnings.warn("per_beam_doses requested, but the result has no per-beam doses.")
     tag = f" ({name})" if name is not None else ""

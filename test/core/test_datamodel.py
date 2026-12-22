@@ -15,7 +15,7 @@ import scipy.sparse as sp
 import SimpleITK as sitk
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
-from pyRadPlan.core import PyRadPlanBaseModel
+from pyRadPlan.core import PyRadPlanBaseModel, fingerprint_values
 from pyRadPlan.core.xp_utils import Array
 from pyRadPlan.core._units import ureg
 from pyRadPlan.ct import create_ct
@@ -511,6 +511,20 @@ def test_fingerprint_of_non_contiguous_and_byte_swapped_arrays():
     assert A(x=base.T).fingerprint() == A(x=np.ascontiguousarray(base.T)).fingerprint()
     assert A(x=base[:, ::2]).fingerprint() == A(x=np.ascontiguousarray(base[:, ::2])).fingerprint()
     assert A(x=base).fingerprint() != A(x=base.T).fingerprint()
+
+
+def test_fingerprint_values_hashes_a_tuple_like_a_model_field():
+    image = sitk.Image([2, 2, 2], sitk.sitkUInt8)
+    values = (1, "a", np.arange(3.0), image, {"k": [None, True]})
+
+    assert fingerprint_values(*values) == fingerprint_values(*values)
+    assert fingerprint_values(*values) != fingerprint_values(*values[:-1])
+    assert fingerprint_values(1, 2) != fingerprint_values(2, 1)
+    assert fingerprint_values(np.arange(3.0)) != fingerprint_values(np.arange(3))
+    assert fingerprint_values(np.arange(3.0)) == fingerprint_values(xp.asarray(np.arange(3.0)))
+    assert len(fingerprint_values()) == 32
+    with pytest.raises(TypeError, match="Cannot fingerprint"):
+        fingerprint_values(object())
 
 
 def test_fingerprint_ignores_private_attributes():

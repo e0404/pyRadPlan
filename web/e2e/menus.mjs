@@ -378,6 +378,8 @@ try {
   // ------------------------------------------------------------------ settings
   await clickItem("settings", "preferences");
   await tid("preferences-dialog").waitFor();
+  const notes = await tid("preferences-note").allTextContents();
+  expect(notes.length >= 1 && notes[0].startsWith("Result grid: where a plan result keeps its quantities."), "General explains result_grid below the form, as the Qt Preferences do");
   await shot("preferences-general");
   await tid("preferences-tab-xp").click();
   await shot("preferences-xp");

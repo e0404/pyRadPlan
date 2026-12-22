@@ -75,6 +75,12 @@ export interface ViewerSettings {
   showIsolines: boolean;
   showIsocenter: boolean;
   showOrientation: boolean;
+  /**
+   * Show a quantity stored on another grid than the CT (the dose grid) as blocks of its own voxels
+   * instead of interpolated onto the CT voxels (Qt "Dose grid"). Kept while the shown
+   * quantity is on the CT grid, where it has no effect.
+   */
+  doseGridVoxels: boolean;
   /** Custom isoline levels; empty for the default 50/80/95 % of the maximum. */
   isolineLevels: number[];
   activeQuantity: string | null;
@@ -99,6 +105,7 @@ export const DEFAULT_VIEWER: ViewerSettings = {
   showIsolines: false,
   showIsocenter: false,
   showOrientation: true,
+  doseGridVoxels: false,
   isolineLevels: [],
   activeQuantity: null,
   visible: {},

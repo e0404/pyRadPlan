@@ -47,6 +47,59 @@ for one structure yields their union. Note that an inner contour is therefore *a
 than punched out: ring-shaped structures defined by an outer plus an inner contour are not
 currently hollowed.
 
+Importing doses
+---------------
+
+:meth:`DicomImporter.load_dose <pyRadPlan.io.dicom.DicomImporter.load_dose>` reads an RTDOSE
+file, by default resampled onto the CT grid (``grid="ct"``, linear interpolation, zero outside
+the cube). An RTDOSE is usually written on a grid of its own, coarser than the CT and cropped to
+the irradiated region, so ``grid="own"`` keeps it there: the dose is returned on its own grid if
+its axes are those of the CT (any origin, spacing and extent; an axis that runs the other way is
+flipped without changing a voxel's place in space). A dose whose axes are rotated against the CT
+is resampled onto the CT grid with a log message, as the dose engines and the viewers assume the
+orientation of the CT. Voxelplan doses (``VoxelplanImporter.load_dose`` and ``load_dose_file``)
+take the same ``grid`` argument.
+
+.. code-block:: python
+
+    from pyRadPlan.core import grid_of_image
+    from pyRadPlan.io.dicom import DicomImporter
+    from pyRadPlan.result import create_result
+
+    importer = DicomImporter("path/to/dicom")
+    ct = importer.load_ct()
+    dose = importer.load_dose(ct=ct, grid="own")       # on the grid of the RTDOSE
+    result = create_result({"physical_dose": dose, "ct_grid": grid_of_image(ct.cube_hu)})
+    dose_on_ct = result.ct_quantity("physical_dose")   # on the CT grid, on demand
+
+The GUIs and the application layer keep an imported dose on its own grid by default (*Keep dose
+on its own grid* in the DICOM and Voxelplan import dialogs, ``own_grid`` in the protocol). The
+dose becomes a result of the CT (``result.ct_grid``), so the viewers (*Dose grid*) and
+the analyses (*Dose grid*) treat it like the result of a calculation.
+
+*Use the grid of the dose for the dose calculation* (``adopt_dose_grid``) sets the dose grid of
+the plan to that of the imported dose, so that a recalculation lands on exactly its voxels and
+can be compared with it voxel by voxel. It is ticked by default in the Voxelplan import while a
+plan is imported together with a dose, and unticked in the DICOM import (which brings no plan)
+and for a dose alone. It replaces the dose grid the plan had and outdates its dose influence
+matrix, which belongs to the old grid, like any change of the plan. An RTDOSE is often cropped to
+the dose region, and the voxels beyond the grid of the plan are not calculated, so the grid is
+taken only if
+
+* its axes are those of the CT,
+* its voxel centers lie within the CT,
+* every structure with objectives (and the external structure, if it has objectives) lies within
+  its voxels.
+
+Otherwise only the voxel size of the dose is taken (``{"resolution": ...}``, on a grid derived
+from the CT) and a message says why. The external structure without objectives is not required
+to lie within the grid; the message then says that the dose beyond the grid is not calculated.
+:func:`~pyRadPlan.plan.plan_dose_grid` makes this decision for library code and
+:func:`~pyRadPlan.plan.set_plan_dose_grid` applies it to a plan; the grid is stored as a
+:class:`~pyRadPlan.core.Grid` in ``pln.prop_dose_calc["dose_grid"]``, and survives saving the
+plan (HDF5, MAT and pickle files). The matRad export keeps ``doseGrid.resolution``, the only
+field matRad reads.
+
 Exporting a patient from the GUI
 --------------------------------
 
@@ -59,7 +112,10 @@ Both GUIs (the desktop application and the web version) export the loaded patien
   ``RTDOSE_<quantity>.dcm`` and reference the RT plan; the doses of another result are called
   ``RTDOSE_<result>_<quantity>.dcm`` and reference none, as their weights are not those of the
   plan. Options add DVHs to the RTDOSE files and anonymize the patient. The RT plan of an ion
-  plan needs the spot weights of an optimized result.
+  plan needs the spot weights of an optimized result. The doses are written on the dose grid they
+  were calculated on (cropped to the box that holds dose, see :ref:`result_grids`), unless
+  *Export doses on the dose grid* is unticked: then they are resampled onto the CT grid. A dose
+  stored on the CT grid is written there either way.
 
   Study and frame of reference identify the patient's CT, so they stay the same for all exports
   of it: they are taken from the CT's DICOM information, and a CT without them (a phantom, a
@@ -81,7 +137,8 @@ Both GUIs (the desktop application and the web version) export the loaded patien
   saved workspace): choose another folder or export the CT too.
 
 * **Binary images**: ``ct.<ext>``, one binary mask per structure in ``masks/`` and one image
-  per dose in ``doses/``, as NIfTI, NRRD or MetaImage. Import Binary Patient reads such a
+  per dose in ``doses/``, as NIfTI, NRRD or MetaImage; the doses are on the dose grid or, with
+  *Export doses on the dose grid* unticked, on the CT grid. Import Binary Patient reads such a
   folder back. Not available in the web version, which cannot write image files.
 * **Workspace**: the chosen pyRadPlan objects (CT, structures and objectives, plan, steering
   information and dose influence, results) in one HDF5 or pickle file.

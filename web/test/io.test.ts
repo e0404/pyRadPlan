@@ -380,8 +380,8 @@ describe("DICOM folder upload", () => {
       structs: [{ file: "RS.dcm", modality: "RTSTRUCT", label: "Plan", structure_names: ["BODY"] }],
       doses: [{ file: "RD.dcm", summation: "PLAN", description: "physical" }],
     };
-    expect(defaultDicomSelection(catalog)).toEqual({ series_uid: catalog.series[0].series_uid, struct_file: "RS.dcm", load_dose: true, dose_file: null });
-    expect(defaultDicomSelection({ ...catalog, structs: [], doses: [] })).toEqual({ series_uid: catalog.series[0].series_uid, struct_file: null, load_dose: false, dose_file: null });
+    expect(defaultDicomSelection(catalog)).toEqual({ series_uid: catalog.series[0].series_uid, struct_file: "RS.dcm", load_dose: true, dose_file: null, own_grid: true, adopt_dose_grid: false });
+    expect(defaultDicomSelection({ ...catalog, structs: [], doses: [] })).toEqual({ series_uid: catalog.series[0].series_uid, struct_file: null, load_dose: false, dose_file: null, own_grid: true, adopt_dose_grid: false });
     expect(seriesLabel(catalog.series[0])).toBe("1.2.3.4.5.6.  (129 slices)");
   });
 

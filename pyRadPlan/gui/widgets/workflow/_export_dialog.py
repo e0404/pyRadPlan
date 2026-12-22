@@ -87,6 +87,7 @@ class ExportDialog(QDialog):
         parts_layout = QVBoxLayout(parts_box)
         self._parts: dict[str, QCheckBox] = {}
         self._doses: dict[str, QCheckBox] = {}
+        self._options: dict[str, Any] = {}
         for part in spec["parts"]:
             checkbox = QCheckBox(part["label"])
             checkbox.setChecked(part["id"] in defaults["parts"])
@@ -110,7 +111,6 @@ class ExportDialog(QDialog):
         root.addWidget(parts_box)
         self._sync_doses()
 
-        self._options: dict[str, Any] = {}
         if spec["options"]:
             options_box = QGroupBox("Options")
             form = QFormLayout(options_box)
@@ -134,6 +134,7 @@ class ExportDialog(QDialog):
                     form.addRow(f"{option['label']}:", widget)
                 self._options[option["id"]] = widget
             root.addWidget(options_box)
+            self._sync_doses()
 
         self._status = QLabel("")
         self._status.setStyleSheet("color: #c0392b;")
@@ -148,6 +149,10 @@ class ExportDialog(QDialog):
         enabled = "doses" in self._parts and self._parts["doses"].isChecked()
         for checkbox in self._doses.values():
             checkbox.setEnabled(enabled)
+        # The grid of the doses matters only with doses.
+        grid = self._options.get("dose_grid")
+        if grid is not None:
+            grid.setEnabled(enabled)
 
     def selection(self) -> dict[str, Any]:
         """Return the selection for :func:`~pyRadPlan.app._export.prepare_export_path`."""

@@ -25,6 +25,11 @@ export function exportSelectionProblem(selection: Required<ExportSelection>): st
   return parts.length ? null : "Select at least one part to export.";
 }
 
+/** Whether an option of the export dialog applies: the grid of the doses (`dose_grid`) matters only with the doses part. */
+export function exportOptionEnabled(optionId: string, selection: Pick<Required<ExportSelection>, "parts">): boolean {
+  return optionId !== "dose_grid" || selection.parts.includes("doses");
+}
+
 function ExportKindView(props: { kinds: ExportKindSpec[]; close: (value: ExportKind | null) => void; isTop: () => boolean }) {
   const first = props.kinds.find((k) => k.available)?.kind ?? null;
   const [kind, setKind] = useState<ExportKind | null>(first);
@@ -139,10 +144,11 @@ function ExportPartsView(props: { spec: ExportKindSpec; close: (value: ExportCho
           <div className="form-rows">
             {spec.options.map((option) =>
               option.type === "bool" ? (
-                <label key={option.id} className="check span2" title={option.tooltip}>
+                <label key={option.id} className={`check span2 ${exportOptionEnabled(option.id, selection) ? "" : "disabled"}`} title={option.tooltip}>
                   <input
                     type="checkbox"
                     checked={Boolean(selection.options[option.id])}
+                    disabled={!exportOptionEnabled(option.id, selection)}
                     data-testid={`export-option-${option.id}`}
                     onChange={(e) => {
                       const on = e.currentTarget.checked;

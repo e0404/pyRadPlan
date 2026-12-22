@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 from .._lazy import attach_lazy
 from ._exceptions import PyRadPlanError
-from .datamodel import PyRadPlanBaseModel, decode_input
+from .datamodel import PyRadPlanBaseModel, decode_input, fingerprint_values
 from ._serialization import (
     ARRAY_TAG,
     decode_tree,
@@ -40,7 +40,7 @@ from ._base_data import (
     shared_base_data_roots,
     user_base_data_dir,
 )
-from ._grids import Grid
+from ._grids import Grid, grid_of_image, same_grid
 
 # Settings initialization imports core paths. Loading resampling here would import
 # xp_utils, which itself needs the settings singleton before it is constructed.
@@ -74,9 +74,12 @@ __all__ = [
     "json_leaf_encoder",
     "to_json_tree",
     "decode_input",
+    "fingerprint_values",
     "PyRadPlanBaseModel",
     "PyRadPlanError",
     "Grid",
+    "grid_of_image",
+    "same_grid",
     "ArrayBackendGridResampler",
     "np2sitk",
     "resample_image",

@@ -1397,13 +1397,16 @@ class WorkflowWidget(WorkspaceWidget):
         # Deferred: keeps the Qt result-widget stack out of workflow construction.
         from ..result._save_result_dialog import SaveResultDialog  # noqa: PLC0415
 
-        dialog = SaveResultDialog(keys, self)
+        dialog = SaveResultDialog(
+            keys, self, dose_grid_available=any(not r.is_on_ct_grid for _, r in results)
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         selected = dialog.selected_quantities()
         if not selected:
             QMessageBox.warning(self, "Save Result", "No quantities were selected.")
             return
+        dose_grid = dialog.dose_grid()
 
         dicom = export_entries("result", ("dcm",))
         if dicom:
@@ -1421,6 +1424,7 @@ class WorkflowWidget(WorkspaceWidget):
                         directory,
                         quantities=selected,
                         label="Saving result as DICOM",
+                        dose_grid=dose_grid,
                     )
                 return
 
@@ -1438,6 +1442,7 @@ class WorkflowWidget(WorkspaceWidget):
                     filepath,
                     quantities=selected,
                     label="Saving quantity",
+                    dose_grid=dose_grid,
                 )
             return
 
@@ -1456,4 +1461,5 @@ class WorkflowWidget(WorkspaceWidget):
             directory,
             quantities=selected,
             label="Saving quantities",
+            dose_grid=dose_grid,
         )

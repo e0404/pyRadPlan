@@ -272,7 +272,9 @@ Publish prepared runtime state only after the entire preparation succeeds.
    values independent ownership and clear runtime image caches. A shallow `model_copy()` is
    insufficient for this contract.
 2. Prepare geometry: apply configured overlap priorities, resample CT/structures to the dose
-   grid, and establish effective VOI indices.
+   grid (`StructureSet.on_grid`, reusing the structures a dose engine stored in
+   `Dij.dose_grid_structures` for the VOIs whose geometry is unchanged), and establish effective
+   VOI indices.
 3. Build context with fraction convention/count, selected plan model, actual `Dij` model
    metadata, effective VOI, and supported scenario mapping.
 4. Resolve intent: concrete objectives bypass strategies; automatic objectives require a

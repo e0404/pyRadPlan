@@ -205,3 +205,46 @@ def test_grids_not_equal_types():
     assert 1 != grid
     assert "string" != grid
     assert [1, 2, 3] != grid
+
+
+def _image(size=(4, 5, 6), spacing=(2.0, 2.0, 3.0), origin=(1.0, 2.0, 3.0)):
+    image = sitk.Image(*size, sitk.sitkFloat32)
+    image.SetSpacing(spacing)
+    image.SetOrigin(origin)
+    return image
+
+
+def test_same_grid_compares_images_and_grids():
+    from pyRadPlan.core import grid_of_image, same_grid
+
+    image = _image()
+    grid = grid_of_image(image)
+
+    assert same_grid(image, _image())
+    assert same_grid(grid, image) and same_grid(image, grid) and same_grid(grid, grid)
+    assert not same_grid(image, _image(size=(4, 5, 7)))
+    assert not same_grid(image, _image(spacing=(2.0, 2.0, 2.5)))
+    assert not same_grid(image, _image(origin=(1.0, 2.0, 3.5)))
+    flipped = _image()
+    flipped.SetDirection((-1, 0, 0, 0, 1, 0, 0, 0, 1))
+    assert not same_grid(image, flipped)
+
+
+def test_same_grid_tolerates_rounding_only():
+    from pyRadPlan.core import same_grid
+
+    image = _image()
+    assert same_grid(image, _image(origin=(1.0 + 1e-6, 2.0, 3.0)))
+    assert not same_grid(image, _image(origin=(1.0 + 1e-3, 2.0, 3.0)))
+    assert same_grid(image, _image(origin=(1.0 + 1e-3, 2.0, 3.0)), tolerance=1e-2)
+
+
+def test_same_grid_ignores_the_volumes_of_a_4d_image():
+    from pyRadPlan.core import grid_of_image, same_grid
+
+    image = _image()
+    series = sitk.JoinSeries([image, image, image])
+    assert series.GetDimension() == 4
+    assert same_grid(series, image)
+    assert grid_of_image(series) == grid_of_image(image)
+    assert grid_of_image(series).dimensions == (4, 5, 6)

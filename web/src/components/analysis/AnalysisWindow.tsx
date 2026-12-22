@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ResultGroup, StructureInfo, Vec3 } from "../../api/protocol";
-import type { DvhSet, QiResult } from "../../api/protocol/viewer";
+import type { AnalysisGrid, DvhSet, QiResult } from "../../api/protocol/viewer";
+import { sameGrid } from "../../renderer/quantityGrid";
 import { formatNumbers } from "../../results/numbers";
 import { keyLabel, locateKey } from "../../results/resultGroups";
 import { useApp } from "../../store/appStore";
@@ -25,6 +26,11 @@ import {
 import "../viewer.css";
 
 const NONE_LABEL = "— None —";
+/** Tooltip of the "Dose grid" checkbox (Qt `dose_grid_checkbox`). */
+export const DOSE_GRID_ANALYSIS_TOOLTIP =
+  "Analyse each quantity on the grid it is stored on (the dose grid), with the\n" +
+  "full structures resampled onto it, instead of interpolating the quantity\n" +
+  "onto the CT grid. A quantity stored on the CT grid is analysed there.";
 const DEFAULT_REF_VOLS = "2 5 50 95 98";
 const FIXED_METRICS = ["mean", "std", "max", "min"];
 
@@ -43,23 +49,36 @@ async function request<T>(method: string, params: Record<string, unknown>): Prom
   return (await backend.request(method as never, params as never, session)) as T;
 }
 
-/** DVH sets per key (v1 `keys`; per key for a v0 backend). */
-async function fetchDvhSets(keys: string[]): Promise<DvhSet[]> {
+/** DVH sets per key (v1 `keys`; per key for a v0 backend), on the CT grid or the grid each quantity is stored on. */
+export async function fetchDvhSets(keys: string[], grid: AnalysisGrid): Promise<DvhSet[]> {
   try {
-    const r = await request<{ sets?: DvhSet[] }>("analysis.dvh", { keys, num_points: 1000, range: "per_structure" });
+    const r = await request<{ sets?: DvhSet[] }>("analysis.dvh", { keys, num_points: 1000, range: "per_structure", grid });
     if (r.sets) return r.sets;
   } catch {
     /* v0 backend: fall through */
   }
   const sets: DvhSet[] = [];
   for (const key of keys) {
-    const r = await request<{ quantity: string; unit: string; label?: string; curves: DvhSet["curves"] }>("analysis.dvh", {
+    const r = await request<{ quantity: string; unit: string; label?: string; grid?: AnalysisGrid; curves: DvhSet["curves"] }>("analysis.dvh", {
       quantity: key,
       num_points: 1000,
+      grid,
     });
-    sets.push({ key, label: r.label ?? "Dose", unit: r.unit, unit_info: { symbol: r.unit, dimensionless: !r.unit }, curves: r.curves });
+    sets.push({ key, grid: r.grid, label: r.label ?? "Dose", unit: r.unit, unit_info: { symbol: r.unit, dimensionless: !r.unit }, curves: r.curves });
   }
   return sets;
+}
+
+/** Qt `_update_grid_label`: which grid each shown quantity was analysed on; `spacing` of a dose grid when known. */
+export function gridLabel(parts: { role: string; grid: AnalysisGrid | undefined; spacing?: readonly number[] | null }[]): string {
+  return parts
+    .flatMap(({ role, grid, spacing }) => {
+      if (!grid) return [];
+      if (grid === "ct") return [`${role}: CT grid (the quantity is stored there)`];
+      const mm = spacing ? ` (${spacing.map((v) => +v.toPrecision(6)).join(" x ")} mm)` : "";
+      return [`${role}: dose grid${mm}`];
+    })
+    .join("\n");
 }
 
 interface PointRequest {
@@ -200,6 +219,7 @@ export function AnalysisWindow(props: { onClose: () => void }) {
   const [primary, setPrimary] = useState<string | null>(initial.current.quantity ?? state?.results?.default ?? null);
   const [secondary, setSecondary] = useState<string | null>(null);
   const [allScenarios, setAllScenarios] = useState(false);
+  const [doseGrid, setDoseGrid] = useState(false);
   const [checked, setChecked] = useState<Record<number, boolean>>(() => {
     const v = initial.current.visible;
     return Object.fromEntries(structures.map((s) => [s.index, v[s.index] ?? false]));
@@ -220,6 +240,8 @@ export function AnalysisWindow(props: { onClose: () => void }) {
   const [plotMenu, setPlotMenu] = useState<{ x: number; y: number } | null>(null);
   const [pos, setPos] = useState({ x: Math.max(16, window.innerWidth / 2 - 500), y: 40 });
   const compact = useCompactWindow();
+  const ct = useApp((s) => s.ct);
+  const quantities = useApp((s) => s.quantities);
   const plotCanvas = useRef<HTMLCanvasElement | null>(null);
 
   const selectedVois = structures.map((s) => s.index).filter((i) => checked[i]);
@@ -244,7 +266,7 @@ export function AnalysisWindow(props: { onClose: () => void }) {
     }
     const keys = [primary, ...(effectiveSecondary ? [effectiveSecondary] : []), ...(allScenarios ? scenarioKeys : [])];
     let cancelled = false;
-    fetchDvhSets([...new Set(keys)])
+    fetchDvhSets([...new Set(keys)], doseGrid ? "dose" : "ct")
       .then((s) => !cancelled && setSets(s))
       .catch((err: unknown) => !cancelled && setError(err instanceof Error ? err.message : String(err)));
     if (effectiveSecondary && hasMethod("analysis.compare_units")) {
@@ -255,7 +277,7 @@ export function AnalysisWindow(props: { onClose: () => void }) {
     return () => {
       cancelled = true;
     };
-  }, [primary, effectiveSecondary, allScenarios, scenarioKeys.join("|"), state?.revisions?.workspace.result]);
+  }, [primary, effectiveSecondary, allScenarios, doseGrid, scenarioKeys.join("|"), state?.revisions?.workspace.result]);
 
   // QI table of the primary quantity for the checked structures.
   const refVols = parseRefVols(refVolsText);
@@ -269,6 +291,7 @@ export function AnalysisWindow(props: { onClose: () => void }) {
     request<QiResult>("analysis.qi", {
       quantity: primary,
       names: selectedVois,
+      grid: doseGrid ? "dose" : "ct",
       ...(refVols ? { ref_vols: refVols } : {}),
       ...(refDoses ? { ref_doses: refDoses } : {}),
     })
@@ -283,7 +306,19 @@ export function AnalysisWindow(props: { onClose: () => void }) {
     return () => {
       cancelled = true;
     };
-  }, [primary, selectedVois.join("|"), JSON.stringify(refVols), JSON.stringify(refDoses), state?.revisions?.workspace.result]);
+  }, [primary, doseGrid, selectedVois.join("|"), JSON.stringify(refVols), JSON.stringify(refDoses), state?.revisions?.workspace.result]);
+
+  // The dose grid spacing is known of the quantities the viewer holds; the answers say which grid was used.
+  const storedSpacing = (key: string | null) => {
+    const held = key ? quantities[key] : undefined;
+    return held && ct && !sameGrid(held.grid, ct.grid) ? held.grid.spacing : null;
+  };
+  const gridText = doseGrid
+    ? gridLabel([
+        { role: "Primary", grid: sets.find((s) => s.key === primary)?.grid ?? qi?.grid, spacing: storedSpacing(primary) },
+        ...(effectiveSecondary ? [{ role: "Compare", grid: sets.find((s) => s.key === effectiveSecondary)?.grid, spacing: storedSpacing(effectiveSecondary) }] : []),
+      ])
+    : "";
 
   const colorOf = (index: number, fallback: readonly number[]) => colors[index] ?? fallback;
   const primarySet = sets.find((s) => s.key === primary);
@@ -412,11 +447,24 @@ export function AnalysisWindow(props: { onClose: () => void }) {
                   title="Optional second quantity plotted as dashed DVH curves; incompatible units get a second x axis"
                 />
               </div>
-              {scenarioKeys.length > 0 && (
-                <label className="check" title="Draw the primary quantity's DVH of every uncertainty scenario as a thin curve behind the selected one">
-                  <input type="checkbox" checked={allScenarios} onChange={(e) => setAllScenarios(e.target.checked)} data-testid="analysis-all-scenarios" />
-                  All scenarios
-                </label>
+              <div className="row" style={{ gap: 12 }}>
+                {scenarioKeys.length > 0 && (
+                  <label className="check" title="Draw the primary quantity's DVH of every uncertainty scenario as a thin curve behind the selected one">
+                    <input type="checkbox" checked={allScenarios} onChange={(e) => setAllScenarios(e.target.checked)} data-testid="analysis-all-scenarios" />
+                    All scenarios
+                  </label>
+                )}
+                {state?.has.cst && (
+                  <label className="check" title={DOSE_GRID_ANALYSIS_TOOLTIP}>
+                    <input type="checkbox" checked={doseGrid} onChange={(e) => setDoseGrid(e.target.checked)} data-testid="analysis-dose-grid" />
+                    Dose grid
+                  </label>
+                )}
+              </div>
+              {gridText && (
+                <div className="dim" style={{ whiteSpace: "pre-line" }} data-testid="analysis-grid-label">
+                  {gridText}
+                </div>
               )}
             </fieldset>
             <fieldset className="qt-group ac-structures">

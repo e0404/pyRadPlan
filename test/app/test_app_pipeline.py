@@ -102,7 +102,9 @@ def test_dose_volume_is_on_the_ct_grid_and_cached(tg119_pipeline):
     assert volume["range"][0] >= 0 and volume["range"][1] > 0
 
     session = client.manager.get(client.session)
-    image = session.workspace.result["physical_dose"].values
+    result = session.workspace.result
+    assert sitk.GetArrayFromImage(result["physical_dose"].values).shape == (54, 84, 84)
+    image = result.ct_quantity("physical_dose").values
     np.testing.assert_allclose(volume["data"], sitk.GetArrayFromImage(image), rtol=1e-6)
     assert session.volume("physical_dose")["data"] is session.volume("physical_dose")["data"]
 
@@ -137,7 +139,7 @@ def test_dvh_matches_the_analysis_package(tg119_pipeline):
     assert [c["name"] for c in dvh["curves"]] == ["Core", "OuterTarget", "BODY"]
 
     session = client.manager.get(client.session)
-    dose = sitk.GetArrayFromImage(session.workspace.result["physical_dose"].values)
+    dose = sitk.GetArrayFromImage(session.workspace.result.ct_quantity("physical_dose").values)
     dose = dose.astype(np.float32)
     max_value = None
     for curve in dvh["curves"]:
@@ -296,3 +298,27 @@ def test_the_app_layer_uses_no_qt_threads_or_processes():
                 continue
             for name in names:
                 assert not name.startswith(forbidden), f"{path.name} imports {name}"
+
+
+def test_the_result_grid_setting_changes_only_the_storage(
+    tg119_pipeline, client, coarse_plan, set_result_grid
+):
+    set_result_grid("ct_grid")
+    client.ok("data.load_phantom", {"name": "TG119"})
+    client.ok("plan.set", coarse_plan)
+    client.ok("workflow.generate_stf", {})
+    client.ok("workflow.calc_dose_influence", {})
+    client.ok("workflow.optimize", {"solver": "scipy", "max_iter": 20})
+
+    dose_client, _, _ = tg119_pipeline
+    on_dose_grid = dose_client.manager.get(dose_client.session).workspace.result
+    on_ct_grid = client.manager.get(client.session).workspace.result
+    assert on_dose_grid.grid_mode == "dose_grid" and on_ct_grid.grid_mode == "ct_grid"
+    np.testing.assert_array_equal(on_dose_grid.fluence, on_ct_grid.fluence)
+
+    expected = _arrays(client.ok("view.volume", {"name": "physical_dose"}))["data"]
+    volume = _arrays(dose_client.ok("view.volume", {"name": "physical_dose"}))["data"]
+    np.testing.assert_allclose(volume, expected, rtol=1e-5, atol=1e-6)
+
+    response = client.ok("analysis.dvh", {"names": ["Core"], "grid": "dose"})["result"]
+    assert response["grid"] == "ct"

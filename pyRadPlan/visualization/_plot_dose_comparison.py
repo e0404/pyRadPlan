@@ -12,7 +12,12 @@ from pyRadPlan.cst import StructureSet
 from pyRadPlan.result import PlanResult, QuantityDistribution
 from pyRadPlan.sequencing._bev import beam_label
 from pyRadPlan.stf import SteeringInformation
-from pyRadPlan.visualization._plot_slice import plot_slice, _resolve_view_slices, _validate_inputs
+from pyRadPlan.visualization._plot_slice import (
+    plot_slice,
+    _overlay_on_reference,
+    _resolve_view_slices,
+    _validate_inputs,
+)
 
 
 _DIFF_CMAP = "RdBu_r"
@@ -104,7 +109,13 @@ def _draw_dose_comparison_panels(  # noqa: PLR0913
     title_after: str = "After",
     title_diff: Optional[str] = None,
 ) -> None:
-    """Draw the before/after/difference dose panels into three existing axes."""
+    """Draw the before/after/difference dose panels into three existing axes.
+
+    Doses on another grid than the CT (the dose grid of a result) are resampled onto the CT
+    grid first, so that the slice index and the difference refer to the CT.
+    """
+    before = _overlay_on_reference(before, image_volume, cst)
+    after = _overlay_on_reference(after, image_volume, cst)
     diff_arr = sitk.GetArrayFromImage(after) - sitk.GetArrayFromImage(before)
     diff = sitk.GetImageFromArray(diff_arr)
     diff.CopyInformation(after)

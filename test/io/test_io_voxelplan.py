@@ -1170,6 +1170,37 @@ class TestDose:
         )
         assert np.all(np.abs(peak - expected) <= 2)
 
+    def test_dose_on_its_own_grid(self, importer, ct):
+        own = importer.load_dose("105", ct=ct, grid="own")
+        on_ct = importer.load_dose("105", ct=ct)
+        assert on_ct.GetSize() == ct.cube_hu.GetSize()
+        assert own.GetSize() != ct.cube_hu.GetSize()
+        np.testing.assert_allclose(own.GetSpacing(), (CUBE_RES,) * 3)
+        assert own.GetDirection() == ct.cube_hu.GetDirection()
+
+        def peak_position(image):
+            array = sitk.GetArrayFromImage(image)
+            index = np.array(np.unravel_index(array.argmax(), array.shape))[::-1]
+            return np.array(image.TransformIndexToPhysicalPoint([int(i) for i in index]))
+
+        assert np.max(np.abs(peak_position(own) - peak_position(on_ct))) <= max(
+            ct.cube_hu.GetSpacing()
+        )
+        resampled = sitk.GetArrayFromImage(
+            sitk.Resample(own, on_ct, sitk.Transform(), sitk.sitkLinear, 0.0)
+        )
+        np.testing.assert_allclose(resampled, sitk.GetArrayFromImage(on_ct), atol=1e-5)
+
+    def test_dose_file_on_its_own_grid(self, importer, ct, dataset):
+        path = dataset / "synth105_dc.h5"
+        own = importer.load_dose_file(path, ct=ct, grid="own")
+        assert own.GetSize() == importer.load_dose("105", ct=ct, grid="own").GetSize()
+        assert importer.load_dose_file(path, ct=ct).GetSize() == ct.cube_hu.GetSize()
+
+    def test_dose_grid_is_checked(self, importer, ct):
+        with pytest.raises(ValueError, match="grid must be one of"):
+            importer.load_dose("105", ct=ct, grid="dose")
+
     def test_dose_kinds(self, importer, ct):
         nominal = sitk.GetArrayFromImage(importer.load_dose("105", "dc", ct))
         best = sitk.GetArrayFromImage(importer.load_dose("105", "bc_dc", ct))

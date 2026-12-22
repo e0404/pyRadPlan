@@ -28,12 +28,17 @@ def restore_settings(monkeypatch):
     saved = {
         "gui": settings.gui.model_dump(),
         "base_data_path": settings.base_data_path,
+        "result_grid": settings.result_grid,
     }
-    for name in ("PYRADPLAN_GUI_UI_MODE", "PYRADPLAN_BASE_DATA_PATH"):
-        monkeypatch.delenv(name, raising=False)
+    for name in ("PYRADPLAN_GUI_UI_MODE", "PYRADPLAN_BASE_DATA_PATH", "PYRADPLAN_RESULT_GRID"):
+        # setenv first: delenv of an unset variable registers no undo, so a value written by
+        # settings_set would outlive the test
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
     yield settings
     settings.gui.ui_mode = saved["gui"]["ui_mode"]
     settings.base_data_path = saved["base_data_path"]
+    settings.result_grid = saved["result_grid"]
 
 
 def test_runtime_info(client):
@@ -88,7 +93,15 @@ def test_settings_forms(client, restore_settings):
     assert [s["id"] for s in result["sections"]] == ["general", "xp", "ai", "gui"]
     assert _section(result, "xp")["title"] == "XP (Backend)"
     general = _section(result, "general")["form"]
-    assert [f["name"] for f in general["fields"]] == ["base_data_path", "provided_phantoms_path"]
+    assert [f["name"] for f in general["fields"]] == [
+        "base_data_path",
+        "provided_phantoms_path",
+        "result_grid",
+    ]
+    result_grid = general["fields"][2]
+    assert result_grid["type"] == "choice"
+    assert [c["value"] for c in result_grid["choices"]] == ["dose_grid", "both", "ct_grid"]
+    assert general["values"]["result_grid"] == "dose_grid"
     gui = _section(result, "gui")["form"]
     ui_mode, check_for_updates = gui["fields"]
     assert check_for_updates["name"] == "check_for_updates"
@@ -128,11 +141,57 @@ def test_settings_set_rejects_invalid_values(client, restore_settings):
     assert response["error"]["type"] == "ValueError"
 
 
+def test_result_grid_is_set_through_the_general_section(
+    client, restore_settings, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("PYRADPLAN_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PYRADPLAN_RESULT_GRID", "dose_grid")
+    params = {"section": "general", "values": {"result_grid": "both"}}
+    result = client.ok("app.settings_set", params, session=False)["result"]
+    assert _section(result, "general")["form"]["values"]["result_grid"] == "both"
+    assert restore_settings.result_grid == "both"
+    response = client.call(
+        "app.settings_set",
+        {"section": "general", "values": {"result_grid": "ct"}},
+        session=False,
+    )
+    assert response["error"]["code"] == "invalid"
+    assert restore_settings.result_grid == "both"
+
+
+def test_general_form_explains_the_result_grid(client, restore_settings):
+    form = _section(client.ok("app.settings", session=False)["result"], "general")["form"]
+    assert form["notes"] == [app_settings.GENERAL_HELP["result_grid"]]
+    assert "dose_grid (default)" in form["notes"][0]
+    other = _section(client.ok("app.settings", session=False)["result"], "gui")["form"]
+    assert other["notes"] == []
+
+
+def test_a_locked_result_grid_says_why_in_the_notes(client, restore_settings, monkeypatch):
+    monkeypatch.setattr("pyRadPlan._settings.EXTERNAL_ENV", frozenset({"PYRADPLAN_RESULT_GRID"}))
+    form = _section(client.ok("app.settings", session=False)["result"], "general")["form"]
+    fields = {f["name"]: f for f in form["fields"]}
+    assert fields["result_grid"]["editable"] is False
+    reason = fields["result_grid"]["reason"]
+    assert "PYRADPLAN_RESULT_GRID" in reason
+    assert form["notes"] == [
+        app_settings.GENERAL_HELP["result_grid"],
+        f"Result grid cannot be changed here: {reason}.",
+    ]
+
+
+def test_result_grid_help_is_the_text_of_the_qt_preferences():
+    menus = pytest.importorskip("pyRadPlan.gui.menus._settings")
+    assert menus._GENERAL_HELP["result_grid"] == app_settings.GENERAL_HELP["result_grid"]
+
+
 def test_settings_locked_without_host_paths(client, restore_settings, monkeypatch):
     monkeypatch.setattr(app_settings, "running_in_pyodide", lambda: True)
     result = client.ok("app.settings", session=False)["result"]
-    for field in _section(result, "general")["form"]["fields"]:
-        assert field["editable"] is False and field["reason"]
+    fields = {f["name"]: f for f in _section(result, "general")["form"]["fields"]}
+    for name in ("base_data_path", "provided_phantoms_path"):
+        assert fields[name]["editable"] is False and fields[name]["reason"]
+    assert "editable" not in fields["result_grid"] or fields["result_grid"]["editable"]
     params = {"section": "general", "values": {"base_data_path": "/somewhere"}}
     response = client.call("app.settings_set", params, session=False)
     assert response["error"]["code"] == "locked"

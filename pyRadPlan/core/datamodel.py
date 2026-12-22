@@ -343,6 +343,34 @@ def _feed_value(hasher: Any, value: Any) -> None:
         )
 
 
+def fingerprint_values(*values: Any) -> str:
+    """
+    Content hash of values, with the hashing of :meth:`PyRadPlanBaseModel.fingerprint`.
+
+    Parameters
+    ----------
+    *values
+        Any values :meth:`PyRadPlanBaseModel.fingerprint` can hash: ``None``, booleans, numbers,
+        strings, bytes, enums, paths, dates and times, units, models, dictionaries, lists,
+        tuples, sets, images, sparse matrices, arrays and objects defining
+        ``_fingerprint_content()``. The values are hashed as a tuple, so their order and number
+        matter.
+
+    Returns
+    -------
+    str
+        Hexadecimal digest (128 bit).
+
+    Raises
+    ------
+    TypeError
+        If a value cannot be hashed by content.
+    """
+    hasher = hashlib.blake2b(digest_size=16)
+    _feed_value(hasher, values)
+    return hasher.hexdigest()
+
+
 class PyRadPlanBaseModel(BaseModel):
     """
     Base class for all pyRadPlan data structures.

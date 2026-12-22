@@ -95,7 +95,7 @@ def fluence_optimization(  # noqa: PLR0913
         ``obj_history``, ``num_iter`` and ``result_info`` after optimization.
     scenarios : bool or sequence of int, default False
         Scenarios to also report the optimized quantities for, as
-        ``result.scenario_quantities`` (see :meth:`Dij.compute_result_ct_grid`).
+        ``result.scenario_quantities`` (see :meth:`Dij.compute_result`).
         ``True`` selects every scenario of a dij with several scenarios; by default
         only the nominal scenario is reported.
     initial_fluence : np.ndarray, optional
@@ -105,7 +105,9 @@ def fluence_optimization(  # noqa: PLR0913
     Returns
     -------
     PlanResult
-        Result object containing the requested dose cubes and information.
+        Result object containing the requested dose cubes and information, on the grid(s) of
+        the ``result_grid`` setting: by default the dose grid, with the CT-grid values
+        available from :meth:`~pyRadPlan.result.PlanResult.ct_quantity`.
     """
 
     _ct = validate_ct(ct)
@@ -154,7 +156,7 @@ def fluence_optimization(  # noqa: PLR0913
         if objective_info:
             opt_info["objective_info"] = objective_info
 
-    result = _dij.compute_result_ct_grid(
+    result = _dij.compute_result(
         fluence, num_of_fractions=_pln.result_dose_factor, scenarios=scenarios
     )
     result.info = _summarize_solver_info(result_info)

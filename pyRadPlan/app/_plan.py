@@ -51,17 +51,9 @@ def _machine_name(machine: Any) -> Optional[str]:
 
 
 def _dose_grid_resolution(prop_dose_calc: Mapping[str, Any]) -> Optional[list[float]]:
-    dose_grid = prop_dose_calc.get("dose_grid")
-    if isinstance(dose_grid, Mapping):
-        resolution = dose_grid.get("resolution")
-    else:
-        resolution = getattr(dose_grid, "resolution", None)
-    if isinstance(resolution, Mapping):
-        try:
-            return [float(resolution[axis]) for axis in ("x", "y", "z")]
-        except (KeyError, TypeError, ValueError):
-            return None
-    return None
+    from pyRadPlan.plan import dose_grid_resolution  # noqa: PLC0415
+
+    return dose_grid_resolution(prop_dose_calc.get("dose_grid"))
 
 
 def _bio_model_name(bio_model: Any) -> Optional[str]:
@@ -147,6 +139,7 @@ def _prop_stf(prop_stf: dict, merged: Mapping, summary: Mapping, changes: Mappin
 
 
 def _prop_dose_calc(prop_dose_calc: dict, merged: Mapping) -> dict:
+    current = prop_dose_calc.get("dose_grid")
     if merged.get("engine"):
         if prop_dose_calc.get("engine") != merged["engine"]:
             prop_dose_calc = {"engine": merged["engine"]}
@@ -159,7 +152,15 @@ def _prop_dose_calc(prop_dose_calc: dict, merged: Mapping) -> dict:
         values = _float_list(resolution)
         if len(values) != 3:
             raise ValueError("dose_grid_resolution requires three values (x, y, z) in mm")
-        prop_dose_calc["dose_grid"] = {"resolution": dict(zip(("x", "y", "z"), values))}
+        from pyRadPlan.plan import dose_grid_resolution, is_full_grid  # noqa: PLC0415
+
+        kept = dose_grid_resolution(current) if is_full_grid(current) else None
+        # A grid the plan took from an imported dose stays while its resolution is not edited.
+        # The plan forms show and return the resolution with two decimals.
+        if kept is None or not np.allclose(kept, values, rtol=0.0, atol=0.005 + 1e-9):
+            prop_dose_calc["dose_grid"] = {"resolution": dict(zip(("x", "y", "z"), values))}
+        else:
+            prop_dose_calc["dose_grid"] = current
     return prop_dose_calc
 
 

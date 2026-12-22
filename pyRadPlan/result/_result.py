@@ -4,8 +4,10 @@ Module for handling the result of a treatment plan computation.
 Defines a result pydantic model and factories.
 """
 
+from collections import OrderedDict
 from collections.abc import Mapping
-from typing import List, Any, Optional, Union, Dict
+import threading
+from typing import List, Any, Optional, Union, Dict, ClassVar, Literal
 from typing_extensions import Self
 import numpy as np
 import logging
@@ -13,17 +15,19 @@ import re
 
 from pydantic import (
     Field,
+    PrivateAttr,
     model_validator,
     field_serializer,
     field_validator,
     SerializationInfo,
+    SerializerFunctionWrapHandler,
     ValidationInfo,
 )
 from pydantic.alias_generators import to_camel, to_snake
 import SimpleITK as sitk
 
 from pyRadPlan.result._quantity_distribution import QuantityDistribution
-from pyRadPlan.core import PyRadPlanBaseModel
+from pyRadPlan.core import Grid, PyRadPlanBaseModel, grid_of_image, same_grid
 from pyRadPlan.core.xp_utils import to_numpy
 from pyRadPlan.result._sequence import Sequence
 from pyRadPlan.result._matrad_sequence import sequence_to_matrad
@@ -31,6 +35,11 @@ from pyRadPlan.result._matrad_sequence import sequence_to_matrad
 logger = logging.getLogger(__name__)
 
 _CONTAINERS = ("quantities", "beam_quantities", "scenario_quantities")
+#: The copies of the containers on the CT grid, kept for ``result_grid="both"``.
+_CT_CONTAINERS = tuple(f"ct_{name}" for name in _CONTAINERS)
+_CT_FOR = dict(zip(_CONTAINERS, _CT_CONTAINERS))
+#: Guards the caches of the on-demand CT-grid quantities (they may be read from several threads).
+_CT_CACHE_LOCK = threading.RLock()
 
 #: matRad result fields whose name does not follow from the camelCase conversion.
 _MATRAD_QUANTITY_NAMES = {
@@ -143,6 +152,23 @@ class PlanResult(PyRadPlanBaseModel):
         The labels of the scenarios of ``scenario_quantities``, by flat scenario index.
     sequence : Sequence
         The sequencing information.
+    ct_grid : Grid, optional
+        The grid of the CT the result belongs to. Set when the result is created from a
+        :class:`~pyRadPlan.dij.Dij`; ``None`` if unknown, e.g. for imported results, whose stored
+        quantities are then taken to lie on the CT grid.
+    ct_quantities, ct_beam_quantities, ct_scenario_quantities : dict
+        Copies of the three containers above on the CT grid. Only filled for a result created
+        with ``result_grid="both"``; otherwise the CT-grid values are computed on demand by
+        :meth:`ct_quantity`.
+
+    Notes
+    -----
+    ``quantities``, ``beam_quantities`` and ``scenario_quantities`` hold the *stored*
+    quantities, which all lie on one grid (:attr:`grid`). Results created from a dose influence
+    matrix store them on the grid of the dose calculation by default (the ``result_grid``
+    setting, see :attr:`pyRadPlan.PyRadPlanSettings.result_grid`), which is far smaller than the
+    CT grid. :meth:`ct_quantity` gives the CT-grid values of any component, whatever the layout
+    of the result.
 
     Methods
     -------
@@ -152,6 +178,10 @@ class PlanResult(PyRadPlanBaseModel):
         Returns the list of stored beam quantities.
     stored_scenario_quantities : List[str]
         Returns the list of stored per-scenario quantities.
+    ct_quantity(name, beam=None, scenario=None) -> QuantityDistribution
+        A component on the CT grid, resampled on demand.
+    to_grid(grid=None) -> PlanResult
+        A copy with all components on one grid, by default the CT grid.
     add_quantity(key: str, value: Union[dict, QuantityDistribution], **kwargs) -> None
         Adds or updates one quantity entry
     add_beam_quantity(key: str, value: Union[list[dict], list[QuantityDistribution]], **kwargs) -> None
@@ -167,6 +197,13 @@ class PlanResult(PyRadPlanBaseModel):
     )
     scenario_labels: Optional[tuple[str, ...]] = None
 
+    ct_grid: Optional[Grid] = None
+    ct_quantities: Dict[str, QuantityDistribution] = Field(default_factory=dict)
+    ct_beam_quantities: Dict[str, List[QuantityDistribution]] = Field(default_factory=dict)
+    ct_scenario_quantities: Dict[str, List[Optional[QuantityDistribution]]] = Field(
+        default_factory=dict
+    )
+
     # "w" is matRad's name for the beamlet weights.
     fluence: Optional[np.ndarray] = Field(default=None, alias="w")
     mu: Optional[np.ndarray] = Field(default=None, alias="MU")
@@ -175,6 +212,11 @@ class PlanResult(PyRadPlanBaseModel):
     used_optimizer: Union[str, dict[str, Any]] = Field(default="")
 
     sequence: Optional[Sequence] = Field(default=None, alias="sequencing")
+
+    #: Memory the CT-grid quantities computed on demand may occupy per result (the newest one is
+    #: always kept); the least recently used ones are dropped beyond it.
+    ct_cache_bytes: ClassVar[int] = 1 << 30
+    _ct_cache: "OrderedDict[tuple, tuple]" = PrivateAttr(default_factory=OrderedDict)
 
     @field_validator("fluence", "mu", mode="before")
     @classmethod
@@ -223,6 +265,206 @@ class PlanResult(PyRadPlanBaseModel):
     def scenario(self) -> BeamAccessor:
         """Per-scenario quantities, accessible as ``result.scenario.physical_dose[i]``."""
         return BeamAccessor(self.scenario_quantities)
+
+    def _stored_images(self) -> list[sitk.Image]:
+        """Return the images of all stored quantities (those of the ``ct_*`` copies excluded)."""
+        return [
+            entry.values
+            for container in _CONTAINERS
+            for value in getattr(self, container).values()
+            for entry in (value if isinstance(value, list) else [value])
+            if entry is not None
+        ]
+
+    @property
+    def grid(self) -> Optional[Grid]:
+        """The grid the stored quantities lie on (``None`` for a result without quantities)."""
+        images = self._stored_images()
+        return grid_of_image(images[0]) if images else None
+
+    def is_on_grid(self, grid: Union[Grid, sitk.Image]) -> bool:
+        """Whether the stored quantities lie on *grid* (a result without quantities does)."""
+        images = self._stored_images()
+        return not images or same_grid(images[0], grid)
+
+    @property
+    def is_on_ct_grid(self) -> bool:
+        """
+        Whether the stored quantities lie on the CT grid.
+
+        ``True`` as well if the CT grid is unknown (:attr:`ct_grid` is ``None``), as for imported
+        results, and for a result without quantities.
+        """
+        return self.ct_grid is None or self.is_on_grid(self.ct_grid)
+
+    @property
+    def grid_mode(self) -> Literal["dose_grid", "both", "ct_grid"]:
+        """
+        How the quantities are stored, in the terms of the ``result_grid`` setting.
+
+        ``"ct_grid"`` if the stored quantities lie on the CT grid, ``"both"`` if copies on the
+        CT grid are kept next to them, else ``"dose_grid"``.
+        """
+        if self.is_on_ct_grid:
+            return "ct_grid"
+        if any(getattr(self, name) for name in _CT_CONTAINERS):
+            return "both"
+        return "dose_grid"
+
+    def _component(
+        self, name: str, beam: Optional[int], scenario: Optional[int]
+    ) -> tuple[str, Optional[int], Any]:
+        """Container name, index and stored component (``None``: scenario not computed)."""
+        if beam is not None and scenario is not None:
+            raise ValueError("Give either a beam or a scenario, not both.")
+        container, index = "quantities", None
+        if beam is not None:
+            container, index = "beam_quantities", int(beam)
+        elif scenario is not None:
+            container, index = "scenario_quantities", int(scenario)
+        stored = getattr(self, container)
+        if name not in stored:
+            raise KeyError(f"The result holds no {container} entry '{name}'.")
+        if index is None:
+            return container, None, stored[name]
+        entries = stored[name]
+        if not -len(entries) <= index < len(entries):
+            raise IndexError(f"'{name}' holds {len(entries)} entries, there is no index {index}.")
+        index %= len(entries)
+        return container, index, entries[index]
+
+    def ct_quantity(
+        self, name: str, *, beam: Optional[int] = None, scenario: Optional[int] = None
+    ) -> Optional[QuantityDistribution]:
+        """
+        Return a quantity (or its per-beam or per-scenario entry) on the CT grid.
+
+        Without arguments besides *name*, the whole-volume quantity; *beam* selects the entry of
+        a per-beam quantity, *scenario* that of a per-scenario quantity. If the stored
+        quantities lie on the CT grid (:attr:`is_on_ct_grid`) the stored distribution itself is
+        returned. Otherwise it is the copy kept with ``result_grid="both"``, or else resampled
+        from the stored grid on demand (linear interpolation, zero outside the stored grid, as
+        :meth:`QuantityDistribution.resample_to_grid`). Resampled distributions are cached on
+        the result, at most :attr:`ct_cache_bytes` of them (the least recently used are
+        dropped), and the stored quantities are never replaced.
+
+        Parameters
+        ----------
+        name : str
+            Name of the quantity, e.g. ``"physical_dose"``.
+        beam : int, optional
+            Index of the beam of a per-beam quantity.
+        scenario : int, optional
+            Index of the scenario slot of a per-scenario quantity.
+
+        Returns
+        -------
+        QuantityDistribution or None
+            The component on the CT grid; ``None`` for a scenario slot that was not computed.
+
+        Raises
+        ------
+        KeyError
+            If the result holds no such quantity.
+        IndexError
+            If *beam* or *scenario* is out of range.
+        """
+        container, index, stored = self._component(name, beam, scenario)
+        return self._on_ct_grid(container, name, index, stored, cache=True)
+
+    def _on_ct_grid(
+        self,
+        container: str,
+        name: str,
+        index: Optional[int],
+        stored: Optional[QuantityDistribution],
+        *,
+        cache: bool,
+    ) -> Optional[QuantityDistribution]:
+        if stored is None or self.is_on_ct_grid:
+            return stored
+        copy = getattr(self, _CT_FOR[container]).get(name)
+        if index is not None and copy is not None:
+            copy = copy[index] if index < len(copy) else None
+        if copy is not None:
+            return copy
+        return self._resampled((container, name, index), stored, cache)
+
+    def _resampled(
+        self, key: tuple, stored: QuantityDistribution, cache: bool
+    ) -> QuantityDistribution:
+        """Resample *stored* onto the CT grid, from the cache of the result if still valid."""
+        ct_grid = self.ct_grid
+        with _CT_CACHE_LOCK:
+            hit = self._ct_cache.get(key)
+            if hit is not None and hit[0] is stored.values and hit[1] is ct_grid:
+                self._ct_cache.move_to_end(key)
+                return hit[2]
+        resampled = stored.resample_to_grid(ct_grid)
+        if cache:
+            with _CT_CACHE_LOCK:
+                self._ct_cache[key] = (stored.values, ct_grid, resampled)
+                self._ct_cache.move_to_end(key)
+                self._trim_ct_cache()
+        return resampled
+
+    def _trim_ct_cache(self) -> None:
+        """Drop the least recently used CT-grid quantities beyond :attr:`ct_cache_bytes`."""
+        cache = self._ct_cache
+
+        def size(distribution: QuantityDistribution) -> int:
+            return sitk.GetArrayViewFromImage(distribution.values).nbytes
+
+        total = sum(size(entry[2]) for entry in cache.values())
+        while len(cache) > 1 and total > self.ct_cache_bytes:
+            _, (_, _, dropped) = cache.popitem(last=False)
+            total -= size(dropped)
+
+    def to_grid(self, grid: Optional[Grid] = None) -> Self:
+        """
+        Return a copy of the result with all quantities on one grid.
+
+        Parameters
+        ----------
+        grid : Grid, optional
+            The grid to resample onto (linear interpolation, zero outside the stored grid).
+            Defaults to the CT grid, for which the copies of ``result_grid="both"`` are used
+            where present.
+
+        Returns
+        -------
+        PlanResult
+            A shallow copy that shares the images already on *grid* and holds new ones for the
+            others. Nothing is cached on this result, and the copy holds no ``ct_*`` copies.
+
+        Raises
+        ------
+        ValueError
+            If no grid is given and the CT grid of the result is unknown.
+        """
+        ct_target = grid is None or (self.ct_grid is not None and same_grid(grid, self.ct_grid))
+        target = self.ct_grid if grid is None else grid
+        if target is None:
+            raise ValueError("The CT grid of the result is unknown; pass the grid to resample to.")
+
+        def convert(container: str, name: str, index: Optional[int], entry: Any) -> Any:
+            if entry is None or same_grid(entry.values, target):
+                return entry
+            if ct_target:
+                return self._on_ct_grid(container, name, index, entry, cache=False)
+            return entry.resample_to_grid(target)
+
+        update: dict[str, Any] = {name: {} for name in _CT_CONTAINERS}
+        update["quantities"] = {
+            name: convert("quantities", name, None, entry)
+            for name, entry in self.quantities.items()
+        }
+        for container in ("beam_quantities", "scenario_quantities"):
+            update[container] = {
+                name: [convert(container, name, i, entry) for i, entry in enumerate(entries)]
+                for name, entries in getattr(self, container).items()
+            }
+        return self.model_copy(update=update)
 
     @classmethod
     def _static_keys(cls) -> set[str]:
@@ -369,6 +611,7 @@ class PlanResult(PyRadPlanBaseModel):
                 distributions += [(name, entry) for entry in entries if entry is not None]
 
         self._check_common_grid(distributions)
+        self._check_ct_copies()
 
         beam_counts = {name: len(v) for name, v in self.beam_quantities.items()}
         if len(set(beam_counts.values())) > 1:
@@ -387,6 +630,32 @@ class PlanResult(PyRadPlanBaseModel):
                     f"{num_scenarios} scenarios."
                 )
         return self
+
+    def _check_ct_copies(self) -> None:
+        """Check that the CT-grid copies mirror the stored quantities and lie on the CT grid."""
+        copies: list[tuple[str, QuantityDistribution]] = []
+        for container, ct_container in _CT_FOR.items():
+            stored = getattr(self, container)
+            for name, value in getattr(self, ct_container).items():
+                if name not in stored:
+                    raise ValueError(f"{ct_container} holds '{name}', which {container} does not.")
+                if isinstance(value, list) and len(value) != len(stored[name]):
+                    raise ValueError(
+                        f"{ct_container}['{name}'] holds {len(value)} entries, "
+                        f"{container}['{name}'] {len(stored[name])}."
+                    )
+                copies += [
+                    (name, entry)
+                    for entry in (value if isinstance(value, list) else [value])
+                    if entry is not None
+                ]
+        self._check_common_grid(copies)
+        if (
+            copies
+            and self.ct_grid is not None
+            and not same_grid(copies[0][1].values, self.ct_grid)
+        ):
+            raise ValueError("The quantities on the CT grid do not lie on ct_grid.")
 
     @staticmethod
     def _check_common_grid(distributions: list[tuple[str, QuantityDistribution]]) -> None:
@@ -444,6 +713,8 @@ class PlanResult(PyRadPlanBaseModel):
             else:
                 entries[key] = previous
             raise
+        # The copy on the CT grid belonged to the replaced quantity
+        getattr(self, _CT_FOR[container]).pop(key, None)
 
     @classmethod
     def from_matrad(
@@ -470,6 +741,7 @@ class PlanResult(PyRadPlanBaseModel):
             return data
         result = cls.model_validate(data, context={"from_matRad": True})
         if reference_image is not None and reference_image.GetDimension() == 3:
+            placed = False
             for container in _CONTAINERS:
                 for value in getattr(result, container).values():
                     for entry in value if isinstance(value, list) else [value]:
@@ -477,6 +749,9 @@ class PlanResult(PyRadPlanBaseModel):
                             entry.values.GetSize() == reference_image.GetSize()
                         ):
                             entry.values.CopyInformation(reference_image)
+                            placed = True
+            if placed:
+                result.ct_grid = Grid.from_sitk_image(reference_image)
         return result
 
     def model_copy(self, *, update: Optional[Mapping[str, Any]] = None, deep: bool = False):
@@ -487,7 +762,7 @@ class PlanResult(PyRadPlanBaseModel):
         copy = super().model_copy(update=update, deep=deep)
         if deep:
             return copy
-        for name in (*_CONTAINERS, "info"):
+        for name in (*_CONTAINERS, *_CT_CONTAINERS, "info"):
             if update is not None and name in update:
                 continue
             entries = {
@@ -496,6 +771,32 @@ class PlanResult(PyRadPlanBaseModel):
             }
             copy.__dict__[name] = entries
         return copy
+
+    def __deepcopy__(self, memo: Optional[dict] = None) -> Self:
+        # The cache holds derived images only, the copy computes them again when needed.
+        memo = {} if memo is None else memo
+        memo[id(self._ct_cache)] = OrderedDict()
+        return super().__deepcopy__(memo)
+
+    def __getstate__(self) -> dict[str, Any]:
+        state = super().__getstate__()
+        private = state.get("__pydantic_private__")
+        if private:
+            state["__pydantic_private__"] = {**private, "_ct_cache": OrderedDict()}
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        super().__setstate__(state)
+        # A result pickled before the CT-grid fields existed lacks them
+        values = self.__dict__
+        values.setdefault("ct_grid", None)
+        for name in _CT_CONTAINERS:
+            values.setdefault(name, {})
+        private = self.__pydantic_private__
+        if private is None or "_ct_cache" not in private:
+            object.__setattr__(
+                self, "__pydantic_private__", {**(private or {}), "_ct_cache": OrderedDict()}
+            )
 
     def __getattr__(self, item):
         # Stored quantities are reachable as attributes (result.physical_dose).
@@ -656,17 +957,30 @@ class PlanResult(PyRadPlanBaseModel):
             return None
         return v
 
-    @field_serializer("scenario_quantities", "scenario_labels")
-    def custom_scenario_serializer(self, v: Any, info: SerializationInfo) -> Any:
-        """Leave out the per-scenario results for matRad, whose layout differs."""
+    @field_serializer(
+        "scenario_quantities",
+        "scenario_labels",
+        "ct_grid",
+        "ct_quantities",
+        "ct_beam_quantities",
+        "ct_scenario_quantities",
+        mode="wrap",
+    )
+    def custom_scenario_serializer(
+        self, v: Any, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+    ) -> Any:
+        """Leave out what matRad has no counterpart for: per-scenario and CT-grid copies."""
         context = info.context
         if context and context.get("matRad") == "mat-file":
             return None
-        return v
+        return handler(v)
 
-    def to_matrad(self, context: str = "mat-file", stf: Any = None) -> Any:
+    def to_matrad(self, context: str = "mat-file", stf: Any = None, grid: Any = None) -> Any:
         """
         Convert the PlanResult object to a dictionary format for matRad.
+
+        matRad's cubes carry no geometry and are read on the CT grid, so quantities stored on
+        another grid (the dose grid) are resampled onto the CT grid first.
 
         Parameters
         ----------
@@ -676,13 +990,25 @@ class PlanResult(PyRadPlanBaseModel):
             The steering information the delivery sequence is planned on. matRad's
             ``sequencing`` and ``apertureInfo`` hold data derived from the beamlets (shape
             masks, beamlet index maps, leaf travel limits), which is only written with it.
+        grid : Grid, optional
+            The grid to write the cubes on, usually that of the CT the result is exported with.
+            Defaults to :attr:`ct_grid`; without either, the cubes are written as stored.
 
         Returns
         -------
         Any
             The serialized dictionary representation of the PlanResult object.
         """
-        export = super().to_matrad(context=context)
+        target = self.ct_grid if grid is None else grid
+        source = self
+        if context == "mat-file" and self.scenario_quantities:
+            # Not exported (see custom_scenario_serializer), so not worth resampling
+            source = self.model_copy(update={"scenario_quantities": {}, "scenario_labels": None})
+        if target is not None and not source.is_on_grid(target):
+            source = source.to_grid(target)
+        export = PyRadPlanBaseModel.to_matrad(source, context=context)
+        for key in ("ctGrid", "ctQuantities", "ctBeamQuantities", "ctScenarioQuantities"):
+            export.pop(key, None)
         export.pop("sequencing", None)
         if self.sequence is not None and self.sequence.model_fields_set:
             export.update(sequence_to_matrad(self.sequence, stf))
