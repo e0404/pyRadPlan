@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import SimpleITK as sitk
 from voxelplan_synthetic import (
+    CUBE_RES,
     write_dataset,
     write_dij_only_plan,
     write_dose_pair,
@@ -32,9 +33,11 @@ from pyRadPlan.app._io import (
     voxelplan_file_choice,
 )
 from pyRadPlan.app._results import loaded_results
+from pyRadPlan.core import grid_of_image
 from pyRadPlan.ct import validate_ct
 from pyRadPlan.io._factory import detect_format
 from pyRadPlan.io.voxelplan import VoxelplanImporter
+from pyRadPlan.plan import is_full_grid
 
 DICOM_DIR = Path(__file__).parents[1] / "data" / "dicom"
 
@@ -398,8 +401,89 @@ class TestImport:
         )
         assert list(session.workspace.results) == ["current", "synth105_dc", "synth105_bc_dc"]
         assert session.workspace.active_result == "current"
-        dose = session.workspace.results["synth105_dc"]["physical_dose"].values
-        assert dose.GetSize() == session.workspace.ct.cube_hu.GetSize()
+        ct_grid = grid_of_image(session.workspace.ct.cube_hu)
+        result = session.workspace.results["synth105_dc"]
+        assert result.ct_grid == ct_grid and not result.is_on_ct_grid
+        assert result["physical_dose"].values.GetSize() != ct_grid.dimensions
+        on_ct = result.ct_quantity("physical_dose").values
+        assert on_ct.GetSize() == session.workspace.ct.cube_hu.GetSize()
+
+    def test_doses_can_be_resampled_onto_the_ct_grid(self, session, dataset):
+        _import(
+            session,
+            dataset,
+            plan="105",
+            load_plan=True,
+            own_grid=False,
+            doses=[str(dataset / "synth105_dc.h5")],
+        )
+        result = session.workspace.results["synth105_dc"]
+        assert result.is_on_ct_grid
+        assert result["physical_dose"].values.GetSize() == session.workspace.ct.cube_hu.GetSize()
+
+    def test_the_dose_grid_of_the_plan_is_left_alone_by_default(self, session, dataset):
+        _import(
+            session,
+            dataset,
+            plan="105",
+            structures="auto",
+            load_plan=True,
+            doses=[str(dataset / "synth105_dc.h5")],
+        )
+        assert session.workspace.pln.prop_dose_calc.get("dose_grid") != {
+            "resolution": {"x": CUBE_RES, "y": CUBE_RES, "z": CUBE_RES}
+        }
+
+    def test_the_resolution_of_a_dose_is_taken_if_its_grid_leaves_the_ct(self, session, dataset):
+        messages = _import(
+            session,
+            dataset,
+            plan="105",
+            structures="auto",
+            load_plan=True,
+            adopt_dose_grid=True,
+            doses=[str(dataset / "synth105_dc.h5")],
+        )
+        assert session.workspace.pln.prop_dose_calc["dose_grid"] == {
+            "resolution": {"x": CUBE_RES, "y": CUBE_RES, "z": CUBE_RES}
+        }
+        assert any("Only the voxel size" in m and "reaches beyond the CT" in m for m in messages)
+
+    def test_a_dose_on_the_ct_grid_leaves_the_dose_grid_of_the_plan(self, session, dataset):
+        messages = _import(
+            session,
+            dataset,
+            plan="105",
+            structures="auto",
+            load_plan=True,
+            own_grid=False,
+            adopt_dose_grid=True,
+            doses=[str(dataset / "synth105_dc.h5")],
+        )
+        assert not any("dose grid" in m for m in messages)
+        assert not is_full_grid(session.workspace.pln.prop_dose_calc.get("dose_grid"))
+        assert session.workspace.pln.prop_dose_calc.get("dose_grid") != {
+            "resolution": {"x": CUBE_RES, "y": CUBE_RES, "z": CUBE_RES}
+        }
+
+    def test_the_dose_grid_is_not_taken_with_the_dose_influence_matrix(self, session, dij_only):
+        warnings.simplefilter("ignore")
+        messages = _import(
+            session,
+            dij_only,
+            plan="111",
+            load_plan=True,
+            load_dij=True,
+            adopt_dose_grid=True,
+            doses=[str(dij_only / "synth105_dc.h5")],
+        )
+        assert any(
+            "influence matrix imported with the plan is on the CT grid" in m for m in messages
+        )
+        assert session.workspace.has("dij")
+        assert session.workspace.pln.prop_dose_calc.get("dose_grid") != {
+            "resolution": {"x": CUBE_RES, "y": CUBE_RES, "z": CUBE_RES}
+        }
 
     def test_doses_without_plan_import(self, session, dataset):
         _import(
@@ -888,8 +972,10 @@ class TestKeepCt:
         assert messages == [] and ws.ct is ct
         assert list(ws.results) == ["synth105_dc"]
         assert not ws.has("cst") and not ws.has("stf")
-        dose = ws.results["synth105_dc"]["physical_dose"].values
-        assert dose.GetSize() == ct.cube_hu.GetSize()
+        result = ws.results["synth105_dc"]
+        assert result.ct_grid == grid_of_image(ct.cube_hu)
+        assert result["physical_dose"].values.GetSize() == (8, 8, 5)
+        assert result.ct_quantity("physical_dose").values.GetSize() == ct.cube_hu.GetSize()
 
     def test_the_selected_series_places_the_files_and_defines_the_grid(self, session, tmp_path):
         folder = write_dataset(tmp_path)

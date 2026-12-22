@@ -72,7 +72,9 @@ def calculate_machine_scale(machine, ct_dim, ct_resolution, num_of_ct_scen):
 
 def central_axis_peak(result, ct, stf):
     # TODO: adjust to central axis
-    return float(np.max(sitk.GetArrayViewFromImage(result.physical_dose.values)))
+    # on the CT grid, so that the calibration does not depend on the grid the result is stored on
+    dose = result.ct_quantity("physical_dose").values  # the view below does not own the pixels
+    return float(np.max(sitk.GetArrayViewFromImage(dose)))
 
 
 def build_water_phantom(ct_dim, ct_resolution):  # , num_of_ct_scen):

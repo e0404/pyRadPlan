@@ -95,7 +95,7 @@ after it was computed (same rule as the Qt `WorkflowWidget`).
 | `workflow.calc_dose_influence` | – | `SessionState` |
 | `workflow.optimize` | `{solver?, max_iter?}` | `SessionState` |
 | `workflow.run_all` | – | `SessionState` |
-| `view.volume` | `{name}` with `name = "ct"` or a quantity from `quantities` | `Volume` |
+| `view.volume` | `{name, grid?}` with `name = "ct"` or a quantity from `quantities` | `Volume` |
 | `view.structure_masks` | `{names?}` | `{grid, masks: [{name, color, data: {$array uint8}}]}` |
 | `analysis.dvh` | `{quantity?}` | `{quantity, unit, curves: [{name, color, dose: {$array}, volume: {$array}}]}` |
 
@@ -115,8 +115,11 @@ bixel_width, iso_center: [x,y,z] | null, dose_grid_resolution: [x,y,z] | null, e
 ```
 
 Array axis order is `(z, y, x)` (the order of `sitk.GetArrayFromImage`); `spacing` / `origin` are
-`(x, y, z)` in mm, LPS. Result quantities are delivered resampled on the CT grid so every volume of
-a session shares one grid; the frontend never resamples.
+`(x, y, z)` in mm, LPS. By default (`grid: "ct"`) result quantities are delivered resampled on the
+CT grid, so every volume of a session shares one grid. With `grid: "stored"` (amendment 38) a
+quantity is delivered on the grid it is stored on, and `grid` says which: the frontend maps the
+volumes of different grids onto each other (the viewer, nearest neighbor or trilinear, see
+`web/docs/renderer.md`), it never resamples a cube.
 
 ## Amendments
 
@@ -419,7 +422,7 @@ default is `"total"` (`parity.md`, ambiguity 1); the web profile adopts it once 
 |---|---|---|---|
 | `data.load_file` (extended) | long | `{filename, data, kind?: "auto", name?}` | `SessionState`. Accepts `.mat`, `.npz`, `.h5`, `.hdf5` (amendment 27), `.pkl`, `.pickle` (pickles not in the browser: `PreconditionError(code="not_available")`). A file with a CT replaces all results (a workspace pickle restores all of its results and the active name; older files with `saved_result_tags` are migrated); without a CT a loaded plan result replaces only the active result and a loaded dose is added as a further result (amendment 26). The `kind`s `"ct_new"`, `"ct_replace"`, `"structures"`, `"dose"` are reserved for image files and fail with `PreconditionError(code="not_available")` without image IO; `name?` names the result of a `"dose"` import (default: the file stem) |
 | `data.load_dij` | long | `{filename, data}` | `SessionState`; merges `stf` + `dij` from the file (`.pkl` not in the browser); `PreconditionError(code="no_dij")` when it holds none |
-| `export.save` | long | `{object, format, quantities?: string[], structure_format?: "rtstruct" \| "seg" \| "layers", basename?}` | `FileResult`. `quantities` (component keys of any result) for `object: "result"`, default the full quantities of all results. Workspace files (HDF5, pickle) store all results and the active name |
+| `export.save` | long | `{object, format, quantities?: string[], structure_format?: "rtstruct" \| "seg" \| "layers", dose_grid?: boolean = true, basename?}` | `FileResult`. `quantities` (component keys of any result) for `object: "result"`, default the full quantities of all results; `dose_grid` (amendment 39, `object: "result"` only) writes them on the grid they are stored on (true) or resampled onto the CT grid (false). Workspace files (HDF5, pickle) store all results and the active name |
 
 Pending plan-form edits are resolved by the frontend before calling `export.save` (Qt asks for
 Save Plan and Save Workspace).
@@ -539,7 +542,7 @@ doses) is kept. A recalculation keeps nothing of the previous doses of the activ
 
 | Method | Cost | Params | Result |
 |---|---|---|---|
-| `view.volume` (extended) | read | `{name, phase?, encoding?: "float32" \| "auto"}` | v0 `Volume`; `name` may be any component key; `"auto"` sends the CT as int16 when all values are integral and within int16 (else float32); default `"float32"` (v0) |
+| `view.volume` (extended) | read | `{name, phase?, encoding?: "float32" \| "auto", grid?: "ct" \| "stored"}` | v0 `Volume`; `name` may be any component key; `"auto"` sends the CT as int16 when all values are integral and within int16 (else float32); default `"float32"` (v0). `grid` (amendment 38) `"ct"` (default, v0) resamples a result quantity onto the CT grid; `"stored"` sends it on the grid it is stored on, with that grid in `grid` (the CT, and a quantity stored on the CT grid, always have the CT grid); any other value is a `ValueError` |
 | `view.structure_masks` (extended) | read | `{names?: (string \| number)[], encoding?: "uint8" \| "bits" \| "crops"}` | every mask entry carries `index` (the structure's position). `"uint8"`: v0 plus `index`. `"bits"`: `{grid, encoding: "bits", planes: ArrayRef[], masks: [{name, index, color, plane, bit, num_voxels, bbox}]}`, each plane a `(z, y, x)` uint8 / uint16 / uint32 volume holding up to 32 structures, bit `bit` of plane `plane` set inside the structure. `"crops"`: `{grid, encoding: "crops", masks: [{name, index, color, num_voxels, bbox: [z0, y0, x0, z1, y1, x1] \| null, data: ArrayRef \| null}]}`, the uint8 crop of shape `(z1-z0, y1-y0, x1-x0)` (ends exclusive) |
 | `view.beams` | read | `{draft?: {gantry_angles, couch_angles, iso_center?}}` | `{source: "stf" \| "plan" \| null, iso_centers: Vec3[], beams: [{index, name, label, gantry, couch, iso_center, source_direction, orbit_u?, orbit_w?, orbit_axis?, pending}]}` |
 | `view.sequence` (amendment 30) | read | `{}` | `SequenceView` (below); `PreconditionError(code="no_sequence")` while `sequencing.sequenced` is false |
@@ -557,8 +560,8 @@ renderer maps LPS to voxels with the CT direction matrix.
 
 | Method | Cost | Params | Result |
 |---|---|---|---|
-| `analysis.dvh` (extended) | read | v0 params (`names` may hold positions) + `{keys?: string[], range?: "shared" \| "per_structure"}` | without `keys`: v0 shape + `label`, `unit_info: {symbol, dimensionless}`. With `keys`: `{sets: [{key, label, unit, unit_info, curves: DvhCurve[]}]}` (one set per key; empty structures omitted); every curve carries `index`, the structure's position. `range: "per_structure"` bins each structure from 0 to 1.05 × its own maximum (`DVH.compute`, Qt); default `"shared"` (v0). The analysis window sends `num_points: 1000, range: "per_structure"`; "All scenarios" sends every scenario key of the primary group |
-| `analysis.qi` | read | `{quantity, names?: (string \| number)[], ref_vols?: number[], ref_doses?: number[]}` | `{quantity, label, unit, unit_symbol, ref_vols, ref_doses, metrics: [{id, label, kind: "mean" \| "std" \| "max" \| "min" \| "dx" \| "vx", parameter?, unit}], rows: [{name, index, color, values: Record<string, number \| null>}]}`. Defaults: `DEFAULT_REF_VOLS` (2, 5, 50, 95, 98); `ref_doses` from `QICollection.default_ref_doses` over the full quantity; invalid lists fall back to the defaults (Qt); metric labels from `format_metric_label` ("D98 [Gy]") |
+| `analysis.dvh` (extended) | read | v0 params (`names` may hold positions) + `{keys?: string[], range?: "shared" \| "per_structure", grid?: "ct" \| "dose"}` | without `keys`: v0 shape + `label`, `unit_info: {symbol, dimensionless}`. With `keys`: `{sets: [{key, label, unit, unit_info, curves: DvhCurve[]}]}` (one set per key; empty structures omitted); every curve carries `index`, the structure's position. `range: "per_structure"` bins each structure from 0 to 1.05 × its own maximum (`DVH.compute`, Qt); default `"shared"` (v0). The analysis window sends `num_points: 1000, range: "per_structure"`; "All scenarios" sends every scenario key of the primary group. `grid` (amendment 37) is the grid the DVHs are computed on; the response (v0 shape, and every set) carries the `grid` used |
+| `analysis.qi` | read | `{quantity, names?: (string \| number)[], ref_vols?: number[], ref_doses?: number[], grid?: "ct" \| "dose"}` | `{quantity, grid, label, unit, unit_symbol, ref_vols, ref_doses, metrics: [{id, label, kind: "mean" \| "std" \| "max" \| "min" \| "dx" \| "vx", parameter?, unit}], rows: [{name, index, color, values: Record<string, number \| null>}]}`. Defaults: `DEFAULT_REF_VOLS` (2, 5, 50, 95, 98); `ref_doses` from `QICollection.default_ref_doses` over the full quantity; invalid lists fall back to the defaults (Qt); metric labels from `format_metric_label` ("D98 [Gy]") |
 | `analysis.compare_units` | read | `{a, b}` (component keys) | `{shareable: boolean, scale: number \| null}` (`pyRadPlan/analysis/_units.compare_units`): shareable units share one axis scaled by `scale`, else a second x axis |
 | `analysis.gamma` (amendment 31) | read (seconds) | `GammaParams` (below) | `GammaAnalysis` (below): gamma index of two component keys on the CT grid (`pyRadPlan.analysis.gamma_index`), per region pass rate, mean / max gamma and histogram; `ValueError` for invalid criteria, `KeyError` for an unknown key |
 
@@ -922,7 +925,7 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
     | Method | Cost | Params | Result |
     |---|---|---|---|
     | `data.scan_dicom` | long | `{files: [{name, data}]}` (`name` may carry a relative path; files are stored flat, a clashing name gets a numeric suffix) | `{series: [{series_uid, description, num_slices}], structs: [{file, modality, label, structure_names}], doses: [{file, summation, description}]}`; the upload stays on the session until `data.import_dicom`, `data.discard_dicom`, the next scan or `session.close`. `PreconditionError(code="no_dicom")` when the files hold no CT series, structure set or dose; `code="not_available"` without DICOM import (`capabilities.features.dicom_import`) |
-    | `data.import_dicom` | long | `{series_uid?: string \| null, struct_file?: string \| null, load_dose?: boolean = true, dose_file?: string \| null}` (`file` names from the scan; `struct_file: null` skips structures, `dose_file: null` lets the importer pick the plan's physical dose) | `SessionState`, merged as a load is (a dose becomes the result `imported`). Deletes the upload, also when it fails. `PreconditionError(code="no_dicom_upload")` without a scan; `code="dicom_decoder_missing"` for compressed pixel data no installed decoder reads (the message names the transfer syntax and the way out; the GUIs show it as a warning) |
+    | `data.import_dicom` | long | `{series_uid?: string \| null, struct_file?: string \| null, load_dose?: boolean = true, dose_file?: string \| null, own_grid?: boolean = true, adopt_dose_grid?: boolean = false}` (`file` names from the scan; `struct_file: null` skips structures, `dose_file: null` lets the importer pick the plan's physical dose; `own_grid` and `adopt_dose_grid`: amendment 39) | `SessionState`, merged as a load is (a dose becomes the result `imported`). Deletes the upload, also when it fails. `PreconditionError(code="no_dicom_upload")` without a scan; `code="dicom_decoder_missing"` for compressed pixel data no installed decoder reads (the message names the transfer syntax and the way out; the GUIs show it as a warning) |
     | `data.discard_dicom` | write | `{}` | `{}` |
 
     The DICOM import reads everything with pydicom (pixel data included,
@@ -935,7 +938,7 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
 
     | Method | Cost | Params | Result |
     |---|---|---|---|
-    | `export.options` | read | `{}` | `{kinds: [{kind: "dicom" \| "binary" \| "workspace", label, description, available, reason, parts: [{id, label, available, reason, default, locked}], doses: [{key, label, result}], options: [{id, label, type: "bool", value, tooltip?} \| {id, label, type: "choice", value, choices: [{value, label, available, reason}]}]}]}` from the session's state. Parts: DICOM `ct`, `cst`, `plan` (RT plan of the active result), `doses` (physical and RBE-weighted doses of all results); binary `ct`, `cst` (one mask per structure), `doses`; workspace `ct` (locked), `cst`, `pln`, `dij` (steering information and dose influence), `results`. Options: DICOM `structure_format` (`rtstruct` \| `seg`), `dvh`, `anonymize`; binary `format` (`nifti` \| `nrrd` \| `meta`); workspace `format` (`hdf5` \| `pickle`) |
+    | `export.options` | read | `{}` | `{kinds: [{kind: "dicom" \| "binary" \| "workspace", label, description, available, reason, parts: [{id, label, available, reason, default, locked}], doses: [{key, label, result}], options: [{id, label, type: "bool", value, tooltip?} \| {id, label, type: "choice", value, choices: [{value, label, available, reason}]}]}]}` from the session's state. Parts: DICOM `ct`, `cst`, `plan` (RT plan of the active result), `doses` (physical and RBE-weighted doses of all results); binary `ct`, `cst` (one mask per structure), `doses`; workspace `ct` (locked), `cst`, `pln`, `dij` (steering information and dose influence), `results`. Options: DICOM `structure_format` (`rtstruct` \| `seg`), `dose_grid` (amendment 39), `dvh`, `anonymize`; binary `format` (`nifti` \| `nrrd` \| `meta`), `dose_grid`; workspace `format` (`hdf5` \| `pickle`) |
     | `export.bundle` | long | `{kind, parts: string[], doses?: string[] (default: all offered), options?: {...}, basename?}` | `FileResult`: a zip (DICOM, binary) or the workspace file. The DICOM zip holds one folder level: the doses of all results (`RTDOSE_<quantity>.dcm` for the active result, `RTDOSE_<result>_<quantity>.dcm` for the others, see amendment 36). `PreconditionError(code="not_available")` for an unavailable kind, part or choice, `code="no_data"` without a part to export; `ValueError` for unknown parts, doses or options |
 
     In the browser the binary kind is unavailable (no SimpleITK `WriteImage`); DICOM and
@@ -949,7 +952,7 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
     | `data.voxelplan_files` | `{files: [{name, size}]}` (metadata only; at most 10,000 files, else `ValueError`) | `{files: [{index, name, size, kind, patient, default, blocked}], ignored, large_bytes, nested_voxelplan}` (amendment 35) |
     | `data.scan_voxelplan` | `{directory}` (worker-local mount) | Shared Voxelplan catalog (`voxelplan_catalog`, amendment 35); keeps the importer on the session |
     | `data.voxelplan_memory` | `{memory_context?}` | `{budget_bytes, basis: "allocator" / "heap" / "fallback", used_bytes, capacity_bytes, reserve_bytes}`; displays estimated additional import headroom |
-    | `data.import_voxelplan` | `{selection, memory_context?}` (selection: patient, series, plan, structures, constraints, load_plan, load_dij, doses, isocenter, keep_ct; `doses` are paths of the catalog's `doses`) | Updated session state; checks catalog selections and estimated memory before loading; `PreconditionError(code="grid_mismatch")` for structures or a plan onto a CT of another grid; `ValueError` for `keep_ct` without a CT in the workspace |
+    | `data.import_voxelplan` | `{selection, memory_context?}` (selection: patient, series, plan, structures, constraints, load_plan, load_dij, doses, isocenter, keep_ct, own_grid, adopt_dose_grid (the last two: amendment 39); `doses` are paths of the catalog's `doses`) | Updated session state; checks catalog selections and estimated memory before loading; `PreconditionError(code="grid_mismatch")` for structures or a plan onto a CT of another grid; `ValueError` for `keep_ct` without a CT in the workspace |
     | `data.discard_voxelplan` | `{}` | `{}`; drops session references |
 
     Pyodide's optional `Backend.mountFiles` / `unmountFiles` use worker-local `browser.mount`
@@ -1009,3 +1012,90 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
     `PreconditionError(code="foreign_folder")` (`data.files`) for an export without the CT into a
     folder holding DICOM files of another study, and its `exists` files are those the export
     replaces or removes.
+37. 2026-12-21 (results on the dose grid): **changed** where the quantities of a result lie.
+    Plan results (forward dose, optimization, sequencing) keep their quantities on the dose grid
+    of the calculation instead of the CT grid, which makes a result of 27 scenarios of 7
+    quantities on a 512 x 512 x 116 CT about 15 times smaller; the global setting `result_grid`
+    (`"dose_grid"` default, `"both"`, `"ct_grid"` for the former behavior; `PYRADPLAN_RESULT_GRID`)
+    is a field of the `general` section of `app.settings` and is saved to the per-user `.env`
+    file like the update check. Nothing changes for the frontends: `view.volume` and every
+    other volume method still deliver CT-grid arrays (the session resamples a result onto the CT
+    grid when a volume is first asked for), exports write each quantity on its own grid except
+    for matRad, whose cubes are resampled onto the CT grid, and the objectives' image references
+    keep pointing at the stored images. **added** `grid?: "ct" | "dose"` (default `"ct"`) to
+    `analysis.dvh` (both shapes) and `analysis.qi`: `"dose"` computes on the grid the quantity is
+    stored on, with the full structures (not the overlap-cut ones of the optimization)
+    resampled onto it with nearest neighbor, so the dose is not interpolated onto the CT grid. A
+    quantity stored on the CT grid is analysed there whatever is asked for. The responses of
+    `analysis.qi` and `analysis.dvh` (without `keys`) and every set of `analysis.dvh {keys}`
+    carry `grid: "ct" | "dose"`, the grid actually used. `analysis.gamma` stays on the CT grid.
+38. 2026-12-21 (volumes on their stored grid): **added** `grid?: "ct" | "stored"` (default
+    `"ct"`, the behavior until now) to `view.volume`. With `"stored"` a result quantity is sent
+    on the grid it is stored on (the dose grid of a plan result, see amendment 37), not resampled
+    onto the CT grid: for a 512 x 512 x 116 CT and a 3 mm dose grid a cube of about 13 MB instead
+    of 120 MB. The response is the v0 `Volume` whose `grid` is the geometry of that array (shape
+    `(nz, ny, nx)`, `spacing` / `origin` `(x, y, z)`, `direction`); `range` is that of the sent
+    values. The CT, and a quantity that is stored on the CT grid (`result_grid: "ct_grid"`,
+    imported results), always have the CT grid in `grid`, so a frontend compares `grid` with the
+    CT grid instead of assuming one. The grid of a computed result is aligned with the CT (same
+    direction); a frontend that cannot map a stored grid (another direction) asks again with
+    `grid: "ct"`. An unknown `grid` is a `ValueError`. The viewer interpolates like the session
+    does when it resamples: linear, a CT voxel within half a stored voxel beyond the outermost
+    voxel centres takes the nearest value, further out it is 0 (`web/docs/renderer.md`).
+    **changed** `app.settings`: a form of a section may carry `notes` (as every `FormSchema`);
+    the `general` section explains `result_grid` there, and a persisted setting that cannot be
+    changed (an environment variable or a `.env` next to the working directory takes precedence)
+    adds "<label> cannot be changed here: <reason>." Frontends show the notes below the form, as
+    the Qt Preferences dialog shows the explanation and the lock reason of the field. The web
+    frontend fetches only the shown quantity (on its stored grid) and the others when they are
+    selected; `analysis.gamma` and the difference map ask for `grid: "ct"`.
+39. 2026-12-21 (doses on the dose grid: import, plan and export options): **added**, all
+    optional, on `pyRadPlan.app._io` and `_export`; both GUIs offer them.
+    - `export.save {object: "result"}`: `dose_grid?: boolean` (default `true`). True writes each
+      quantity on the grid it is stored on (the dose grid of a plan result, amendment 37, or the
+      grid of an imported dose), false resamples it onto the CT grid (linear, 0 outside, the
+      `ct_quantity` of the result). A quantity stored on the CT grid is written there either
+      way, and `mat` (matRad `resultGUI`) always has CT-grid cubes. For a result stored with
+      `result_grid: "both"` the copy of the chosen grid is written. The parameter is ignored
+      for other objects; the workspace formats store what is stored.
+    - `export.options` / `export.bundle`: the `dicom` and `binary` kinds have the bool option
+      `dose_grid` ("Export doses on the dose grid", `value: true`) after their first option
+      (`structure_format`, `format`); `export.bundle {options: {dose_grid}}` takes it for the
+      selected doses (RTDOSE files, or the images of `doses/`) with the meaning of
+      `export.save`. The DICOM RT DVH module stays on the grid of the exported dose. A frontend
+      disables the option while the `doses` part is unchecked. The session state has no grid
+      per result, so the web Save Result dialog always offers its checkbox (Qt disables it when
+      every result is on the CT grid).
+    - `data.import_dicom` and `data.import_voxelplan` (`selection`): `own_grid?: boolean`
+      (default `true`) keeps an imported dose on the grid of its file instead of resampling it
+      onto the CT grid. A dose whose axes are not those of the CT (up to the flip of an axis) is
+      resampled onto the CT grid in any case, with a log message. The dose is a result of its
+      own (`imported`, or named by its Voxelplan file) that carries the CT grid (`ct_grid`),
+      so `view.volume {grid: "stored"}` (amendment 38) sends it on its own, usually cropped,
+      grid and `grid: "ct"` resamples it linearly (0 outside); the viewer's "Dose grid"
+      switch and `analysis.* {grid: "dose"}` work on it as on a calculated dose.
+    - `adopt_dose_grid?: boolean` (default `false`; both imports): the plan takes the grid of the
+      imported dose (Voxelplan: the first one that is not on the CT grid) as its dose grid, so that a
+      recalculation lands on exactly the same voxels (`prop_dose_calc.dose_grid` is then the
+      full grid, not a resolution). The plan is the
+      imported one (DICOM: the default plan of the new patient; Voxelplan with a plan: the
+      imported plan, else the plan of the workspace). It needs `own_grid` and a dose that is not
+      on the CT grid, and it is not done with `load_dij` (the matrix of the import is on the CT
+      grid); a warning says so. The grid is taken whole only if all its voxel centers lie inside
+      the CT and every structure with objectives lies inside it (the grid of an RTDOSE is often
+      cropped to the dose region); otherwise only its voxel size is taken (`dose_grid:
+      {resolution}` relative to the CT grid) and a warning names the structures it does not
+      cover. The plan summary's `dose_grid_resolution` shows the voxel size of the dose either
+      way. A grid taken from a dose stays through plan edits (`plan.set`) as long as
+      `dose_grid_resolution` is not edited; an edit replaces it by that resolution. Like any
+      change of the plan it makes the dose influence matrix outdated (`stages.dij` stale), and a
+      warning says that it has to be calculated again.
+    - Defaults of the dialogs: DICOM `own_grid` ticked, `adopt_dose_grid` unticked (the import
+      brings no plan); Voxelplan `own_grid` ticked and `adopt_dose_grid` ticked at first while a
+      plan is imported together with a dose, until the user clicks it. The adopt checkbox is
+      disabled without a dose, without `own_grid` and (Voxelplan) with `load_dij`; the
+      frontends send `adopt_dose_grid: true` only if it is enabled and ticked.
+    - A backend that predates this amendment ignores the new params and keeps resampling
+      imported doses onto the CT grid. The mock backend keeps an imported DICOM dose on the
+      mock's dose grid (`own_grid`) and takes its voxel size for the plan (`adopt_dose_grid`);
+      it refuses a non-boolean new param with a `ValueError`.

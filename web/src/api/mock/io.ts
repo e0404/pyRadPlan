@@ -26,6 +26,7 @@ import type {
   ExportDose,
   ExportKind,
   ExportKindSpec,
+  ExportOption,
   ExportPart,
   LicenseDetail,
   LicenseRow,
@@ -33,7 +34,8 @@ import type {
   SettingsSectionId,
 } from "../protocol/io";
 import { MethodError, precondition, type MockContext, type MockHandlers, type MockSession } from "./mockBackend";
-import { addMockDoseResult } from "./viewer";
+import { addMockDoseResult, mockDoseGrid, setMockResultGrid } from "./viewer";
+import settingsGeneral from "./fixtures/settings_general.json";
 import { zip } from "./zip";
 
 export type MockRuntime = "pyodide" | "native";
@@ -287,7 +289,16 @@ export function recordLogEvent<E extends { event: string; session?: string }>(ev
 // Settings
 // ---------------------------------------------------------------------------
 
-function settingsSections(runtime: MockRuntime): Array<{ id: SettingsSectionId; title: string; fields: FieldDescriptor[]; values: Record<string, unknown> }> {
+interface MockSettingsSection {
+  id: SettingsSectionId;
+  title: string;
+  fields: FieldDescriptor[];
+  values: Record<string, unknown>;
+  /** Explanations below the form (`FormSchema.notes`). */
+  notes?: string[];
+}
+
+function settingsSections(runtime: MockRuntime): MockSettingsSection[] {
   const web = runtime === "pyodide";
   const locked = (reason: string) => (web ? { editable: false, reason } : {});
   return [
@@ -303,8 +314,11 @@ function settingsSections(runtime: MockRuntime): Array<{ id: SettingsSectionId; 
           description: "Shared base data folders searched after your own, separated like PATH (';' on Windows, ':' elsewhere); each holds e.g. phantoms/ and machines/ folders.",
           ...locked(BROWSER_REASONS.host_paths),
         },
+        // Recorded from `pyRadPlan.app` (`npm run fixtures`), with its explanation.
+        settingsGeneral.result_grid as FieldDescriptor,
       ],
-      values: { base_data_path: "" },
+      values: { base_data_path: "", result_grid: settingsGeneral.result_grid.default },
+      notes: settingsGeneral.notes,
     },
     {
       id: "xp",
@@ -561,6 +575,14 @@ export function mockExportKinds(state: SessionState, web: boolean): ExportKindSp
         .map((c) => ({ key: c.key, label: `${g.meta_label} (${g.tag || active})`, result: g.tag || active })),
     );
   const noCt = state.has.ct ? null : "Load a CT first";
+  const doseGrid: ExportOption = {
+    id: "dose_grid",
+    label: "Export doses on the dose grid",
+    type: "bool",
+    value: true,
+    tooltip:
+      "Write the doses on the grid they were calculated on, which is smaller than the CT grid; unticked, they are resampled onto the CT grid. A dose stored on the CT grid (imported, or from a calculation with the result grid set to the CT grid) is written there either way",
+  };
   const dicomDoses = doses(true);
   const allDoses = doses(false);
   return [
@@ -579,6 +601,7 @@ export function mockExportKinds(state: SessionState, web: boolean): ExportKindSp
       doses: dicomDoses,
       options: [
         { id: "structure_format", label: "Structures as", type: "choice", value: "rtstruct", choices: [choice("rtstruct", "RTSTRUCT (contours)"), choice("seg", "SEG (masks)")] },
+        { ...doseGrid },
         { id: "dvh", label: "Add DVHs to the RTDOSE files", type: "bool", value: false, tooltip: "Needs the structure set as RTSTRUCT in the same export" },
         { id: "anonymize", label: "Anonymize", type: "bool", value: false, tooltip: "Replace the patient identifiers and generate new study UIDs" },
       ],
@@ -595,7 +618,10 @@ export function mockExportKinds(state: SessionState, web: boolean): ExportKindSp
         part("doses", "Doses", allDoses.length ? null : "No dose in the results"),
       ],
       doses: allDoses,
-      options: [{ id: "format", label: "Image format", type: "choice", value: "nifti", choices: [choice("nifti", "NIfTI (*.nii.gz)"), choice("nrrd", "NRRD (*.nrrd)"), choice("meta", "MetaImage (*.mha)")] }],
+      options: [
+        { id: "format", label: "Image format", type: "choice", value: "nifti", choices: [choice("nifti", "NIfTI (*.nii.gz)"), choice("nrrd", "NRRD (*.nrrd)"), choice("meta", "MetaImage (*.mha)")] },
+        { ...doseGrid },
+      ],
     },
     {
       kind: "workspace",
@@ -711,13 +737,21 @@ function bytesLength(ctx: MockContext, ref: unknown): number {
   return buffer?.byteLength ?? 0;
 }
 
+/** An optional boolean parameter (`null` and absent: `fallback`); anything else is a `ValueError`. */
+function boolParam(params: Record<string, unknown>, name: string, fallback: boolean): boolean {
+  const value = params[name];
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== "boolean") throw new MethodError("ValueError", `'${name}' must be true or false`);
+  return value;
+}
+
 function stem(filename: string): string {
   const base = filename.split(/[\\/]/).pop() ?? filename;
   return base.replace(/\.[^.]*$/, "");
 }
 
-function formSchema(section: { id: SettingsSectionId; title: string; fields: FieldDescriptor[] }, values: Record<string, unknown>): FormSchema {
-  return { id: `settings:${section.id}`, title: `${section.title} settings`, fields: section.fields, values: { ...values }, explicit: [] };
+function formSchema(section: MockSettingsSection, values: Record<string, unknown>): FormSchema {
+  return { id: `settings:${section.id}`, title: `${section.title} settings`, fields: section.fields, values: { ...values }, explicit: [], notes: section.notes ?? [] };
 }
 
 const IMAGE_EXTENSIONS = /\.(nii|nii\.gz|nrrd|mha|mhd|dcm)$/i;
@@ -818,6 +852,8 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
       const s = ctx.session();
       const upload = mockDicomUploads.get(s);
       if (!upload) throw precondition("No DICOM folder was loaded; choose one first", "no_dicom_upload");
+      const ownGrid = boolParam(params, "own_grid", true);
+      const adopt = boolParam(params, "adopt_dose_grid", false);
       mockDicomUploads.delete(s);
       for (const key of ["struct_file", "dose_file"] as const) {
         const file = params[key];
@@ -836,8 +872,19 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
           );
         }
         ctx.loadPhantom(s, "TG119");
-        if (params.load_dose !== false && upload.doses.length) addMockDoseResult(s, "imported");
+        const withDose = params.load_dose !== false && upload.doses.length > 0;
+        if (withDose) addMockDoseResult(s, "imported", ownGrid);
         ctx.log(s, "info", "Mock backend: the DICOM import stands in the TG119 phantom");
+        if (withDose && adopt) {
+          if (ownGrid && s.phantom && s.plan) {
+            // The plan takes the voxel size of the mock's dose grid; like any plan change it outdates the matrix.
+            s.plan = { ...s.plan, dose_grid_resolution: [...mockDoseGrid(s.phantom.grid).spacing] };
+            ctx.touch(s, "plan");
+            ctx.log(s, "info", "The dose grid of the plan is now the grid of the imported dose");
+          } else {
+            ctx.log(s, "warning", "The dose lies on the CT grid, so the dose grid of the plan was not changed.");
+          }
+        }
         return ctx.publish(s);
       });
     },
@@ -886,6 +933,7 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
       if (!present) throw precondition(`No ${object} available to save.`, "no_data");
       // Default: the full quantities of all results, by their component keys.
       const quantities = (params.quantities as string[] | undefined) ?? state.quantities;
+      const doseGrid = boolParam(params, "dose_grid", true);
       if (object === "result" && quantities.length === 0) throw precondition("The result has no exportable image quantities.", "no_data");
       if (object === "result" && format === "dcm" && !quantities.some((q) => /(^|\/)(physical_dose|rbe_x_dose)$/.test(q))) {
         throw precondition("DICOM RTDOSE stores physical and RBE-weighted doses only; select one of them", "no_data");
@@ -894,7 +942,8 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
         ctx.progress(s, `Saving ${object}`, null);
         await ctx.sleep(150);
         const payload = exportPayload(object, format, structureFormat, quantities, params.basename as string | undefined, entry.extension, entry.mime);
-        ctx.log(s, "info", `Saved ${object} as ${payload.filename} (${payload.data.length} bytes)`);
+        const grid = object === "result" && format !== "mat" ? (doseGrid ? ", on the stored grid" : ", on the CT grid") : "";
+        ctx.log(s, "info", `Saved ${object} as ${payload.filename} (${payload.data.length} bytes${grid})`);
         return {
           filename: payload.filename,
           mime: payload.mime,
@@ -922,6 +971,7 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
       const doses = parts.includes("doses") ? ((params.doses as string[] | undefined) ?? spec.doses.map((d) => d.key)) : [];
       if (!parts.filter((p) => p !== "doses" || doses.length).length) throw precondition("Select at least one part to export", "no_data");
       const options = { ...Object.fromEntries(spec.options.map((o) => [o.id, o.value])), ...((params.options as Record<string, unknown>) ?? {}) };
+      boolParam(options, "dose_grid", true);
       return ctx.run(s, `Exporting ${spec.label}`, async () => {
         ctx.progress(s, `Exporting ${spec.label}`, null);
         await ctx.sleep(150);
@@ -934,7 +984,8 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
           const files = mockExportFiles(kind, parts, doses, options);
           payload = { filename: `${base}.zip`, mime: "application/zip", data: zip(files.map((name) => ({ name, data: dicomFile(`mock ${name}`) }))), files };
         }
-        ctx.log(s, "info", `Exported ${spec.label} as ${payload.filename}`);
+        const grid = kind !== "workspace" && parts.includes("doses") ? ` (doses on the ${options.dose_grid === false ? "CT" : "dose"} grid)` : "";
+        ctx.log(s, "info", `Exported ${spec.label} as ${payload.filename}${grid}`);
         return { filename: payload.filename, mime: payload.mime, data: ndarray(payload.data, [payload.data.length]), ...(payload.files ? { files: payload.files } : {}) };
       });
     },
@@ -1053,6 +1104,7 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
       });
       if (details.length) throw new MethodError("ValidationError", "Invalid settings", "invalid", details);
       settings.set(id, { ...(settings.get(id) ?? {}), ...values });
+      if (id === "general" && typeof values.result_grid === "string") setMockResultGrid(values.result_grid);
       return settingsResult();
     },
 

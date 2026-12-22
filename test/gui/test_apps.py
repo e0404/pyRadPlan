@@ -240,3 +240,34 @@ def test_analysis_viewer_rejects_invalid_resolution(qapp, no_event_loop, test_da
     _, cst, _ = test_data_photons
     with pytest.raises(ValueError, match="resolution"):
         analysis_viewer(cst=cst, result=dose, resolution=(1.0, 0.0, 1.0))
+
+
+def test_analysis_viewer_resamples_dose_grid_images(qapp, no_event_loop, test_data_photons, dose):
+    """An image on a dose grid is brought onto the CT grid the structure masks are taken on."""
+    _, cst, _ = test_data_photons
+    reference = cst.ct_image.cube_hu
+    on_ct = sitk.GetImageFromArray(dose.astype(np.float32))
+    on_ct.CopyInformation(reference)
+    coarse = sitk.Resample(
+        on_ct,
+        [max(1, n // 2) for n in reference.GetSize()],
+        sitk.Transform(),
+        sitk.sitkLinear,
+        reference.GetOrigin(),
+        [2 * s for s in reference.GetSpacing()],
+        reference.GetDirection(),
+        0.0,
+    )
+    captured = {}
+
+    def fake_show_analysis(**kwargs):
+        captured.update(kwargs)
+        return object()
+
+    with patch("pyRadPlan.gui.windows._analysis_win.show_analysis", fake_show_analysis):
+        analysis_viewer(cst=cst, result={"physical_dose": coarse})
+
+    quantity = captured["quantities"]["physical_dose"]
+    mask_shape = sitk.GetArrayViewFromImage(reference).shape[-3:]
+    assert quantity.shape == mask_shape
+    assert np.asarray(captured["ct_geometry"]["spacing"]) == pytest.approx(reference.GetSpacing())

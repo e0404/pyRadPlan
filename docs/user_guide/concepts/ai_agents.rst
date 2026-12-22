@@ -647,7 +647,7 @@ measure of plan quality.
         print(record.index, ev["score"], ev["all_hard_passed"], record.beams["gantry_angles"])
 
     best = max(state.plans, key=lambda p: (p.evaluation["all_hard_passed"], p.evaluation["score"]))
-    dose = best.result.physical_dose.values  # sitk.Image on the CT grid
+    dose = best.result.ct_quantity("physical_dose").values  # sitk.Image on the CT grid
 
 Warm starts, blends and the Pareto front
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

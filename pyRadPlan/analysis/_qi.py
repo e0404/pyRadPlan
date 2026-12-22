@@ -15,6 +15,7 @@ from pyRadPlan.core import PyRadPlanBaseModel
 from pyRadPlan.cst import StructureSet
 from pyRadPlan.result import QuantityDistribution
 from pyRadPlan.analysis._dvh import ureg
+from pyRadPlan.analysis._grids import AnalysisGrid, structures_and_quantity_on_grid
 
 DoseLike = Union[QuantityDistribution, sitk.Image, NDArray]
 MaskLike = Union[sitk.Image, NDArray]
@@ -604,6 +605,7 @@ class QICollection(PyRadPlanBaseModel):
         ref_doses: Optional[list[float]] = None,
         dose_unit: Optional[pint.Unit] = None,
         ref_unit: Optional[pint.Unit] = None,
+        grid: AnalysisGrid = "dose",
     ) -> Self:
         """Compute the standard QIs for every VOI in ``cst``.
 
@@ -612,7 +614,7 @@ class QICollection(PyRadPlanBaseModel):
         cst : StructureSet
             Structure set whose VOIs will be analyzed.
         dose : DoseLike
-            Dose distribution. SimpleITK image or numpy array.
+            Dose distribution. SimpleITK image, quantity distribution or numpy array.
         ref_vols : list[float], optional
             Reference volumes (in %) for DX metrics. Defaults to
             :data:`DEFAULT_REF_VOLS`.
@@ -623,7 +625,15 @@ class QICollection(PyRadPlanBaseModel):
             Unit of the values in ``dose``. Defaults to gray.
         ref_unit : pint.Unit, optional
             Unit of the ``ref_doses`` thresholds. Defaults to ``dose_unit``.
+        grid : {"dose", "ct"}, default "dose"
+            The grid to analyse on. A plan result stores its quantities on the dose grid by
+            default, while the structures lie on the CT grid. ``"dose"`` takes the dose as it
+            is and resamples the full structures onto its grid (nearest neighbor, see
+            :meth:`~pyRadPlan.cst.StructureSet.on_grid`); ``"ct"`` resamples the dose onto the
+            CT grid of the structures (linear interpolation) instead. Both agree when the dose
+            lies on the CT grid, and arrays, which carry no grid, are used as they are.
         """
+        cst, dose = structures_and_quantity_on_grid(cst, dose, grid)
         # Built explicitly rather than by comprehension so duplicate names are
         # reported instead of silently collapsing into one entry.
         masks: dict[str, MaskLike] = {}

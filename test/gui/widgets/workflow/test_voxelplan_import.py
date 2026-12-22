@@ -105,6 +105,8 @@ class TestDialog:
             "load_dij": False,
             "doses": [],
             "keep_ct": False,
+            "own_grid": True,
+            "adopt_dose_grid": False,
         }
         assert not dialog._import_plan.isEnabled()
         assert _checked(dialog) == []
@@ -504,6 +506,8 @@ class TestCurrentCtOfTheFolder:
             "load_dij": True,
             "doses": [str(dataset / "synth105_dc.h5")],
             "keep_ct": True,
+            "own_grid": True,
+            "adopt_dose_grid": False,
         }
 
     def test_structures_can_be_replaced(self, qapp, matching):
@@ -987,6 +991,7 @@ class TestRouting:
 
         monkeypatch.setattr(VoxelplanImportDialog, "exec", accept)
         monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(filename), ""))
+        monkeypatch.setattr(wf.QMessageBox, "warning", lambda *a: None)
         return shown
 
     def test_a_pln_is_imported_onto_the_current_ct(self, widget, dataset, monkeypatch):
@@ -1005,7 +1010,8 @@ class TestRouting:
         assert ws.has("stf", "pln", "result")
         assert list(ws.results) == ["synth105", "synth105_dc"]
         assert ws.active_result == "synth105"
-        assert not warned
+        assert selection["adopt_dose_grid"] is True
+        assert len(warned) == 1 and "Only the voxel size" in warned[0][2]
 
     def test_a_pln_with_another_ct_selects_the_series_of_the_folder(
         self, widget, dataset, monkeypatch
@@ -1069,7 +1075,7 @@ class TestRouting:
         widget._on_load_file()
         assert shown[0]["series"] == series and shown[0]["plan"] == plan
         assert widget.session.workspace.ct.cube_hu[0, 0, 0] == hu
-        assert not warned
+        assert [m[2] for m in warned if "Only the voxel size" not in m[2]] == []
 
     def test_import_runs_scan_dialog_and_import(self, widget, dataset, monkeypatch):
         shown = []
@@ -1086,7 +1092,9 @@ class TestRouting:
         ws = widget.session.workspace
         assert ws.has("ct", "cst", "stf", "pln", "result")
         assert list(ws.results) == ["current", "synth105_dc"]
-        assert not warned
+        assert shown[0]["adopt_dose_grid"] is True
+        assert len(warned) == 1 and "Only the voxel size" in warned[0][2]
+        assert ws.pln.prop_dose_calc["dose_grid"] == {"resolution": {"x": 2.0, "y": 2.0, "z": 2.0}}
 
     def test_a_failing_plan_is_shown_to_the_user(self, widget, dataset, monkeypatch):
         monkeypatch.setattr(

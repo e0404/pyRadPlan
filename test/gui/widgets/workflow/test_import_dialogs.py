@@ -249,7 +249,7 @@ def test_merge_loaded_data_keeps_dose_as_imported_result(qapp):
     w = WorkflowWidget(ws)
     dose = sitk.GetImageFromArray(np.zeros((4, 8, 8), dtype=np.float32))
 
-    w.session.merge_loaded({"ct": object(), "dose": dose})
+    w.session.merge_loaded({"ct": dose, "dose": dose})
     assert ws.has("ct")
     # A dose without weights is no result to recalculate or optimize from
     assert ws.result is None

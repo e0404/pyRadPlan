@@ -75,6 +75,18 @@ def _assert_resampled_like_sitk(actual, expected, source, target, indices, *, rt
 
 
 @pytest.fixture
+def set_result_grid():
+    """Switch the ``result_grid`` setting for the test, restoring it afterwards."""
+    saved = settings.result_grid
+
+    def switch(mode):
+        settings.result_grid = mode
+
+    yield switch
+    settings.result_grid = saved
+
+
+@pytest.fixture
 def assert_resampled_like_sitk():
     """Compare backend and SimpleITK resampling, tolerating platform-dependent boundaries."""
     return _assert_resampled_like_sitk

@@ -118,6 +118,18 @@ if the folder has none). The dialog offers:
   further ``S_<name>.dos`` of a plan, with their ``.hed``), each with its plan. The nominal dose
   of the chosen plan is checked by default. "Add .dos files..." adds any ``.dos`` file with a
   header ``.hed`` of the same name (e.g. a dose calculated for a worst case scenario) by hand;
+* "Keep dose on its own grid" (ticked): the dose cubes (``_dc.h5``, a box around the target on
+  the resolution of the dose calculation) and ``.dos`` files stay on their grid if its axes are
+  those of the CT, instead of being resampled onto the CT grid; they become results of the CT,
+  which the viewers and analyses treat like any dose-grid result. Unticked, they are resampled
+  onto the CT grid (linear, zero outside the cube);
+* "Use the grid of the dose for the dose calculation": the plan takes the grid of the first dose
+  that is not on the CT grid as its dose grid, so that a recalculation lands on its voxels. It
+  is ticked while a plan is imported together with a dose (until you click it yourself) and
+  disabled without a dose, without "Keep dose on its own grid" and with the plan's dose
+  influence matrix, which lies on the CT grid. If the grid reaches beyond the CT or does not
+  cover the structures with objectives, only its voxel size is taken and a message says why
+  (see :doc:`patient_data`);
 * "Current CT" as CT series, offered when a patient is already loaded: the loaded CT and patient
   are kept and the import is added to them. The doses are always added, as further results.
   Structures, plan and dose influence matrix are stored for the CT grid of the folder, so they
@@ -136,8 +148,8 @@ own, named by its file (``quasimodo101_dc``, ``quasimodo101_bc_dc``, ``quasimodo
 name used twice gets a suffix). Onto the current CT, the weights do not replace the active
 result: they are added as a result named after the plan (``quasimodo105``, with a suffix if
 taken) and become the active one, and the existing results stay. A plan imported without its
-dose influence matrix removes the matrix of the previous plan, which belongs to other beamlets. Doses are independent of the plan: they are placed on the CT
-grid whichever plan, if any, is imported.
+dose influence matrix removes the matrix of the previous plan, which belongs to other beamlets. Doses are independent of the plan: whichever plan, if any, is imported, they are kept on
+their own grid or resampled onto the CT grid as chosen below.
 A plan or dose that cannot be imported (for example particle energies further from the machine
 than the tolerance) does not stop the import: the rest is loaded and the reason is shown.
 

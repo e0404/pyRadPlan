@@ -261,3 +261,22 @@ def test_per_beam_index_out_of_range(per_beam_setup):
 
     with pytest.raises(IndexError):
         plot_dose_comparison(before, after, image_volume=ct, beam_indices=5, show_plot=False)
+
+
+def test_plot_dose_comparison_of_results_on_the_dose_grid(tmp_path):
+    from pyRadPlan.core import Grid
+
+    ct = CT(cube_hu=sitk.Image(10, 10, 5, sitk.sitkFloat32))
+    grid = Grid.from_sitk_image(ct.cube_hu).resample({"x": 2.0, "y": 2.0, "z": 1.0})
+
+    def result(value):
+        image = sitk.GetImageFromArray(np.full(grid.dimensions[::-1], value, dtype=np.float32))
+        image.SetSpacing(tuple(grid.resolution_vector))
+        image.SetOrigin(tuple(grid.origin))
+        return PlanResult(quantities={"physical_dose": QuantityDistribution(values=image)})
+
+    fig = plot_dose_comparison(result(1.0), result(3.0), image_volume=ct, show_plot=False)[0]
+
+    assert len(fig.axes) >= 3
+    diff = fig.axes[2].collections[-1].get_array()
+    assert np.nanmax(diff) == pytest.approx(2.0, abs=1e-5)
