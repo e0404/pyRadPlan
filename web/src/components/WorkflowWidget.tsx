@@ -4,6 +4,7 @@ import { actions, useApp, type Progress } from "../store/appStore";
 import { chooseAndLoadDij, chooseAndLoadFolder, chooseAndLoadPhantom, exportPatient, loadFile, snapshotResult } from "../store/ioActions";
 import { resolvePendingChanges } from "../store/pendingChanges";
 import { FOLDER_IMPORT_TIP, folderImport, LOAD_FILE_TIP, loadAccept } from "./io/capabilities";
+import { START_HINT_TIP } from "./io/menuModel";
 import { statusWithFurtherResults } from "./io/models";
 import { ProgressBar } from "./common";
 
@@ -36,15 +37,16 @@ export function busyStatusText(busy: string, progress: Progress | null): string 
   return parts.length > 1 ? parts.join(" · ") : `${progress.label}…`;
 }
 
-const LOAD_PHANTOM_TIP = "Choose one of the provided phantoms (e.g. TG119) and load it";
+const LOAD_PHANTOM_TIP =
+  "Choose an example patient or phantom provided with pyRadPlan (e.g. TG119) and load it";
 
 const SNAPSHOT_TIP =
   "Keep a copy of the current result in the workspace. Use File > Save Result… to write it to disk.";
 
 /**
  * Mirror of `pyRadPlan.gui.widgets.workflow.WorkflowWidget`: status row, busy bar and the stage
- * grid with the Qt buttons in the Qt places. Phantoms are opened from Load Phantom… or from
- * File > Open Example Phantom, as in Qt.
+ * grid with the Qt buttons in the Qt places. Phantoms are opened from Load Example Case… or from
+ * File > Open Example Case, as in Qt.
  */
 export function WorkflowWidget() {
   const state = useApp((s) => s.state);
@@ -55,6 +57,8 @@ export function WorkflowWidget() {
   const fileInput = useRef<HTMLInputElement>(null);
 
   const connected = state !== null;
+  /** Where to start while nothing is loaded, like File > Open Example Case. */
+  const startHint = connected && !state.has.ct;
   const idle = connected && busy === null;
   const can = (key: string) => idle && Boolean(state?.actions[key]);
   const hasMethod = (m: string) => !info?.methods || info.methods.includes(m);
@@ -187,13 +191,19 @@ export function WorkflowWidget() {
         </button>
 
         <button
-          className="btn"
+          className={`btn ${startHint ? "start-hint" : ""}`}
           disabled={!idle || !hasMethod("data.provided_phantoms")}
-          title={hasMethod("data.provided_phantoms") ? LOAD_PHANTOM_TIP : "This backend lists no provided phantoms."}
+          title={
+            hasMethod("data.provided_phantoms")
+              ? startHint
+                ? `${START_HINT_TIP}\n${LOAD_PHANTOM_TIP}`
+                : LOAD_PHANTOM_TIP
+              : "This backend lists no provided phantoms."
+          }
           onClick={() => void chooseAndLoadPhantom()}
           data-testid="btn-load-phantom"
         >
-          Load Phantom…
+          Load Example Case…
         </button>
         <span />
         <button

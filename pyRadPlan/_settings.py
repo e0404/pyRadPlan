@@ -359,7 +359,7 @@ class PyRadPlanSettings(_PyRadPlanBaseSettings):
     provided_phantoms_path : str
         Folders of curated phantoms (``PYRADPLAN_PROVIDED_PHANTOMS_PATH``), separated like
         :attr:`base_data_path`. Their ``.mat`` and ``.npz`` files are offered by the GUI's
-        Load Phantom… after the phantoms shipped with pyRadPlan, e.g. the datasets of a
+        Load Example Case… after the phantoms shipped with pyRadPlan, e.g. the datasets of a
         standalone installation for teaching; see :func:`pyRadPlan.io.provided_phantoms`.
     """
 
@@ -390,7 +390,7 @@ class PyRadPlanSettings(_PyRadPlanBaseSettings):
     )
     provided_phantoms_path: str = Field(
         default="",
-        description="Folders of curated phantoms (.mat, .npz) offered by Load Phantom… after "
+        description="Folders of curated phantoms (.mat, .npz) offered by Load Example Case… after "
         "pyRadPlan's own, separated like PATH (';' on Windows, ':' elsewhere).",
     )
 

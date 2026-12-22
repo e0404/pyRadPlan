@@ -775,7 +775,7 @@ export async function chooseAndLoadPhantom(): Promise<boolean> {
   try {
     phantoms = (await call("data.provided_phantoms", {})).phantoms;
   } catch (err) {
-    reportError("Load Phantom", err);
+    reportError("Load Example Case", err);
     return false;
   }
   const name = await askPhantom(phantoms);

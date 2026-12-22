@@ -1,5 +1,5 @@
 /**
- * Load Phantom… (Qt `_phantom_dialog.py`): choose one of the curated phantoms of
+ * Load Example Case… (Qt `_phantom_dialog.py`): choose one of the curated phantoms of
  * `data.provided_phantoms` (those shipped with pyRadPlan, then those of
  * `settings.provided_phantoms_path`), each listed with where it comes from (`local`, or
  * `download` for one that must be fetched first).
@@ -25,7 +25,7 @@ function PhantomView({ phantoms, close }: { phantoms: ProvidedPhantom[]; close: 
   const chosen = phantoms.find((p) => p.name === name);
   return (
     <Dialog
-      title="Load Phantom"
+      title="Load Example Case"
       testId="phantom-dialog"
       onClose={() => close(null)}
       buttons={
@@ -39,7 +39,7 @@ function PhantomView({ phantoms, close }: { phantoms: ProvidedPhantom[]; close: 
         </>
       }
     >
-      <p>Load one of the phantoms provided with pyRadPlan.</p>
+      <p>Load one of the example cases provided with pyRadPlan.</p>
       {phantoms.length ? (
         <div className="form-rows">
           <label htmlFor="phantom-choice">Phantom:</label>
@@ -52,7 +52,7 @@ function PhantomView({ phantoms, close }: { phantoms: ProvidedPhantom[]; close: 
           </select>
         </div>
       ) : (
-        <p data-testid="phantom-dialog-empty">No phantoms are available.</p>
+        <p data-testid="phantom-dialog-empty">No example cases are available.</p>
       )}
     </Dialog>
   );

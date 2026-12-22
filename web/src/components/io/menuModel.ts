@@ -66,11 +66,11 @@ export const DOCUMENTATION_URL = "https://pyradplan.readthedocs.io";
 export const SOURCE_URL = "https://github.com/e0404/pyRadPlan";
 
 /**
- * While nothing is loaded, File > Open Example Phantom > TG119 is highlighted as the place to
+ * While nothing is loaded, File > Open Example Case > TG119 is highlighted as the place to
  * start (as in Qt `menus/_file.py`); the File title and the submenu entry get START_HINT_TIP.
  */
 export const START_HINT_PHANTOM = "TG119";
-export const START_HINT_TIP = "Start here: open an example phantom, e.g. TG119";
+export const START_HINT_TIP = "Start here: open an example case, e.g. TG119";
 
 const sep = (id: string): MenuSeparator => ({ kind: "separator", id });
 
@@ -146,7 +146,7 @@ export function buildMenus(input: MenuInput): MenuDefinition[] {
   const phantomMenu: MenuSubmenu = {
     kind: "submenu",
     id: "phantoms",
-    label: "Open Example Phantom",
+    label: "Open Example Case",
     enabled: idle,
     highlight: startHint,
     tooltip: startHint ? START_HINT_TIP : undefined,

@@ -80,7 +80,7 @@ const closeTopDialog = async () => {
   await page.waitForTimeout(80);
 };
 
-/** Phantoms are opened from File > Open Example Phantom, as in the Qt GUI. */
+/** Phantoms are opened from File > Open Example Case, as in the Qt GUI. */
 async function openPhantom(name) {
   await clickItem("file", "phantoms");
   await tid(`menu-item-phantom:${name}`).click();
@@ -174,8 +174,8 @@ try {
   await tid("submenu-phantoms").waitFor();
   await tid("menu-item-phantoms").click();
   expect((await tid("submenu-phantoms").count()) === 1, "clicking a submenu opened by hovering keeps it open");
-  expect((await hinted("menu-item-phantoms")) && (await hinted("menu-item-phantom:TG119")), "nothing loaded: Open Example Phantom > TG119 is highlighted");
-  expect(!(await hinted("menu-item-load_file")), "only the example phantom path is highlighted");
+  expect((await hinted("menu-item-phantoms")) && (await hinted("menu-item-phantom:TG119")), "nothing loaded: Open Example Case > TG119 is highlighted");
+  expect(!(await hinted("menu-item-load_file")), "only the example case path is highlighted");
   await shot("file-menu-empty");
   await page.keyboard.press("Escape");
 

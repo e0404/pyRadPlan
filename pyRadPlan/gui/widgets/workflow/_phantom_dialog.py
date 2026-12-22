@@ -1,4 +1,4 @@
-"""Dialog to choose one of the curated phantoms (the workflow's Load Phantom…).
+"""Dialog to choose one of the curated phantoms (the workflow's Load Example Case…).
 
 The phantoms are those of :func:`pyRadPlan.io.provided_phantoms`: the ones shipped with
 pyRadPlan, then those of ``settings.provided_phantoms_path``. Each is listed with where it
@@ -41,11 +41,11 @@ class PhantomDialog(QDialog):
         self, phantoms: Optional[list[ProvidedPhantom]] = None, parent: Optional[QWidget] = None
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Load Phantom")
+        self.setWindowTitle("Load Example Case")
         self._phantoms = provided_phantoms() if phantoms is None else phantoms
 
         root = QVBoxLayout(self)
-        intro = QLabel("Load one of the phantoms provided with pyRadPlan.")
+        intro = QLabel("Load one of the example cases provided with pyRadPlan.")
         intro.setWordWrap(True)
         root.addWidget(intro)
 
@@ -59,7 +59,7 @@ class PhantomDialog(QDialog):
         root.addLayout(form)
 
         if not self._phantoms:
-            root.addWidget(QLabel("No phantoms are available."))
+            root.addWidget(QLabel("No example cases are available."))
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setText("Load")

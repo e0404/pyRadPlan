@@ -55,6 +55,7 @@ from pyRadPlan.gui.widgets.optimization import OptimizationStatusWidget
 from pyRadPlan.gui.widgets.optimization._status_window import DEFAULT_METRICS
 from .._base import WorkspaceWidget, Worker
 from .._display_names import bio_model_display_name, quantity_display_name
+from ._start_hint_button import START_HINT_TIP, StartHintButton
 from pyRadPlan.biology._editing import tissue_issues_text
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,11 @@ _INDICATOR_STAGES = {"load": "data", "dij": "dij", "result": "optimization"}
 
 #: Status line of a current result, followed by the number of further results.
 _RESULT_AVAILABLE = "Optimization result available"
+
+#: Tooltip of the Load Example Case… button.
+_LOAD_PHANTOM_TIP = (
+    "Choose an example patient or phantom provided with pyRadPlan (e.g. TG119) and load it"
+)
 
 
 def _file_stem(key: str) -> str:
@@ -175,9 +181,10 @@ class WorkflowWidget(WorkspaceWidget):
         self._btn_load_file = self._add_button("Load File", self._on_load_file)
         self._btn_load_folder = self._add_button("Load Folder", self._on_load_folder)
         self._btn_load_phantom = self._add_button(
-            "Load Phantom…",
+            "Load Example Case…",
             self._on_load_phantom,
-            tooltip="Choose one of the provided phantoms (e.g. TG119) and load it",
+            tooltip=_LOAD_PHANTOM_TIP,
+            button_class=StartHintButton,
         )
         self._btn_calc_dose = self._add_button("Calc. Dose Influence", self._on_calc_dose)
         self._btn_load_dij = self._add_button("Load Dij", self._on_load_dij)
@@ -231,13 +238,18 @@ class WorkflowWidget(WorkspaceWidget):
         root.addStretch()
 
     def _add_button(
-        self, text: str, slot: Callable, *, tooltip: Optional[str] = None
+        self,
+        text: str,
+        slot: Callable,
+        *,
+        tooltip: Optional[str] = None,
+        button_class: type[QPushButton] = QPushButton,
     ) -> QPushButton:
         """Create a button wired to *slot*, registered as an action button.
 
         Action buttons are disabled while a computation runs (the busy/enable cycle).
         """
-        btn = QPushButton(text)
+        btn = button_class(text)
         btn.clicked.connect(slot)
         self._action_buttons.append(btn)
         if tooltip:
@@ -331,6 +343,12 @@ class WorkflowWidget(WorkspaceWidget):
         self._btn_sequence.setToolTip(blocker or "")
         self._btn_save_result.setEnabled("result" in present)
         self._btn_export.setEnabled("ct" in present)
+        # Where to start while nothing is loaded, like the File menu.
+        start_hint = "ct" not in present
+        self._btn_load_phantom.set_start_hint(start_hint)
+        self._btn_load_phantom.setToolTip(
+            f"{START_HINT_TIP}\n{_LOAD_PHANTOM_TIP}" if start_hint else _LOAD_PHANTOM_TIP
+        )
 
     # ------------------------------------------------------------------
     # Background-thread runner

@@ -111,7 +111,7 @@ async function checkViewport({ name, layout, viewport, touch }) {
     await tid("menu-file").click();
     await tid("menu-item-phantoms").click();
     const sub = tid("submenu-phantoms");
-    expect(await insideViewport(sub), "example phantom submenu inside the viewport");
+    expect(await insideViewport(sub), "example case submenu inside the viewport");
     await tid("menu-item-phantom:TG119").click();
     await page.waitForFunction(() => document.querySelector('[data-testid="dot-load"]')?.getAttribute("data-status") === "done");
     await page.waitForFunction(() => document.querySelector('[data-testid="btn-stop"]')?.disabled);

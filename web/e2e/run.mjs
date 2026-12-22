@@ -57,7 +57,7 @@ const closeStatus = async () => {
   if (await tid("opt-close").count()) await tid("opt-close").click();
 };
 
-// Phantoms are opened from File > Open Example Phantom, as in the Qt GUI.
+// Phantoms are opened from File > Open Example Case, as in the Qt GUI.
 async function openPhantom(name) {
   await tid("menu-file").click();
   await tid("menu-item-phantoms").click();
@@ -85,10 +85,16 @@ try {
   await shot("start");
   expect(!(await tid("btn-run-all").count()) && !(await tid("phantom-select").count()), "workflow widget has the Qt controls only (no Run All, no phantom selector)");
 
+  // While nothing is loaded the Load Example Case… button is the place to start, like File.
+  const startHinted = () => tid("btn-load-phantom").evaluate((el) => el.classList.contains("start-hint"));
+  expect(await startHinted(), "nothing loaded: Load Example Case… is highlighted");
+  expect(!(await tid("btn-load-file").evaluate((el) => el.classList.contains("start-hint"))), "only the example case button is highlighted");
+
   // Load the TG119 phantom.
   await openPhantom("TG119");
   await page.waitForFunction(() => document.querySelector('[data-testid="dot-load"]')?.getAttribute("data-status") === "done");
   await waitIdle();
+  expect(!(await startHinted()), "a CT is loaded: Load Example Case… is no longer highlighted");
   await page.waitForFunction(() => document.querySelector('[data-testid="slice-label"]')?.textContent?.includes("/ 128"));
   const info = await page.evaluate(() => window.__pyrpRenderer?.info);
   console.log("renderer info:", JSON.stringify(info));
@@ -211,11 +217,11 @@ try {
   await page.goto(`${base}?backend=mock&speed=0&sliceMode`);
   await tid("boot-splash").waitFor({ state: "detached", timeout: 15000 });
   await page.waitForFunction(() => window.__pyrpApp?.useApp.getState().session);
-  // The workflow's Load Phantom… dialog is the other way to open a phantom.
+  // The workflow's Load Example Case… dialog is the other way to open a phantom.
   await tid("btn-load-phantom").click();
   await tid("phantom-dialog").waitFor();
   const phantomLabels = await tid("phantom-choice").locator("option").allTextContents();
-  expect(phantomLabels.join() === "TG119 (local),BOXPHANTOM (local)", "Load Phantom… lists the curated phantoms only, as local files");
+  expect(phantomLabels.join() === "TG119 (local),BOXPHANTOM (local)", "Load Example Case… lists the curated phantoms only, as local files");
   await tid("phantom-choice").selectOption("TG119");
   await tid("phantom-dialog-ok").click();
   await page.waitForFunction(() => document.querySelector('[data-testid="dot-load"]')?.getAttribute("data-status") === "done");

@@ -122,7 +122,7 @@ function menuInput(overrides: Partial<MenuInput> = {}): MenuInput {
 const fileMenu = (input: MenuInput) => buildMenus(input).find((m) => m.id === "file")!;
 
 describe("start hint", () => {
-  it("highlights File > Open Example Phantom > TG119 only while no CT is loaded", () => {
+  it("highlights File > Open Example Case > TG119 only while no CT is loaded", () => {
     const input = menuInput();
     const empty = { ...input, state: { ...input.state!, has: { ...input.state!.has, ct: false } } };
     const loaded = { ...input, state: { ...input.state!, has: { ...input.state!.has, ct: true } } };
@@ -240,7 +240,7 @@ describe("menu model", () => {
     expect(names).toEqual(["phantom:TG119", "phantom:Liver"]);
   });
 
-  it("labels the curated phantoms of Load Phantom… with their location", async () => {
+  it("labels the curated phantoms of Load Example Case… with their location", async () => {
     const backend = new MockBackend({ speed: 0 });
     const { phantoms } = await backend.request("data.provided_phantoms", {});
     expect(phantoms.map(phantomLabel)).toEqual(["TG119 (local)", "BOXPHANTOM (local)"]);

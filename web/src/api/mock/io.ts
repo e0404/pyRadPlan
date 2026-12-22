@@ -308,7 +308,7 @@ function settingsSections(runtime: MockRuntime): Array<{ id: SettingsSectionId; 
           label: "Provided phantoms path",
           type: "str",
           default: "",
-          description: "Folders of curated phantoms (.mat, .npz) offered by Load Phantom… after pyRadPlan's own, separated like PATH (';' on Windows, ':' elsewhere).",
+          description: "Folders of curated phantoms (.mat, .npz) offered by Load Example Case… after pyRadPlan's own, separated like PATH (';' on Windows, ':' elsewhere).",
           ...locked(BROWSER_REASONS.host_paths),
         },
       ],

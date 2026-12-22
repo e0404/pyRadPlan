@@ -298,6 +298,6 @@ def test_load_phantom_button_loads_the_chosen_phantom(qapp, monkeypatch, accepte
     monkeypatch.setattr(wf.WorkflowWidget, "load_phantom", lambda self, name: loaded.append(name))
 
     w = WorkflowWidget(WorkspaceManager())
-    assert w._btn_load_phantom.text() == "Load Phantom…"
+    assert w._btn_load_phantom.text() == "Load Example Case…"
     w._btn_load_phantom.click()
     assert loaded == (["Water"] if accepted else [])
