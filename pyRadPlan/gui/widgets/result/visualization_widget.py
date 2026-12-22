@@ -33,9 +33,9 @@ _BEAMS_TOOLTIP = (
 #: Tooltip of the dose grid voxel toggle while the displayed quantity is stored on another grid
 #: than the CT.
 _DOSE_GRID_TOOLTIP = (
-    "Show the stored values of the displayed quantity as blocks of its own (dose grid)\n"
-    "voxels, taken from the nearest one, instead of interpolating them onto the CT grid.\n"
-    "Isolines, structures and the cursor stay on the voxels of the CT."
+    "Show the stored values of the displayed quantity as blocks on its dose grid\n"
+    "instead of interpolating them onto the CT grid.\n"
+    "Structures and the cursor stay on the CT grid."
 )
 
 
@@ -111,7 +111,7 @@ class VisualizationWidget(QWidget):
             lambda s: self.orientation_toggled.emit(bool(s))
         )
 
-        self.dose_grid_checkbox = QCheckBox("Dose grid voxels")
+        self.dose_grid_checkbox = QCheckBox("Dose grid")
         self.dose_grid_checkbox.setEnabled(False)
         self.dose_grid_checkbox.setToolTip("No result to show")
         self.dose_grid_checkbox.toggled.connect(self.dose_grid_toggled)

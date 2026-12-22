@@ -106,11 +106,13 @@ other directions are not mapped, the frontend requests the CT-grid volume for th
   of the clamped `q` (halves round up). Fixtures from the Python resampler
   (`web/scripts/gen_mock_fixtures.py`, `grid_resample.json`) are checked in `test/quantityGrid.test.ts`.
 - **Shader**: `uQtyMode` 0 is the old path (quantity on the CT grid: `texelFetch` at the same
-  texel), 1 samples the nearest quantity voxel, 2 interpolates trilinearly by hand from eight
+  texel), 1 samples the nearest quantity voxel at the
+  position of the fragment (not of its CT voxel's centre, so that the blocks have exact edges), 2 interpolates trilinearly by hand from eight
   `texelFetch` reads (no filtering hardware, so `R32F` needs no extension). The CT voxel of the
   fragment is `uQtyCtOrigin + i * uQtyCtDirH + j * uQtyCtDirV`; `uQtyRatio`, `uQtyBias` and
-  `uQtySize` carry the per-axis mapping. `ViewerSettings.doseGridVoxels` ("Dose grid voxels")
-  selects nearest, the default is trilinear. A float32 shader may differ from the float64 Python
+  `uQtySize` carry the per-axis mapping. `ViewerSettings.doseGridVoxels` ("Dose grid")
+  selects nearest, the default is trilinear. The slice-mode fallback resamples nearest at the CT voxel
+  centres, so its block edges are snapped to the CT voxels. A float32 shader may differ from the float64 Python
   reference for CT voxels that are within rounding of a half way point between two quantity voxels
   (nearest) or of a voxel centre.
 - **CPU side** (`resampleSlice`, `sampleQuantity`): isolines are traced on the quantity resampled

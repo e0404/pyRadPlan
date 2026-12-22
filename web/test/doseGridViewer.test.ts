@@ -192,7 +192,7 @@ describe("result grid setting", () => {
   });
 });
 
-describe("Dose grid voxels switch", () => {
+describe("Dose grid switch", () => {
   const grid = { shape: [4, 4, 4] as [number, number, number], spacing: [1, 1, 1] as [number, number, number], origin: [0, 0, 0] as [number, number, number] };
   const volume = (spacing: number): Volume => ({
     name: "physical_dose",
@@ -204,7 +204,7 @@ describe("Dose grid voxels switch", () => {
 
   it("applies to a quantity on another grid than the CT only", () => {
     const ct = volume(1);
-    expect(doseGridSwitch(ct, volume(3))).toEqual({ available: true, reason: expect.stringContaining("blocks of its own (dose grid)") });
+    expect(doseGridSwitch(ct, volume(3))).toEqual({ available: true, reason: expect.stringContaining("blocks on its dose grid") });
     expect(doseGridSwitch(ct, volume(1))).toEqual({ available: false, reason: expect.stringContaining("stored on the CT grid") });
     expect(doseGridSwitch(ct, null)).toEqual({ available: false, reason: "No result to show" });
     expect(doseGridSwitch(null, volume(3))).toMatchObject({ available: false });
@@ -223,7 +223,7 @@ describe("Dose grid voxels switch", () => {
     expect(off).toContain("checked");
     expect(off).toContain('data-testid="toggle-dose-grid"');
     expect(off).toContain("stored on the CT grid:");
-    expect(off).toContain("Dose grid voxels");
+    expect(off).toContain("Dose grid");
     const on = renderToStaticMarkup(
       createElement(DoseGridToggle, { available: true, reason: "blocks", checked: false, onChange: () => {} }),
     );

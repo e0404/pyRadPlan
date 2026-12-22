@@ -14,7 +14,7 @@ from pydantic import (
 import numpy as np
 import SimpleITK as sitk
 
-from ..core import PyRadPlanBaseModel, Grid, decode_input
+from ..core import PyRadPlanBaseModel, Grid, decode_input, same_grid
 from ..core.resample import resample_array
 from ..ct import CT, validate_ct
 from . import VOI, ExternalVOI, validate_voi, DEFAULT_VOI_COLORS
@@ -704,7 +704,7 @@ class StructureSet(PyRadPlanBaseModel):
         """``ct`` if it is on ``grid``, else this structure set's CT resampled onto it."""
         if ct is None:
             return self.ct_image.resample_to_grid(grid)
-        if tuple(map(int, _phase_grid(ct).dimensions)) != tuple(map(int, grid.dimensions[:3])):
+        if not same_grid(_phase_grid(ct), grid):
             raise ValueError("The CT is not on the target grid")
         return ct
 

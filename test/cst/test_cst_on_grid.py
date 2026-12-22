@@ -178,6 +178,15 @@ def test_on_grid_refuses_a_ct_on_another_grid(cst, grid):
     with pytest.raises(ValueError, match="not on the target grid"):
         cst.on_grid(grid, ct=cst.ct_image)
 
+    # the same size is not enough: a shifted origin or another spacing is another grid
+    cube = cst.ct_image.resample_to_grid(grid).cube_hu
+    shifted, scaled = sitk.Image(cube), sitk.Image(cube)
+    shifted.SetOrigin([o + 1.0 for o in cube.GetOrigin()])
+    scaled.SetSpacing([1.1 * s for s in cube.GetSpacing()])
+    for other in (shifted, scaled):
+        with pytest.raises(ValueError, match="not on the target grid"):
+            cst.on_grid(grid, ct=CT(cube_hu=other))
+
 
 @pytest.mark.parametrize("apply_overlap", [True, False])
 def test_record_gives_the_structures_of_on_grid(cst_and_grid, apply_overlap):

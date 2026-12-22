@@ -156,7 +156,8 @@ def _prop_dose_calc(prop_dose_calc: dict, merged: Mapping) -> dict:
 
         kept = dose_grid_resolution(current) if is_full_grid(current) else None
         # A grid the plan took from an imported dose stays while its resolution is not edited.
-        if kept is None or not np.allclose(kept, values, rtol=0.0, atol=1e-9):
+        # The plan forms show and return the resolution with two decimals.
+        if kept is None or not np.allclose(kept, values, rtol=0.0, atol=0.005 + 1e-9):
             prop_dose_calc["dose_grid"] = {"resolution": dict(zip(("x", "y", "z"), values))}
         else:
             prop_dose_calc["dose_grid"] = current

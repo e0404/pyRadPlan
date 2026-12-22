@@ -22,7 +22,7 @@ const BEAMS_TOOLTIP =
   "Drag a beam's source marker along its dashed orbit to change its gantry angle.";
 
 /**
- * "Dose grid voxels": blocks of the stored voxels instead of the interpolation onto the CT.
+ * "Dose grid": blocks of the stored voxels instead of the interpolation onto the CT.
  * Disabled, with `reason` as its tooltip, when the shown quantity is on the CT grid or missing;
  * the choice is kept meanwhile (Qt `set_dose_grid_available`).
  */
@@ -36,7 +36,7 @@ export function DoseGridToggle(props: { available: boolean; reason: string; chec
         onChange={(e) => props.onChange(e.target.checked)}
         data-testid="toggle-dose-grid"
       />
-      Dose grid voxels
+      Dose grid
     </label>
   );
 }

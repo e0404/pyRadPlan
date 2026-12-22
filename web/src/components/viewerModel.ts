@@ -44,14 +44,14 @@ export function displayModel(ct: Volume | null, quantities: Record<string, Volum
   };
 }
 
-/** Tooltip of the "Dose grid voxels" switch while it applies (Qt `_DOSE_GRID_TOOLTIP`). */
+/** Tooltip of the "Dose grid" switch while it applies (Qt `_DOSE_GRID_TOOLTIP`). */
 export const DOSE_GRID_TOOLTIP =
-  "Show the stored values of the displayed quantity as blocks of its own (dose grid)\n" +
-  "voxels, taken from the nearest one, instead of interpolating them onto the CT grid.\n" +
-  "Isolines, structures and the cursor stay on the voxels of the CT.";
+  "Show the stored values of the displayed quantity as blocks on its dose grid\n" +
+  "instead of interpolating them onto the CT grid.\n" +
+  "Structures and the cursor stay on the CT grid.";
 
 /**
- * Whether the "Dose grid voxels" switch applies: the shown quantity is stored on another grid than
+ * Whether the "Dose grid" switch applies: the shown quantity is stored on another grid than
  * the CT. `reason` is the tooltip of the disabled switch.
  */
 export function doseGridSwitch(ct: Volume | null, quantity: Volume | null): { available: boolean; reason: string } {
@@ -59,7 +59,7 @@ export function doseGridSwitch(ct: Volume | null, quantity: Volume | null): { av
   if (sameGrid(ct.grid, quantity.grid)) {
     return {
       available: false,
-      reason: "The displayed quantity is stored on the CT grid:\nthere are no dose grid voxels to show.",
+      reason: "The displayed quantity is stored on the CT grid:\nthere is no other dose grid to show.",
     };
   }
   return { available: true, reason: DOSE_GRID_TOOLTIP };

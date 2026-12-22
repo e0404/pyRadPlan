@@ -156,7 +156,7 @@ def test_the_cursor_reads_unconverted_quantities_without_converting_them(viewer)
 
 
 # ----------------------------------------------------------------------------------------------
-# The "Dose grid voxels" switch
+# The "Dose grid" switch
 # ----------------------------------------------------------------------------------------------
 
 
@@ -176,33 +176,98 @@ def test_the_switch_shows_blocks_of_dose_grid_voxels(viewer, case):
 
     blocks = qw._quantities["physical_dose"]
     assert qw._active_quantity_name == "physical_dose"
-    np.testing.assert_array_equal(blocks, _expected(dose, ct, sitk.sitkNearestNeighbor))
-    # every displayed value is a stored one (or the zero outside the dose grid)
-    stored = np.unique(sitk.GetArrayFromImage(dose))
-    assert np.isin(np.unique(blocks), np.append(stored, 0.0)).all()
-    assert not np.array_equal(blocks, linear)
-    assert blocks.shape == linear.shape == qw._ct.shape
+    # the stored values themselves, not a copy resampled onto the CT grid
+    np.testing.assert_array_equal(blocks, np.transpose(sitk.GetArrayFromImage(dose), (0, 2, 1)))
+    assert linear.shape == qw._ct.shape
 
     viewer.vis_widget.dose_grid_checkbox.setChecked(False)
     assert qw._quantities["physical_dose"] is linear
 
 
-def test_the_switch_renders_the_slice_in_the_ct_index_space(viewer, case):
+@pytest.mark.parametrize("plane", ["Axial", "Sagittal", "Coronal"])
+def test_the_switch_places_the_stored_slice_exactly(viewer, case, plane):
     ct, _, _, dose, _ = case
     qw = viewer.quantity_widget
     viewer.vis_widget.quantity_selector.set_current_key("physical_dose")
+    linear_item = qw._quantity_item
+    assert linear_item.transform().isIdentity()
     viewer.vis_widget.dose_grid_checkbox.setChecked(True)
-    qw.set_plane("Axial")
+    qw.set_plane(plane)
+    axis = qw._PLANE_MAP[plane]
     index = qw.slice_slider.maximum() // 2
     qw.slice_slider.setValue(index)
-    blocks = _expected(dose, ct, sitk.sitkNearestNeighbor)
 
-    shown = np.asarray(qw._quantity_item.image)
-    expected = blocks[index].astype(float)  # the axial slice of the (z, x, y) volume
+    # the slice of the stored image that holds the center of the CT slice
+    to_xyz = [2, 0, 1]  # viewer axis (z, x, y) -> image axis
+    voxel = [0, 0, 0]
+    voxel[to_xyz[axis]] = index
+    point = np.asarray(ct.cube_hu.TransformIndexToPhysicalPoint(voxel))
+    own = (point - dose.GetOrigin())[to_xyz[axis]] / dose.GetSpacing()[to_xyz[axis]]
+    stored = np.transpose(sitk.GetArrayFromImage(dose), (0, 2, 1))
+    expected = np.take(stored, int(np.floor(own + 0.5)), axis=axis).astype(float)
     expected[expected == 0] = np.nan
-    np.testing.assert_allclose(shown, expected, equal_nan=True)
-    # the cursor, too, reads the voxel of the CT grid
-    voxel = (index, 70, 80)
+    np.testing.assert_allclose(np.asarray(qw._quantity_item.image), expected, equal_nan=True)
+
+    # its corners lie where the edges of the outermost voxels do, in CT voxels
+    h, v = (to_xyz[a] for a in qw._plane_axes())
+    rect = qw._quantity_item.mapRectToParent(qw._quantity_item.boundingRect())
+    for image_axis, low, high in ((h, rect.left(), rect.right()), (v, rect.top(), rect.bottom())):
+        first = dose.GetOrigin()[image_axis] - 0.5 * dose.GetSpacing()[image_axis]
+        extent = dose.GetSize()[image_axis] * dose.GetSpacing()[image_axis]
+        start = (first - ct.cube_hu.GetOrigin()[image_axis]) / ct.cube_hu.GetSpacing()[image_axis]
+        assert low == pytest.approx(start + 0.5)
+        assert high == pytest.approx(start + 0.5 + extent / ct.cube_hu.GetSpacing()[image_axis])
+
+    viewer.vis_widget.dose_grid_checkbox.setChecked(False)
+    assert qw._quantity_item.transform().isIdentity()
+
+
+def test_the_isolines_follow_the_placed_slice(viewer):
+    qw = viewer.quantity_widget
+    qw.on_isolines_toggled(True)
+    interpolated = [item.path().boundingRect() for item in qw._iso_items]
+    viewer.vis_widget.dose_grid_checkbox.setChecked(True)
+    placed = [item.path().boundingRect() for item in qw._iso_items]
+    assert placed and len(placed) == len(interpolated)
+    for a, b in zip(placed, interpolated):  # the same places, to within a CT voxel
+        assert a.center().x() == pytest.approx(b.center().x(), abs=1.0)
+        assert a.center().y() == pytest.approx(b.center().y(), abs=1.0)
+        assert a.width() == pytest.approx(b.width(), abs=2.0)
+
+
+def test_slices_beyond_the_dose_grid_show_nothing(qapp, case):
+    ct, cst, _, dose, _ = case
+    size = dose.GetSize()
+    cropped = PlanResult.model_validate({"physical_dose": dose[:, :, 3 : size[2] - 3]})
+    cropped.ct_grid = ct.grid
+    ws = WorkspaceManager()
+    ws.set_many(ct=ct, cst=cst, result=cropped)
+    viewer = ViewingWidget(ws)
+    viewer.vis_widget.dose_grid_checkbox.setChecked(True)
+    qw = viewer.quantity_widget
+    qw.set_plane(next(plane for plane, axis in qw._PLANE_MAP.items() if axis == 0))
+    qw.slice_slider.setValue(0)
+    assert np.isnan(qw._quantity_item.image).all()
+    assert qw._quantities.value_at("physical_dose", (0, 80, 80)) == 0.0
+    viewer.close()
+
+
+def test_a_rotated_dose_is_resampled_for_the_blocks(case):
+    ct, _, _, dose, _ = case
+    rotated = sitk.Image(dose)
+    c, s = np.cos(0.1), np.sin(0.1)
+    rotated.SetDirection((c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0))
+    arrays = DisplayArrays({"dose": rotated}, ct.cube_hu, nearest=True)
+    assert arrays.placement("dose") is None
+    assert arrays["dose"].shape == arrays.shape
+
+
+def test_the_cursor_reads_the_ct_voxel_with_the_switch(viewer, case):
+    ct, _, _, dose, _ = case
+    qw = viewer.quantity_widget
+    viewer.vis_widget.dose_grid_checkbox.setChecked(True)
+    blocks = _expected(dose, ct, sitk.sitkNearestNeighbor)
+    voxel = (60, 70, 80)
     assert f"{float(blocks[voxel]):.4g}" in qw._format_cursor_info(voxel)
 
 

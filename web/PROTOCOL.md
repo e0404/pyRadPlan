@@ -1072,7 +1072,7 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
       resampled onto the CT grid in any case, with a log message. The dose is a result of its
       own (`imported`, or named by its Voxelplan file) that carries the CT grid (`ct_grid`),
       so `view.volume {grid: "stored"}` (amendment 38) sends it on its own, usually cropped,
-      grid and `grid: "ct"` resamples it linearly (0 outside); the viewer's "Dose grid voxels"
+      grid and `grid: "ct"` resamples it linearly (0 outside); the viewer's "Dose grid"
       switch and `analysis.* {grid: "dose"}` work on it as on a calculated dose.
     - `adopt_dose_grid?: boolean` (default `false`; both imports): the plan takes the grid of the
       imported dose (Voxelplan: the first one that is not on the CT grid) as its dose grid, so that a

@@ -91,8 +91,8 @@ try {
   });
   console.log("dose grid:", JSON.stringify(doseGrid));
   expect(doseGrid.stored.join() !== doseGrid.ct.join() && doseGrid.held.length === 1, `shown quantity held on its stored grid (${doseGrid.stored} vs CT ${doseGrid.ct})`);
-  expect(await tid("toggle-dose-grid").isEnabled(), "Dose grid voxels is enabled for a quantity on the dose grid");
-  expect(!(await tid("toggle-dose-grid").isChecked()), "Dose grid voxels is off by default");
+  expect(await tid("toggle-dose-grid").isEnabled(), "Dose grid is enabled for a quantity on the dose grid");
+  expect(!(await tid("toggle-dose-grid").isChecked()), "Dose grid is off by default");
   const gridPixels = (nearest) =>
     app(async (nearest) => {
       const { quantityMap, resampleVolume } = await import("/src/renderer/quantityGrid.ts");
@@ -136,6 +136,34 @@ try {
     expect(cmp.differing <= cmp.pixels * 0.002, `the shader's ${nearest ? "nearest" : "trilinear"} mapping equals the CPU resampling (${cmp.differing} of ${cmp.pixels} pixels differ)`);
     expect(cmp.otherInterpolation > 500, `nearest and trilinear look different (${cmp.otherInterpolation} pixels)`);
   }
+  // The blocks have the edges of the stored voxels, not of the CT voxels: moving the stored grid by
+  // less than half a CT voxel keeps the nearest voxel of every CT voxel centre, but moves the edges.
+  const movedEdges = await app(() => {
+    const { ct, quantities, viewer } = window.__pyrpApp.useApp.getState();
+    const r = window.__pyrpRenderer.renderer;
+    const q = quantities[viewer.activeQuantity];
+    const gl = document.querySelector('[data-testid="viewer-canvas"] canvas');
+    const grab = () => {
+      r.render();
+      const copy = document.createElement("canvas");
+      copy.width = gl.width;
+      copy.height = gl.height;
+      const ctx = copy.getContext("2d");
+      ctx.drawImage(gl, 0, 0);
+      return ctx.getImageData(0, 0, gl.width, gl.height).data;
+    };
+    r.update({ quantityNearest: true });
+    const before = grab();
+    const [x, y, z] = q.grid.origin;
+    r.setQuantity(q.data.data, { ...q.grid, origin: [x + 0.4 * ct.grid.spacing[0], y, z] });
+    const after = grab();
+    r.setQuantity(q.data.data, q.grid);
+    r.update({ quantityNearest: false });
+    let moved = 0;
+    for (let i = 0; i < before.length; i += 4) if (before[i] !== after[i] || before[i + 1] !== after[i + 1] || before[i + 2] !== after[i + 2]) moved += 1;
+    return moved;
+  });
+  expect(movedEdges > 500, `the blocks follow a shift below half a CT voxel (${movedEdges} pixels)`);
   await tid("toggle-dose-grid").check();
   expect((await app(() => window.__pyrpApp.useApp.getState().viewer.doseGridVoxels)) === true, "the switch sets ViewerSettings.doseGridVoxels");
   await shot("dose-grid-voxels");

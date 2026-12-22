@@ -77,7 +77,7 @@ export interface ViewerSettings {
   showOrientation: boolean;
   /**
    * Show a quantity stored on another grid than the CT (the dose grid) as blocks of its own voxels
-   * instead of interpolated onto the CT voxels (Qt "Dose grid voxels"). Kept while the shown
+   * instead of interpolated onto the CT voxels (Qt "Dose grid"). Kept while the shown
    * quantity is on the CT grid, where it has no effect.
    */
   doseGridVoxels: boolean;

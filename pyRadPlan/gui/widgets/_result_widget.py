@@ -401,7 +401,7 @@ class ViewingWidget(WorkspaceWidget):
             self.vis_widget.set_dose_grid_available(
                 False,
                 "The displayed quantity is stored on the CT grid:\n"
-                "there are no dose grid voxels to show.",
+                "there is no other dose grid to show.",
             )
         else:
             self.vis_widget.set_dose_grid_available(True)

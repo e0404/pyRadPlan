@@ -71,10 +71,10 @@ float blend(float a, float b, float t) {
   return t == 0.0 ? a : a + (b - a) * t;
 }
 
-// The quantity at the centre of the CT voxel c, as the resampling onto the CT grid with the
+// The quantity at the continuous CT voxel index c, as the resampling onto the CT grid with the
 // extrapolation value 0: outside beyond half a voxel of the outer voxel centres, the edge voxel within.
-float qtyOnCt(ivec3 c) {
-  vec3 q = vec3(c) * uQtyRatio + uQtyBias;
+float qtyOnCt(vec3 c) {
+  vec3 q = c * uQtyRatio + uQtyBias;
   if (any(lessThan(q, vec3(-0.5))) || any(greaterThanEqual(q, uQtySize - 0.5))) return 0.0;
   q = clamp(q, vec3(0.0), uQtySize - 1.0);
   if (uQtyMode == 1) return qtyAt(ivec3(floor(q + 0.5)));
@@ -106,7 +106,10 @@ void main() {
     if (uQtyMode == 0) {
       q = qtyAt(uQtyOrigin + iuv.x * uQtyDirH + iuv.y * uQtyDirV);
     } else {
-      q = qtyOnCt(uQtyCtOrigin + iuv.x * uQtyCtDirH + iuv.y * uQtyCtDirV);
+      // Interpolated at the centre of the CT voxel; nearest at the fragment itself, so that the
+      // blocks have the exact edges of the quantity's voxels.
+      vec2 c = uQtyMode == 1 ? uv - 0.5 : vec2(iuv);
+      q = qtyOnCt(vec3(uQtyCtOrigin) + c.x * vec3(uQtyCtDirH) + c.y * vec3(uQtyCtDirV));
     }
     // Zero is transparent, as the Qt viewer sets it to NaN before display.
     if (q != 0.0 && !isnan(q)) {

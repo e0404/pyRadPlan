@@ -16,7 +16,7 @@ from pyRadPlan.app._export import export_options, selection_defaults
 from pyRadPlan.app._io import ADOPT_DOSE_GRID_HINT, OWN_GRID_HINT
 from pyRadPlan.app._plan import DEFAULT_PLAN
 from pyRadPlan.app._stages import ADOPT_DOSE_GRID_KEY
-from pyRadPlan.core import grid_of_image
+from pyRadPlan.core import Grid, grid_of_image
 from pyRadPlan.plan import is_full_grid, plan_dose_grid
 
 # --------------------------------------------------------------------------
@@ -444,6 +444,26 @@ def test_there_is_nothing_to_adopt_without_a_plan():
     )
     assert any("there is no plan" in m for m in messages)
     assert not session.workspace.has("pln")
+
+
+def test_a_plan_form_keeps_an_adopted_grid_despite_its_two_decimals():
+    from pyRadPlan.app._plan import build_plan
+
+    grid = Grid(
+        resolution={"x": 2.5390625, "y": 2.5390625, "z": 3.0},
+        dimensions=(40, 30, 20),
+        origin=np.array([-50.0, -40.0, -30.0]),
+    )
+    plan = build_plan(None, {"radiation_mode": "photons", "machine": "Generic"})
+    plan = plan.model_copy(update={"prop_dose_calc": {"dose_grid": grid}})
+
+    shown = [2.54, 2.54, 3.0]  # both plan forms send the resolution with every edit
+    edited = build_plan(plan, {"num_of_fractions": 20, "dose_grid_resolution": shown})
+    assert edited.num_of_fractions == 20
+    assert edited.prop_dose_calc["dose_grid"] == grid
+
+    edited = build_plan(plan, {"dose_grid_resolution": [2.55, 2.54, 3.0]})
+    assert edited.prop_dose_calc["dose_grid"] == {"resolution": {"x": 2.55, "y": 2.54, "z": 3.0}}
 
 
 def test_a_plan_edit_keeps_an_adopted_grid_until_its_resolution_changes(planned):

@@ -20,6 +20,7 @@ from PySide6.QtGui import (
     QPen,
     QPolygonF,
     QShortcut,
+    QTransform,
 )
 from PySide6.QtWidgets import (
     QGraphicsPathItem,
@@ -33,7 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from .._display_names import result_key_labels
-from ._display_arrays import DisplayArrays
+from ._display_arrays import DisplayArrays, Placement
 from ._orientation_marker import OrientationMarker
 
 #: Colour of the beam axis overlay; distinct from the red isocenter marker.
@@ -865,7 +866,7 @@ class QuantityWidget(QWidget):
                 self._quantity_item = None
             return None
 
-        quantity_slice = self._extract_slice(quantity_arr, self._plane, idx).astype(float)
+        quantity_slice = self._quantity_slice(quantity_arr, idx)
         self._hide_zeros(quantity_slice)
 
         if self._quantity_item is None:
@@ -883,6 +884,7 @@ class QuantityWidget(QWidget):
             self._quantity_item.setLookupTable(lut)
             self._quantity_item.setImage(quantity_slice, autoLevels=not self._global_max)
             self._quantity_item.setOpacity(self._quantity_opacity)
+        self._quantity_item.setTransform(self._quantity_transform())
 
         if self._quantity_window is not None:
             center, width = self._quantity_window
@@ -891,6 +893,35 @@ class QuantityWidget(QWidget):
             self._quantity_item.setLevels(self._volume_range(quantity_arr))
 
         return quantity_slice
+
+    def _quantity_placement(self) -> Optional[Placement]:
+        """Where the displayed quantity lies in the CT voxel space, ``None`` if on the CT grid."""
+        if not isinstance(self._quantities, DisplayArrays) or not self._active_quantity_name:
+            return None
+        return self._quantities.placement(self._active_quantity_name)
+
+    def _quantity_slice(self, quantity_arr: np.ndarray, idx: int) -> np.ndarray:
+        """Float copy of the displayed quantity on CT slice *idx*, on its own in-plane grid.
+
+        A quantity shown on its own grid gives its slice at the center of the CT slice, zeros if
+        there is none; :meth:`_quantity_transform` places it.
+        """
+        placed = self._quantity_placement()
+        if placed is not None:
+            own = placed.index(self._PLANE_MAP.get(self._plane, 2), idx)
+            if own is None:
+                return np.zeros([placed.shape[axis] for axis in self._plane_axes()])
+            idx = own
+        return self._extract_slice(quantity_arr, self._plane, idx).astype(float)
+
+    def _quantity_transform(self) -> QTransform:
+        """Map the pixels of :meth:`_quantity_slice` to the view, whose unit is a CT voxel."""
+        placed = self._quantity_placement()
+        if placed is None:
+            return QTransform()
+        h, v = self._plane_axes()
+        scale, offset = placed.scale, placed.offset
+        return QTransform(scale[h], 0.0, 0.0, scale[v], offset[h], offset[v])
 
     def _quantity_cmap(self) -> pg.ColorMap:
         if isinstance(self._quantity_colormap, pg.ColorMap):
@@ -911,7 +942,7 @@ class QuantityWidget(QWidget):
         """Show/hide/update colorbar depending on active mode and available data."""
         if self._active_mode == "quantity" and quantity_arr is not None:
             if quantity_slice is None:
-                quantity_slice = self._extract_slice(quantity_arr, self._plane, idx).astype(float)
+                quantity_slice = self._quantity_slice(quantity_arr, idx)
                 self._hide_zeros(quantity_slice)
             self._ensure_colorbar("quantity", quantity_slice)
         elif self._active_mode == "ct" and self._ct is not None:
@@ -1037,7 +1068,8 @@ class QuantityWidget(QWidget):
 
         if not (self._isolines and quantity_arr is not None and self._show_quantity):
             return
-        quantity_slice = self._extract_slice(quantity_arr, self._plane, idx).astype(float)
+        quantity_slice = self._quantity_slice(quantity_arr, idx)
+        transform = self._quantity_transform()
 
         max_quantity_val = self._volume_range(quantity_arr)[1]
         max_quantity = float(max_quantity_val) if max_quantity_val > 0 else 1.0
@@ -1065,6 +1097,7 @@ class QuantityWidget(QWidget):
             path = _isocurve_path(quantity_slice, val)
             if path is None:
                 continue
+            path = transform.map(path)
             color = cmap.map(val / max_quantity)
             self._iso_items.append(self._add_path_item(path, pg.mkPen(color, width=2), 10))
 
@@ -1802,7 +1835,7 @@ class QuantityWidget(QWidget):
         if mode == "quantity" and self._active_quantity_name:
             arr = self._quantities.get(self._active_quantity_name)
             if arr is not None:
-                slice_data = self._extract_slice(arr, self._plane, idx).astype(float)
+                slice_data = self._quantity_slice(arr, idx)
                 valid = slice_data[np.isfinite(slice_data)]
                 if valid.size > 0:
                     return float(valid.min()), float(valid.max())

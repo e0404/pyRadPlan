@@ -74,7 +74,7 @@ take the same ``grid`` argument.
 
 The GUIs and the application layer keep an imported dose on its own grid by default (*Keep dose
 on its own grid* in the DICOM and Voxelplan import dialogs, ``own_grid`` in the protocol). The
-dose becomes a result of the CT (``result.ct_grid``), so the viewers (*Dose grid voxels*) and
+dose becomes a result of the CT (``result.ct_grid``), so the viewers (*Dose grid*) and
 the analyses (*Dose grid*) treat it like the result of a calculation.
 
 *Use the grid of the dose for the dose calculation* (``adopt_dose_grid``) sets the dose grid of
