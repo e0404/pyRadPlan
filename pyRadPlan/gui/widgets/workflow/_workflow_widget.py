@@ -55,6 +55,7 @@ from pyRadPlan.gui.widgets.optimization import OptimizationStatusWidget
 from pyRadPlan.gui.widgets.optimization._status_window import DEFAULT_METRICS
 from .._base import WorkspaceWidget, Worker
 from .._display_names import bio_model_display_name, quantity_display_name
+from ._start_hint_button import START_HINT_TIP, StartHintButton
 from pyRadPlan.biology._editing import tissue_issues_text
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,11 @@ _INDICATOR_STAGES = {"load": "data", "dij": "dij", "result": "optimization"}
 
 #: Status line of a current result, followed by the number of further results.
 _RESULT_AVAILABLE = "Optimization result available"
+
+#: Tooltip of the Load Example Case… button.
+_LOAD_PHANTOM_TIP = (
+    "Choose an example patient or phantom provided with pyRadPlan (e.g. TG119) and load it"
+)
 
 
 def _file_stem(key: str) -> str:
@@ -174,8 +180,11 @@ class WorkflowWidget(WorkspaceWidget):
         # the duplication is intentional so the workflow reads top to bottom.
         self._btn_load_file = self._add_button("Load File", self._on_load_file)
         self._btn_load_folder = self._add_button("Load Folder", self._on_load_folder)
-        self._btn_import_bin = self._add_button(
-            "Import from Binary", self._on_import_binary, implemented=False
+        self._btn_load_phantom = self._add_button(
+            "Load Example Case…",
+            self._on_load_phantom,
+            tooltip=_LOAD_PHANTOM_TIP,
+            button_class=StartHintButton,
         )
         self._btn_calc_dose = self._add_button("Calc. Dose Influence", self._on_calc_dose)
         self._btn_load_dij = self._add_button("Load Dij", self._on_load_dij)
@@ -213,7 +222,7 @@ class WorkflowWidget(WorkspaceWidget):
         # Col 0: loading
         grid.addWidget(self._btn_load_file, 1, 0)
         grid.addWidget(self._btn_load_folder, 2, 0)
-        grid.addWidget(self._btn_import_bin, 3, 0)
+        grid.addWidget(self._btn_load_phantom, 3, 0)
         # Col 1: dose influence
         grid.addWidget(self._btn_calc_dose, 1, 1)
         grid.addWidget(self._btn_load_dij, 2, 1)
@@ -233,25 +242,18 @@ class WorkflowWidget(WorkspaceWidget):
         text: str,
         slot: Callable,
         *,
-        implemented: bool = True,
         tooltip: Optional[str] = None,
+        button_class: type[QPushButton] = QPushButton,
     ) -> QPushButton:
-        """Create a button wired to *slot*.
+        """Create a button wired to *slot*, registered as an action button.
 
-        Implemented buttons are registered as action buttons (toggled by the
-        busy/enable cycle).  Buttons marked ``implemented=False`` are permanently
-        disabled with an explanatory tooltip and deliberately *not* registered,
-        so the busy cycle never re-enables them.
+        Action buttons are disabled while a computation runs (the busy/enable cycle).
         """
-        btn = QPushButton(text)
+        btn = button_class(text)
         btn.clicked.connect(slot)
-        if not implemented:
-            btn.setEnabled(False)
-            btn.setToolTip(tooltip or "Not yet implemented")
-        else:
-            self._action_buttons.append(btn)
-            if tooltip:
-                btn.setToolTip(tooltip)
+        self._action_buttons.append(btn)
+        if tooltip:
+            btn.setToolTip(tooltip)
         return btn
 
     @staticmethod
@@ -341,6 +343,12 @@ class WorkflowWidget(WorkspaceWidget):
         self._btn_sequence.setToolTip(blocker or "")
         self._btn_save_result.setEnabled("result" in present)
         self._btn_export.setEnabled("ct" in present)
+        # Where to start while nothing is loaded, like the File menu.
+        start_hint = "ct" not in present
+        self._btn_load_phantom.set_start_hint(start_hint)
+        self._btn_load_phantom.setToolTip(
+            f"{START_HINT_TIP}\n{_LOAD_PHANTOM_TIP}" if start_hint else _LOAD_PHANTOM_TIP
+        )
 
     # ------------------------------------------------------------------
     # Background-thread runner
@@ -1042,8 +1050,15 @@ class WorkflowWidget(WorkspaceWidget):
         if operation is not None:
             self._run_operation(operation, on_error=explain)
 
-    def _on_import_binary(self) -> None:
-        QMessageBox.information(self, "Binary Import", "Binary import is not yet implemented.")
+    def _on_load_phantom(self) -> None:
+        from ._phantom_dialog import PhantomDialog  # noqa: PLC0415
+
+        dialog = PhantomDialog(parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        name = dialog.phantom()
+        if name is not None:
+            self.load_phantom(name)
 
     def _on_refresh(self) -> None:
         self._ws.refresh()

@@ -160,7 +160,7 @@ port to WebGPU later.
   frame times.
 - **Frontend gaps:** objectives table is read-only; beam overlay, Load Folder, Load Dij and result
   snapshots are missing or disabled.
-- **One unexplained flake:** an early browser run ignored a "Load Phantom" click once. The test
+- **One unexplained flake:** an early browser run ignored a "Load Example Case" click once. The test
   waits were tightened and later runs passed (four in a row including mine), but the cause was not
   found.
 - **App layer is a draft:** no objective, scenario or algorithm-option editing; no persistence; no

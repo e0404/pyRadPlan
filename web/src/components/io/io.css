@@ -459,9 +459,12 @@ table.qt.selectable tbody tr.problem.selected {
   color: var(--warn-text);
 }
 
-/* Where to start while nothing is loaded: File > Open Example Phantom > TG119. */
+/* Where to start while nothing is loaded: File > Open Example Case > TG119 and the workflow's
+   Load Example Case… button. */
 .menubar .menu > button.start-hint,
-.menu-popup .item.start-hint {
+.menu-popup .item.start-hint,
+.btn.start-hint:not(:disabled),
+.btn.start-hint:hover:not(:disabled) {
   background: var(--accent-soft);
   box-shadow: inset 0 -2px 0 var(--accent);
   font-weight: 600;

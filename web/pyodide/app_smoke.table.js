@@ -143,6 +143,12 @@ data = load_data("/tmp/smoke/tg119_native.pkl")
   { v: 1, method: "base_data.list", params: { kind: "machines" }, expect: (r) => has(r, "rows") },
   {
     v: 1,
+    method: "data.provided_phantoms",
+    session: false,
+    expect: (r) => r.phantoms?.[0]?.name === "TG119" || JSON.stringify(r),
+  },
+  {
+    v: 1,
     method: "cst.get",
     expect: (r) => has(r, "structures"),
     after: (r, ctx) => {

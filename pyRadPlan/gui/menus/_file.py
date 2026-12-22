@@ -13,17 +13,25 @@ from typing import Optional, get_args
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import QMenu, QMenuBar, QWidget
+from PySide6.QtWidgets import (
+    QMenu,
+    QMenuBar,
+    QStyle,
+    QStyleOptionMenuItem,
+    QStylePainter,
+    QWidget,
+)
 
 from pyRadPlan._settings import GuiSettings, GuiUiMode, get_settings
 from pyRadPlan.core import user_base_data_dir
 from pyRadPlan.gui.workspace import WorkspaceManager
+from pyRadPlan.gui._theme import start_hint_color
 from pyRadPlan.gui.widgets.workflow import WorkflowWidget
+from pyRadPlan.gui.widgets.workflow._start_hint_button import START_HINT_TIP
 from pyRadPlan.io import list_phantoms
 
 from ._base_data import open_folder_in_browser
 from ._settings import apply_settings_values
-from ._view import _palette_dark
 
 #: Tooltip per GUI presentation mode (``settings.gui.ui_mode``).
 _UI_MODE_TIPS = {
@@ -32,16 +40,13 @@ _UI_MODE_TIPS = {
     "agentic": "Let the planning agent create plans from clinical goals",
 }
 
-#: While nothing is loaded, File > Open Example Phantom > TG119 is highlighted as the place to
+#: While nothing is loaded, File > Open Example Case > TG119 is highlighted as the place to
 #: start (as in the web version's ``menuModel.ts``).
 START_HINT_PHANTOM = "TG119"
-START_HINT_TIP = "Start here: open an example phantom, e.g. TG119"
 
 
 def _hint_color(widget: QWidget) -> QColor:
-    # The web version's --accent (light / dark); the palette's highlight is the system
-    # accent color, which can be anything.
-    return QColor("#2a82da" if _palette_dark(widget.palette()) else "#005fb8")
+    return start_hint_color(widget.palette())
 
 
 def _hint_icon(widget: QWidget) -> QIcon:
@@ -95,9 +100,15 @@ class StartHintMenuBar(QMenuBar):
         color = _hint_color(self)
         tint = QColor(color)
         tint.setAlpha(70)
-        painter = QPainter(self)
+        painter = QStylePainter(self)
         painter.fillRect(rect, tint)
         painter.fillRect(rect.left(), rect.bottom() - 1, rect.width(), 2, color)
+        # The entry again on top of the tint: a tint over its text would wash the text out.
+        option = QStyleOptionMenuItem()
+        self.initStyleOption(option, action)
+        option.rect = rect
+        painter.setClipRect(rect)
+        painter.drawControl(QStyle.ControlElement.CE_MenuBarItem, option)
         painter.end()
 
 
@@ -146,7 +157,7 @@ class FileMenu(QMenu):
         )
         self._act_load_folder.triggered.connect(self._wf.load_folder)
 
-        self._phantom_menu = self.addMenu("Open Example Phantom")
+        self._phantom_menu = self.addMenu("Open Example Case")
         self._phantom_menu.setToolTipsVisible(True)
         # Rebuilt on every opening, so phantoms copied into a folder appear without a restart.
         self._phantom_menu.aboutToShow.connect(self._rebuild_phantom_menu)
@@ -203,7 +214,7 @@ class FileMenu(QMenu):
 
     @property
     def start_hint(self) -> bool:
-        """Whether Open Example Phantom is highlighted as the place to start (nothing loaded)."""
+        """Whether Open Example Case is highlighted as the place to start (nothing loaded)."""
         return self._start_hint
 
     def _show_start_hint(self) -> None:

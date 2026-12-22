@@ -93,8 +93,12 @@ def test_settings_forms(client, restore_settings):
     assert [s["id"] for s in result["sections"]] == ["general", "xp", "ai", "gui"]
     assert _section(result, "xp")["title"] == "XP (Backend)"
     general = _section(result, "general")["form"]
-    assert [f["name"] for f in general["fields"]] == ["base_data_path", "result_grid"]
-    result_grid = general["fields"][1]
+    assert [f["name"] for f in general["fields"]] == [
+        "base_data_path",
+        "provided_phantoms_path",
+        "result_grid",
+    ]
+    result_grid = general["fields"][2]
     assert result_grid["type"] == "choice"
     assert [c["value"] for c in result_grid["choices"]] == ["dose_grid", "both", "ct_grid"]
     assert general["values"]["result_grid"] == "dose_grid"
@@ -185,8 +189,8 @@ def test_settings_locked_without_host_paths(client, restore_settings, monkeypatc
     monkeypatch.setattr(app_settings, "running_in_pyodide", lambda: True)
     result = client.ok("app.settings", session=False)["result"]
     fields = {f["name"]: f for f in _section(result, "general")["form"]["fields"]}
-    field = fields["base_data_path"]
-    assert field["editable"] is False and field["reason"]
+    for name in ("base_data_path", "provided_phantoms_path"):
+        assert fields[name]["editable"] is False and fields[name]["reason"]
     assert "editable" not in fields["result_grid"] or fields["result_grid"]["editable"]
     params = {"section": "general", "values": {"base_data_path": "/somewhere"}}
     response = client.call("app.settings_set", params, session=False)

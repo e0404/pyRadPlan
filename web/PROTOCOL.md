@@ -421,6 +421,7 @@ default is `"total"` (`parity.md`, ambiguity 1); the web profile adopts it once 
 | Method | Cost | Params | Result |
 |---|---|---|---|
 | `data.load_file` (extended) | long | `{filename, data, kind?: "auto", name?}` | `SessionState`. Accepts `.mat`, `.npz`, `.h5`, `.hdf5` (amendment 27), `.pkl`, `.pickle` (pickles not in the browser: `PreconditionError(code="not_available")`). A file with a CT replaces all results (a workspace pickle restores all of its results and the active name; older files with `saved_result_tags` are migrated); without a CT a loaded plan result replaces only the active result and a loaded dose is added as a further result (amendment 26). The `kind`s `"ct_new"`, `"ct_replace"`, `"structures"`, `"dose"` are reserved for image files and fail with `PreconditionError(code="not_available")` without image IO; `name?` names the result of a `"dose"` import (default: the file stem) |
+| `data.provided_phantoms` | read | `{}` | `{phantoms: [{name, source: "bundled" \| "provided", location: "local" \| "download", path}]}`: the curated phantoms of Load Example Case… (`pyRadPlan.io.provided_phantoms`), shipped ones first, then those of `settings.provided_phantoms_path`; each `name` is loaded with `data.load_phantom` (amendment 40). No session |
 | `data.load_dij` | long | `{filename, data}` | `SessionState`; merges `stf` + `dij` from the file (`.pkl` not in the browser); `PreconditionError(code="no_dij")` when it holds none |
 | `export.save` | long | `{object, format, quantities?: string[], structure_format?: "rtstruct" \| "seg" \| "layers", dose_grid?: boolean = true, basename?}` | `FileResult`. `quantities` (component keys of any result) for `object: "result"`, default the full quantities of all results; `dose_grid` (amendment 39, `object: "result"` only) writes them on the grid they are stored on (true) or resampled onto the CT grid (false). Workspace files (HDF5, pickle) store all results and the active name |
 
@@ -1099,3 +1100,7 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
       imported doses onto the CT grid. The mock backend keeps an imported DICOM dose on the
       mock's dose grid (`own_grid`) and takes its voxel size for the plan (`adopt_dose_grid`);
       it refuses a non-boolean new param with a `ValueError`.
+40. 2026-12-21 (Load Example Case…): **added** `data.provided_phantoms` (no session): the curated
+    phantoms, those shipped with pyRadPlan and those of the folders of the new General setting
+    `provided_phantoms_path` (locked in the browser like `base_data_path`). `data.load_phantom`
+    finds them by name, after the shipped phantoms and before the user's and the shared ones.

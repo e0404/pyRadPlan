@@ -82,6 +82,16 @@ export interface BaseDataFolder {
   path: string;
 }
 
+/** A curated phantom of `data.provided_phantoms` (Python `pyRadPlan.io.ProvidedPhantom`). */
+export interface ProvidedPhantom {
+  name: string;
+  /** Shipped with pyRadPlan, or in a folder of `settings.provided_phantoms_path`. */
+  source: "bundled" | "provided";
+  /** On this computer, or to be downloaded first (none yet). */
+  location: "local" | "download";
+  path: string;
+}
+
 export interface BaseDataRow {
   name: string;
   file: string;
@@ -250,6 +260,7 @@ export interface IoMethods {
   "data.scan_dicom": { params: { files: DicomUploadFile[] }; result: DicomCatalog };
   "data.import_dicom": { params: DicomSelection; result: SessionState };
   "data.discard_dicom": { params: Record<string, never>; result: Record<string, never> };
+  "data.provided_phantoms": { params: Record<string, never>; result: { phantoms: ProvidedPhantom[] } };
   "export.save": { params: ExportSaveParams; result: FileResult };
   "export.options": { params: Record<string, never>; result: { kinds: ExportKindSpec[] } };
   "export.bundle": { params: ExportSelection & { basename?: string }; result: FileResult };

@@ -304,7 +304,16 @@ def test_start_hint_until_something_is_loaded(qapp, test_data_photons):
     tg119 = [a for a in file_menu._phantom_menu.actions() if a.data() == "TG119"]
     assert tg119 and tg119[0].font().bold()
     assert not file_menu._act_load_file.font().bold()
-    win.menuBar().grab()  # paints the tint
+    bar = win.menuBar()
+    rect = bar.actionGeometry(file_menu.menuAction())
+    image = bar.grab(rect).toImage()  # paints the tint
+    # the tint lies under the label: the text of File keeps the color of the palette
+    text = bar.palette().buttonText().color().rgb()
+    assert any(
+        image.pixelColor(x, y).rgb() == text
+        for x in range(2, image.width() - 2)
+        for y in range(2, image.height() - 4)
+    )
 
     ct, cst, _ = test_data_photons
     ws.set_many(ct=ct, cst=cst)
@@ -410,7 +419,11 @@ def test_settings_dialog_shows_subconfig_tabs(qapp):
     titles = [dialog._tabs.tabText(i) for i in range(dialog._tabs.count())]
     # The top-level fields that are no sub-configuration form the General tab.
     assert titles[0] == "General"
-    assert list(dialog._general_form._editors) == ["base_data_path", "result_grid"]
+    assert list(dialog._general_form._editors) == [
+        "base_data_path",
+        "provided_phantoms_path",
+        "result_grid",
+    ]
     assert "XP (Backend)" in titles
     assert "AI" in titles
     assert "GUI" in titles

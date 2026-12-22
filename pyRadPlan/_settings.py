@@ -359,6 +359,11 @@ class PyRadPlanSettings(_PyRadPlanBaseSettings):
         laid out like the user's data folder (``<folder>/phantoms``,
         ``<folder>/machines``, ...) and searched after it, e.g. to provide the cases
         of a course; see :mod:`pyRadPlan.core._base_data`.
+    provided_phantoms_path : str
+        Folders of curated phantoms (``PYRADPLAN_PROVIDED_PHANTOMS_PATH``), separated like
+        :attr:`base_data_path`. Their ``.mat`` and ``.npz`` files are offered by the GUI's
+        Load Example Case… after the phantoms shipped with pyRadPlan, e.g. the datasets of a
+        standalone installation for teaching; see :func:`pyRadPlan.io.provided_phantoms`.
     result_grid : {"dose_grid", "both", "ct_grid"}
         The grid a plan result stores its quantities on (``PYRADPLAN_RESULT_GRID``).
         ``"dose_grid"`` (default) keeps them on the grid of the dose calculation, which is far
@@ -394,6 +399,11 @@ class PyRadPlanSettings(_PyRadPlanBaseSettings):
         default="",
         description="Shared base data folders searched after your own, separated like PATH "
         "(';' on Windows, ':' elsewhere); each holds e.g. phantoms/ and machines/ folders.",
+    )
+    provided_phantoms_path: str = Field(
+        default="",
+        description="Folders of curated phantoms (.mat, .npz) offered by Load Example Case… after "
+        "pyRadPlan's own, separated like PATH (';' on Windows, ':' elsewhere).",
     )
     result_grid: ResultGridMode = Field(
         default="dose_grid",

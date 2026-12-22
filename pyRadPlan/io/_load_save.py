@@ -3,7 +3,9 @@
 import os
 import warnings
 import logging
-from typing import Any, Optional, Union
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, Optional, Union
 
 import SimpleITK as sitk
 
@@ -64,9 +66,77 @@ def available_phantoms() -> list[str]:
     return [os.path.splitext(entry.name)[0] for entry in list_phantoms()]
 
 
+@dataclass(frozen=True)
+class ProvidedPhantom:
+    """A curated phantom (see :func:`provided_phantoms`).
+
+    Attributes
+    ----------
+    name : str
+        Name of the phantom, its file name without the ending.
+    path : Traversable or Path
+        Location of the file.
+    source : {"bundled", "provided"}
+        Whether it ships with pyRadPlan or is in a folder of
+        ``pyRadPlan.settings.provided_phantoms_path``.
+    location : {"local", "download"}
+        Whether the file is on this computer or must be downloaded first (none yet).
+    """
+
+    name: str
+    path: Any
+    source: Literal["bundled", "provided"]
+    location: Literal["local", "download"] = "local"
+
+
+def provided_phantoms_dirs() -> list[Path]:
+    """Folders listed in ``pyRadPlan.settings.provided_phantoms_path``."""
+    from pyRadPlan._settings import get_settings  # noqa: PLC0415
+
+    entries = get_settings().provided_phantoms_path.split(os.pathsep)
+    return [Path(entry.strip()).expanduser() for entry in entries if entry.strip()]
+
+
+def provided_phantoms() -> list[ProvidedPhantom]:
+    """Return the curated phantoms: those shipped with pyRadPlan, then the provided ones.
+
+    The provided phantoms are the ``.mat`` and ``.npz`` files directly in the folders of
+    ``pyRadPlan.settings.provided_phantoms_path`` (``PYRADPLAN_PROVIDED_PHANTOMS_PATH``), each
+    folder sorted by name, e.g. the datasets of a standalone installation for teaching. Unlike
+    :func:`list_phantoms`, the user's and the shared phantom folders are not included. A file
+    named like one listed before it is skipped, whatever its ending.
+    """
+    endings = get_base_data_kind("phantoms").endings
+    phantoms: list[ProvidedPhantom] = []
+    seen: set[str] = set()
+
+    def add(name: str, path: Any, source: Literal["bundled", "provided"]) -> None:
+        stem = os.path.splitext(name)[0]
+        if stem.casefold() not in seen:
+            seen.add(stem.casefold())
+            phantoms.append(ProvidedPhantom(stem, path, source))
+
+    for entry in list_base_data("phantoms", source="bundled"):
+        add(entry.name, entry.path, "bundled")
+    for folder in provided_phantoms_dirs():
+        if not folder.is_dir():
+            logger.warning("Provided phantom folder %s does not exist", folder)
+            continue
+        files = sorted(
+            (f for f in folder.iterdir() if f.is_file() and f.suffix.lower() in endings),
+            key=lambda f: (f.name.casefold(), f.name),
+        )
+        for file in files:
+            add(file.name, file, "provided")
+    return phantoms
+
+
 def phantom_path(name: str) -> Any:
     """
-    Resolve a phantom by name (see :func:`list_phantoms`).
+    Resolve a phantom by name (see :func:`provided_phantoms` and :func:`list_phantoms`).
+
+    The phantoms shipped with pyRadPlan come first, then the provided ones, then those of the
+    user's and the shared phantom folders.
 
     Parameters
     ----------
@@ -88,11 +158,12 @@ def phantom_path(name: str) -> Any:
     stem, ending = os.path.splitext(name)
     if ending.lower() not in get_base_data_kind("phantoms").endings:
         stem = name
-    phantoms = list_phantoms()
-    for entry in phantoms:
-        if os.path.splitext(entry.name)[0].casefold() == stem.casefold():
-            return entry.path
-    names = ", ".join(os.path.splitext(entry.name)[0] for entry in phantoms)
+    candidates = [(p.name, p.path) for p in provided_phantoms()]
+    candidates += [(os.path.splitext(e.name)[0], e.path) for e in list_phantoms()]
+    for candidate, path in candidates:
+        if candidate.casefold() == stem.casefold():
+            return path
+    names = ", ".join(dict.fromkeys(candidate for candidate, _ in candidates))
     raise FileNotFoundError(f"No phantom named {name!r}; available: {names}")
 
 

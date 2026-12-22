@@ -352,7 +352,7 @@ def locked_reason(section: str, name: str) -> Optional[str]:
         if running_in_pyodide():
             return "The browser version is updated on the server"
         return _override_reason(section, name)
-    if section == "general" and name == "base_data_path":
+    if section == "general" and name in ("base_data_path", "provided_phantoms_path"):
         return _NO_HOST_FILES if running_in_pyodide() else None
     if section == "general" and name == "result_grid":
         return _override_reason(section, name)

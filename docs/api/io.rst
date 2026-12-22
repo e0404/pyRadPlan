@@ -16,6 +16,8 @@ Loading and saving
    load_tg119
    list_phantoms
    available_phantoms
+   provided_phantoms
+   ProvidedPhantom
    phantom_path
    load_binary_patient
    list_image_files
