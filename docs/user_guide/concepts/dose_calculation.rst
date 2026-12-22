@@ -200,6 +200,34 @@ where necessary; the interpolated cubes are cached on the result, within a memor
 :meth:`~pyRadPlan.dij.Dij.compute_result_ct_grid` always store on the dose grid and the CT grid,
 respectively.
 
+.. _adapt_scripts_to_dose_grid_results:
+
+.. admonition:: Adapting scripts to results on the dose grid
+
+   Up to version 0.10, results held their quantities on the CT grid. A script that combines
+   ``result.physical_dose`` with something on the CT grid has to be adapted. Most such scripts
+   stop with a shape or index error, but **CT indices that happen to fit into the smaller dose
+   grid silently read other voxels**, so check every place that indexes a result.
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 40 60
+
+      * - The script ...
+        - Use
+      * - indexes the dose with ``voi.mask`` or CT indices (``ct.size``)
+        - ``result.ct_quantity("physical_dose").values``
+      * - computes a single quality indicator with ``voi.mask``
+        - ``Mean.compute_from(quantity=result.ct_quantity("physical_dose"), mask=voi.mask)``
+      * - plots the difference of two doses as an array
+        - the difference of the images,
+          ``result_a.physical_dose.values - result_b.physical_dose.values``, which keeps its grid
+      * - should run unchanged
+        - ``PYRADPLAN_RESULT_GRID=ct_grid`` or ``settings.result_grid = "ct_grid"``
+
+   ``DVHCollection.from_structure_set``, ``QICollection.from_structure_set``, ``plot_slice`` and
+   the viewers handle both grids themselves.
+
 Plan analysis follows the grid of the quantity. :meth:`pyRadPlan.analysis.DVHCollection.from_structure_set`
 and :meth:`pyRadPlan.analysis.QICollection.from_structure_set` resample the *full* structures
 (not the overlap-cut ones of the optimization) onto the dose grid with nearest neighbor
