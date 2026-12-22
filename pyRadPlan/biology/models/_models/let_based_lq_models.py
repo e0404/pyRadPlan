@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from typing import Any, Optional
 
 import array_api_compat
+from pydantic import field_validator
 
 from pyRadPlan.biology.models._evaluator import BioModelEvaluator, ParametricEvaluator
 from pyRadPlan.biology.models._resolution import TissueIssue
@@ -18,11 +19,23 @@ class LETBasedLQModel(LQModel):
 
     Requires LET kernels from the dose engine in addition to physical dose. Machines with
     several LET kernel sets (e.g. dose- and track-averaged LET) are disambiguated by the
-    ``quantity_variants`` parameter of the concrete models, e.g. ``{"let": "LETd"}``.
+    ``quantity_variants`` parameter, e.g. ``{"let": "LETd"}``.
+
+    Parameters
+    ----------
+    quantity_variants : dict[str, str], optional
+        Variant of the LET definition to use, e.g. ``{"let": "LETd"}``; empty means none.
     """
 
     required_quantities = ("physical_dose", "let")
     kernel_set_kind = "let"
+
+    quantity_variants: Optional[dict[str, str]] = None
+
+    @field_validator("quantity_variants")
+    @classmethod
+    def _empty_variants_are_none(cls, value: Optional[dict[str, str]]) -> Optional[dict[str, str]]:
+        return value or None
 
     def kernel_set_issue(self, kernel_set: Any) -> Optional[TissueIssue]:
         """Dose engines interpolate the LET kernel field ``let`` only."""
@@ -95,22 +108,14 @@ class Wedenberg(RBEMinMax):
     description = "Phenomenological proton RBE from LET and α_x/β_x (Wedenberg 2013)."
     possible_radiation_modes = ("protons",)
 
-    def __init__(
-        self,
-        p0: float = 1.0,
-        p1: float = 0.434,
-        p2: float = 1.0,
-        quantity_variants: Optional[dict[str, str]] = None,
-    ):
-        self.quantity_variants = dict(quantity_variants) if quantity_variants else None
-        self.p0_WED = p0
-        self.p1_WED = p1
-        self.p2_WED = p2
+    p0: float = 1.0
+    p1: float = 0.434
+    p2: float = 1.0
 
     def rbe_min_max(self, let, alpha_x, beta_x):
         """Return (rbe_min, rbe_max) from the Wedenberg model."""
-        rbe_max = self.p0_WED + (self.p1_WED * let) / (alpha_x / beta_x)
-        rbe_min = self.p2_WED
+        rbe_max = self.p0 + (self.p1 * let) / (alpha_x / beta_x)
+        rbe_min = self.p2
         return rbe_min, rbe_max
 
 
@@ -128,26 +133,17 @@ class MCNamara(RBEMinMax):
     possible_radiation_modes = ("protons",)
     requires_positive_reference = ("alpha_x", "beta_x")
 
-    def __init__(
-        self,
-        p0: float = 0.999064,
-        p1: float = 0.35605,
-        p2: float = 1.1012,
-        p3: float = -0.0038703,
-        quantity_variants: Optional[dict[str, str]] = None,
-    ):
-        self.quantity_variants = dict(quantity_variants) if quantity_variants else None
-        self.p0_MCN = p0
-        self.p1_MCN = p1
-        self.p2_MCN = p2
-        self.p3_MCN = p3
+    p0: float = 0.999064
+    p1: float = 0.35605
+    p2: float = 1.1012
+    p3: float = -0.0038703
 
     def rbe_min_max(self, let, alpha_x, beta_x):
         """Return (rbe_min, rbe_max) from the McNamara model."""
         xp = array_api_compat.array_namespace(let)
         abr = alpha_x / beta_x
-        rbe_max = self.p0_MCN + (self.p1_MCN * let) / abr
-        rbe_min = self.p2_MCN + self.p3_MCN * xp.sqrt(abr) * let
+        rbe_max = self.p0 + (self.p1 * let) / abr
+        rbe_min = self.p2 + self.p3 * xp.sqrt(abr) * let
         return rbe_min, rbe_max
 
 
@@ -163,27 +159,17 @@ class Carabe(RBEMinMax):
     description = "Phenomenological proton RBE from LET and α_x/β_x (Carabe 2007)."
     possible_radiation_modes = ("protons",)
 
-    def __init__(
-        self,
-        p0: float = 0.843,
-        p1: float = 0.154,
-        p2: float = 2.686,
-        p3: float = 1.09,
-        p4: float = 0.006,
-        quantity_variants: Optional[dict[str, str]] = None,
-    ):
-        self.quantity_variants = dict(quantity_variants) if quantity_variants else None
-        self.p0_CAR = p0
-        self.p1_CAR = p1
-        self.p2_CAR = p2
-        self.p3_CAR = p3
-        self.p4_CAR = p4
+    p0: float = 0.843
+    p1: float = 0.154
+    p2: float = 2.686
+    p3: float = 1.09
+    p4: float = 0.006
 
     def rbe_min_max(self, let, alpha_x, beta_x):
         """Return (rbe_min, rbe_max) from the Carabe model."""
         abr = alpha_x / beta_x
-        rbe_max = self.p0_CAR + ((self.p1_CAR * self.p2_CAR) / abr) * let
-        rbe_min = self.p3_CAR + ((self.p4_CAR * self.p2_CAR) / abr) * let
+        rbe_max = self.p0 + ((self.p1 * self.p2) / abr) * let
+        rbe_min = self.p3 + ((self.p4 * self.p2) / abr) * let
         return rbe_min, rbe_max
 
 
@@ -199,24 +185,16 @@ class HeliumMairani(RBEMinMax):
     description = "Phenomenological helium RBE from LET and α_x/β_x (Mairani 2016)."
     possible_radiation_modes = ("helium",)
 
-    def __init__(
-        self,
-        p0: float = 1.36938e-1,
-        p1: float = 9.73154e-3,
-        p2: float = 1.51998e-2,
-        quantity_variants: Optional[dict[str, str]] = None,
-    ):
-        self.quantity_variants = dict(quantity_variants) if quantity_variants else None
-        self.p0_HEL = p0
-        self.p1_HEL = p1
-        self.p2_HEL = p2
+    p0: float = 1.36938e-1
+    p1: float = 9.73154e-3
+    p2: float = 1.51998e-2
 
     def rbe_min_max(self, let, alpha_x, beta_x):
         """Return (rbe_min, rbe_max) from the Mairani helium model."""
         xp = array_api_compat.array_namespace(let)
-        f_qe = (self.p1_HEL * let**2) * xp.exp(-self.p2_HEL * let)
+        f_qe = (self.p1 * let**2) * xp.exp(-self.p2 * let)
         # the linear quadratic fit yielded the best fitting result
-        rbe_max = 1 + (self.p0_HEL + beta_x / alpha_x) * f_qe
+        rbe_max = 1 + (self.p0 + beta_x / alpha_x) * f_qe
         rbe_min = 1  # no gain in using fitted parameters over a constant value of 1
         return rbe_min, rbe_max
 
@@ -233,26 +211,17 @@ class LinearScaling(RBEMinMax):
     description = "α scaled linearly with LET (Frese 2011)."
     possible_radiation_modes = ("protons", "helium", "carbon")
 
-    def __init__(
-        self,
-        lambda_1_1: float = 0.008,
-        corr_fac_entrance_rbe: float = 0.5,
-        upper_let_threshold: float = 30.0,
-        lower_let_threshold: float = 0.3,
-        quantity_variants: Optional[dict[str, str]] = None,
-    ):
-        self.quantity_variants = dict(quantity_variants) if quantity_variants else None
-        self.p_lamda_1_1 = lambda_1_1
-        self.p_corrFacEntrancerbe = corr_fac_entrance_rbe  # [keV/um]
-        self.p_upperLETThreshold = upper_let_threshold  # [keV/um]
-        self.p_lowerLETThreshold = lower_let_threshold  # [keV/um]
+    lambda_1_1: float = 0.008
+    corr_fac_entrance_rbe: float = 0.5
+    upper_let_threshold: float = 30.0  # [keV/um]
+    lower_let_threshold: float = 0.3  # [keV/um]
 
     def rbe_min_max(self, let, alpha_x, beta_x):
         """Return (rbe_min, rbe_max) from the linear scaling model."""
         xp = array_api_compat.array_namespace(let)
-        let = xp.clip(let, self.p_lowerLETThreshold, self.p_upperLETThreshold)
-        alpha_0 = alpha_x - self.p_lamda_1_1 * self.p_corrFacEntrancerbe
-        alpha = alpha_0 + self.p_lamda_1_1 * let
+        let = xp.clip(let, self.lower_let_threshold, self.upper_let_threshold)
+        alpha_0 = alpha_x - self.lambda_1_1 * self.corr_fac_entrance_rbe
+        alpha = alpha_0 + self.lambda_1_1 * let
         rbe_max = xp.where(alpha_x > 0, alpha / xp.where(alpha_x > 0, alpha_x, 1.0), 0.0)
         rbe_min = 1
         return rbe_min, rbe_max

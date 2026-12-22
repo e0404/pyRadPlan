@@ -2,6 +2,8 @@
 
 from typing import Any, ClassVar
 
+from pydantic import field_validator
+
 from pyRadPlan.biology.models._base import BiologicalModel
 from pyRadPlan.biology.models._evaluator import BioModelEvaluator, ParametricEvaluator
 
@@ -31,10 +33,14 @@ class ConstantRBEModel(BiologicalModel):
     # RBE is applied through dij.rbe, not returned as an evaluator quantity.
     output_quantities = ()
 
-    def __init__(self, rbe: float = 1.1):
-        if rbe <= 0:
+    rbe: float = 1.1
+
+    @field_validator("rbe")
+    @classmethod
+    def _rbe_is_positive(cls, value: float) -> float:
+        if value <= 0:
             raise ValueError("Constant RBE must be positive.")
-        self.rbe = float(rbe)
+        return value
 
     def evaluator(self, machine: Any, voxel_params: dict[str, Any]) -> BioModelEvaluator:
         """Create the evaluator of this model for this machine."""
