@@ -4,6 +4,7 @@ import inspect
 import logging
 from typing import Any, Union
 
+from pydantic import ValidationError
 from pydantic.alias_generators import to_snake
 
 from pyRadPlan.biology.models._base import BiologicalModel
@@ -136,15 +137,16 @@ def create_bio_model(spec: BioModelSpec, radiation_mode: str | None = None) -> B
     ----------
     spec : str | dict | BiologicalModel
         Model name (``"constant_rbe"``, ``"WED"``, ...), a dict ``{"model": <name>,
-        **constructor arguments}`` (camelCase keys are accepted), or an existing model.
+        **parameters}`` (camelCase keys are accepted), or an existing model.
     radiation_mode : str, optional
         If given, the model must support this modality.
 
     Raises
     ------
     ValueError
-        Unknown model name, unknown / invalid constructor arguments, or a model that does
-        not support ``radiation_mode``.
+        Unknown model name, unknown parameters, or a model that does not support
+        ``radiation_mode``. An invalid value of a known parameter raises pydantic's
+        ``ValidationError``, a ``ValueError`` as well.
     """
     if isinstance(spec, BiologicalModel):
         model = spec
@@ -175,11 +177,12 @@ def create_bio_model(spec: BioModelSpec, radiation_mode: str | None = None) -> B
         cls = BIO_MODELS[name]
         try:
             model = cls(**kwargs)
-        except TypeError as exc:
-            accepted = [p for p in inspect.signature(cls.__init__).parameters if p != "self"]
+        except ValidationError as exc:
+            if not any(error["type"] == "extra_forbidden" for error in exc.errors()):
+                raise
             raise ValueError(
                 f"Invalid parameters for biological model '{name}': {exc}. "
-                f"Accepted parameters: {accepted}"
+                f"Accepted parameters: {list(cls.model_fields)}"
             ) from exc
 
     type(model).validate_declarations()
@@ -216,7 +219,7 @@ def bio_model_spec_from_matrad(spec: Any) -> BioModelSpec:
 
     matRad stores either the model name or the model object as a struct whose fields include
     the model name (``model``) next to non-parameter metadata (``possibleRadiationModes``,
-    ``requiredQuantities``, ...). Metadata fields are dropped; constructor parameters are
+    ``requiredQuantities``, ...). Metadata fields are dropped; model parameters are
     kept (camelCase keys are converted to snake_case, e.g. ``RBE`` to ``rbe``).
 
     Parameters
@@ -239,7 +242,7 @@ def bio_model_spec_from_matrad(spec: Any) -> BioModelSpec:
         raise ValueError(
             f"Unknown biological model '{name}'. Registered models: {sorted(BIO_MODELS)}"
         )
-    accepted = set(inspect.signature(BIO_MODELS[name].__init__).parameters) - {"self"}
+    accepted = set(BIO_MODELS[name].model_fields)
     params, dropped = {}, []
     for key, value in spec.items():
         snake = to_snake(key) if any(c.isupper() for c in key) else key
