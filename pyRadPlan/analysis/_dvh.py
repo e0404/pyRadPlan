@@ -346,8 +346,8 @@ class DVH(PyRadPlanBaseModel):
         # First check if mask is provided and is valid
         if mask is not None:
             if isinstance(mask, sitk.Image):
-                # Convert SimpleITK mask to numpy array
-                mask = sitk.GetArrayViewFromImage(mask)
+                # A copy: this drops the image, which may be a temporary of the caller
+                mask = sitk.GetArrayFromImage(mask)
 
             # Mask has either same dimensionality as quantity, or is a linear mask
             if mask.shape != quantity.shape:

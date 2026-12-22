@@ -688,7 +688,8 @@ class ViewCache:
 
         def build() -> np.ndarray:
             voi = self.dose_structures(name).vois[index]
-            return (sitk.GetArrayViewFromImage(voi._nominal_mask_3d()) != 0).astype(np.uint8)
+            # A copy: the 3D mask of a 4D one is a temporary image, whose view would dangle
+            return (sitk.GetArrayFromImage(voi._nominal_mask_3d()) != 0).astype(np.uint8)
 
         return self._cached(("dose_mask", index, _geometry_key(source)), build)
 

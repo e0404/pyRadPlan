@@ -125,6 +125,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `DVH.compute` with a temporary mask image (e.g. one phase of a 4D mask) and the voxel counts of 4D structures in the GUIs' structure tables read memory that was already released, which gave wrong values or crashed Python
 - A biological model created with default parameters compared unequal to one with the same values passed explicitly (`ConstantRBEModel() != ConstantRBEModel(rbe=1.1)`, and so did plans and dijs holding them), as only the explicitly passed arguments were compared. All parameters count now
 - Comparing models with `==` failed or was wrong in several cases. A list or tuple holding arrays raised `ValueError`, object arrays with plain values raised `TypeError`, and an array compared with a list raised `ValueError`. Models of different classes that held an image compared equal. A NaN in an array, image, sparse matrix or float never equalled itself, so e.g. a CT whose cube holds NaN was not equal to its own copy. Models are now compared by one recursive comparison of their fields: arrays, images and sparse matrices by values with NaN equal at the same position, an array only equals an array of the same array namespace (NumPy and torch arrays are not equal), and private attributes no longer take part
 - Qt numeric controls reserve space for compact arrow buttons; on Windows 11 the penalty controls in Objectives and constraints no longer overlap their numbers
