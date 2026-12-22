@@ -97,6 +97,35 @@ def test_dvh_band_from_doses():
     band.plot()
 
 
+def test_dvh_band_confidence_band_at_any_level():
+    rng = np.random.default_rng(2)
+    num_scen = 30
+    doses = 2.0 + 0.1 * rng.normal(size=(200, num_scen))
+    edges = np.linspace(0, 3, 101)
+    w = np.full(num_scen, 1 / num_scen)
+    band = DVHBand.from_doses("PTV", doses, np.full(200, 2.0), edges, w)
+
+    assert band.confidence_levels() == pytest.approx([0.98, 0.9, 0.75, 0.5])
+    for level, lower, upper in band.confidence_bands():
+        got_lower, got_upper = band.confidence_band(level)
+        np.testing.assert_allclose(got_lower, lower, rtol=1e-12)
+        np.testing.assert_allclose(got_upper, upper, rtol=1e-12)
+    lower, upper = band.confidence_band(0.68)
+    np.testing.assert_allclose(
+        np.stack([lower, upper]), weighted_quantile(band.scenario_dvhs, [0.16, 0.84], w)
+    )
+    assert np.all(lower <= upper + 1e-12)
+    # 30 equally weighted samples cover levels up to 1 - 1 / 30.
+    assert np.all(np.isnan(band.confidence_band(0.98)[0]))
+    with pytest.raises(ValueError, match="confidence level"):
+        band.confidence_band(1.0)
+
+    kept = DVHBand.from_doses("PTV", doses, np.full(200, 2.0), edges, w, keep_scenarios=False)
+    np.testing.assert_allclose(kept.confidence_band(0.9)[0], band.confidence_band(0.9)[0])
+    with pytest.raises(KeyError, match="scenario DVHs"):
+        kept.confidence_band(0.68)
+
+
 def test_dvh_band_dose_axis_below_max_dose():
     doses = np.array([[1.0, 1.0], [2.0, 5.0], [3.0, 9.0]])
     edges = np.linspace(0, 4, 5)

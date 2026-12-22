@@ -53,6 +53,9 @@ EventListener = Callable[[dict], None]
 #: the same session is dropped instead of recursing.
 _EMITTING: ContextVar[tuple[int, ...]] = ContextVar("pyRadPlan_app_emitting", default=())
 
+#: Scenario models of the probabilistic analysis, the default first.
+PROBABILISTIC_SCENARIO_MODELS: tuple[str, ...] = ("random",)
+
 
 class PreconditionError(RuntimeError):
     """A workflow step cannot run in the session's current state.
@@ -291,6 +294,9 @@ class Session(SessionEditorsMixin):
         self.views = ViewCache(self.workspace.get)
         #: DICOM instances this session exported, for later exports to reference.
         self.dicom_records = DicomExportRecords()
+        #: Uncertainty sampling analyses by result name, with the result and quantity sampled.
+        #: Probabilistic analyses by result name: (result, quantity, analysis, summary).
+        self._dvh_bands: dict[str, tuple[Any, str, Any, dict[str, Any]]] = {}
         self._busy: Optional[Operation] = None
         self._idle_callbacks: list[Callable[[], Any]] = []
         self._logged: set[tuple[str, str]] = set()
@@ -649,6 +655,7 @@ class Session(SessionEditorsMixin):
                 "calc_dose_influence": "a CT, structures and a plan",
                 "optimize": "steering information and a dose influence matrix",
                 "recalc": "a dose influence matrix and an optimized result",
+                "probabilistic_analysis": "steering information and an optimized result",
             }[action]
             raise PreconditionError(f"{action} needs {needs}")
 
@@ -1047,6 +1054,158 @@ class Session(SessionEditorsMixin):
             ws.set_many(**written)
 
         return Operation("recalc", "Recalculating dose", compute, commit, warnings=warnings)
+
+    def probabilistic_defaults(self) -> dict[str, Any]:
+        """Return the settings :meth:`probabilistic_analysis` starts from.
+
+        The scenario model (``scenario_model``, one of ``scenario_models``; only
+        ``"random"`` sampling so far), matRad's number of samples and the uncertainties of
+        the plan's scenario model (setup SD per axis in mm, absolute range SD in mm,
+        relative range SD in %), which are matRad's defaults unless the user set them.
+        """
+        from pyRadPlan.analysis import DEFAULT_SAMPLING_SCENARIOS  # noqa: PLC0415
+        from pyRadPlan.analysis import random_scenario_model  # noqa: PLC0415
+
+        pln = self.workspace.pln
+        model = random_scenario_model(getattr(pln, "scenarios", None) if pln else None)
+        return {
+            "scenario_model": PROBABILISTIC_SCENARIO_MODELS[0],
+            "scenario_models": list(PROBABILISTIC_SCENARIO_MODELS),
+            "n_samples": DEFAULT_SAMPLING_SCENARIOS,
+            "seed": None,
+            "setup_sd": [float(v) for v in model.setup.sd],
+            "range_abs_sd": float(model.range.abs_sd),
+            "range_rel_sd": float(model.range.rel_sd),
+        }
+
+    def _prepare_probabilistic_analysis(  # noqa: PLR0913
+        self,
+        scenario_model: str = "random",
+        n_samples: Optional[int] = None,
+        seed: Optional[int] = None,
+        setup_sd: Optional[Sequence[float]] = None,
+        range_abs_sd: Optional[float] = None,
+        range_rel_sd: Optional[float] = None,
+        structures: Optional[Sequence[str]] = None,
+        physical_only: bool = False,
+    ) -> Operation:
+        if scenario_model not in PROBABILISTIC_SCENARIO_MODELS:
+            raise ValueError(
+                f"Unknown scenario model {scenario_model!r} for a probabilistic analysis; "
+                f"available: {', '.join(PROBABILISTIC_SCENARIO_MODELS)}"
+            )
+        self._require("probabilistic_analysis")
+        ws = self.workspace
+        weights = ws.result.fluence
+        if weights is None:
+            raise PreconditionError("No beamlet weights found in the current result", "no_weights")
+        if not recalculation_angles_match(ws.pln, ws.stf):
+            raise PreconditionError(
+                "The plan's beam angles or beam count differ from the stored steering "
+                "information. Calculate the dose influence and optimize again before "
+                "sampling.",
+                "beam_geometry_changed",
+            )
+        warnings, physical_pln = self._check_bio_model("Probabilistic Analysis", physical_only)
+        from pyRadPlan.analysis import random_scenario_model  # noqa: PLC0415
+
+        defaults = self.probabilistic_defaults()
+        model = random_scenario_model(
+            ws.pln.scenarios,
+            n_samples=int(defaults["n_samples"] if n_samples is None else n_samples),
+            seed=None if seed is None else int(seed),
+        )
+        if setup_sd is not None:
+            model.setup = type(model.setup).model_validate(
+                {**model.setup.model_dump(), "sd": tuple(float(v) for v in setup_sd)}
+            )
+        range_changes = {
+            k: float(v)
+            for k, v in (("abs_sd", range_abs_sd), ("rel_sd", range_rel_sd))
+            if v is not None
+        }
+        if range_changes:
+            model.range = type(model.range).model_validate(
+                {**model.range.model_dump(), **range_changes}
+            )
+        ct, cst, stf = ws.ct, ws.cst, ws.stf
+        pln = physical_pln if physical_pln is not None else ws.pln
+        result, name = ws.result, ws.active_result
+        selected = None if structures is None else list(structures)
+
+        def compute() -> tuple:
+            from pyRadPlan.analysis import sample_scenarios, sampling_analysis  # noqa: PLC0415
+
+            sampling = sample_scenarios(
+                ct, cst, stf, pln, weights, scenarios=model, structures=selected
+            )
+            return sampling.quantity, sampling_analysis(sampling, gamma_criterion=None)
+
+        settings = {
+            "scenario_model": scenario_model,
+            "n_samples": int(model.n_samples),
+            "seed": None if seed is None else int(seed),
+            "setup_sd": [float(v) for v in model.setup.sd],
+            "range_abs_sd": float(model.range.abs_sd),
+            "range_rel_sd": float(model.range.rel_sd),
+        }
+
+        def commit(value: tuple) -> dict[str, Any]:
+            quantity, analysis = value
+            summary = {
+                "result": name,
+                "quantity": quantity,
+                "num_scenarios": len(analysis.weights),
+                "structures": analysis.dvh_bands.names,
+                "sufficient_statistics": bool(analysis.sufficient_statistics),
+                "settings": settings,
+            }
+            self._dvh_bands[name] = (result, quantity, analysis, summary)
+            return summary
+
+        return Operation(
+            "probabilistic_analysis", "Probabilistic analysis", compute, commit, warnings=warnings
+        )
+
+    def probabilistic_analysis(self, **params: Any) -> dict[str, Any]:
+        """Recompute the active result in random error scenarios and keep its DVH bands.
+
+        Parameters are those of :meth:`probabilistic_defaults` plus ``structures``. The bands
+        belong to the active result and are dropped once it changes (see
+        :meth:`dvh_band_collections`). Returns a summary of the sampling.
+        """
+        return self.execute(self.prepare("probabilistic_analysis", **params))
+
+    def _drop_stale_probabilistic_analyses(self) -> None:
+        results = self.workspace.results
+        self._dvh_bands = {
+            name: entry for name, entry in self._dvh_bands.items() if results.get(name) is entry[0]
+        }
+
+    def last_probabilistic_analysis(self) -> Optional[dict[str, Any]]:
+        """Summary of the active result's probabilistic analysis, ``None`` without one.
+
+        As :meth:`probabilistic_analysis` returned it, including the ``settings`` it ran
+        with, so a frontend can show the kept analysis again instead of recomputing it.
+        """
+        self._drop_stale_probabilistic_analyses()
+        entry = self._dvh_bands.get(self.workspace.active_result)
+        return None if entry is None else entry[3]
+
+    def dvh_band_collections(self) -> dict[str, Any]:
+        """DVH bands of the current results by component key of the sampled quantity.
+
+        Bands of a result that was replaced or removed since its sampling are dropped.
+        """
+        from pyRadPlan.quantities._display_names import result_key  # noqa: PLC0415
+
+        self._drop_stale_probabilistic_analyses()
+        active = self.workspace.active_result
+        collections = {}
+        for name, (_, quantity, analysis, _) in self._dvh_bands.items():
+            tag = "" if name == active else name
+            collections[result_key(tag, quantity)] = analysis.dvh_bands
+        return collections
 
     def sequencing_blocker(self) -> Optional[str]:
         """Why the active result cannot be sequenced now (``None`` if it can)."""

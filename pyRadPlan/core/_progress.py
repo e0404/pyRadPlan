@@ -315,6 +315,8 @@ class ProgressReporter:
         self._progress_stack: list[_ActiveLevel] = []
         self._cancel_check: Optional[Callable[[], bool]] = None
         self._last_emit_monotonic: float = 0.0
+        #: Context observers to report to while :meth:`nested` re-routes the context.
+        self._nesting_observers: Optional[tuple[ReportObserver, ...]] = None
 
     # -- observer / cancellation registration --------------------------------
 
@@ -432,6 +434,40 @@ class ProgressReporter:
                 yield item
                 handle.advance()
 
+    @contextmanager
+    def nested(self) -> Iterator[None]:
+        """Report the progress of algorithms run in the block below this one's levels.
+
+        A :class:`ProgressReport` another reporter emits within the block (in the same
+        thread), e.g. the dose engine of a forward calculation this algorithm runs per
+        scenario, reaches the context observers (:func:`observe_reports`) with this
+        reporter's current levels in front: ``Scenario 3/25`` -> ``Beam 1/2`` -> ``Ray
+        20/100``. Other reports and the observers registered on an instance are left as
+        they are.
+        """
+        observers = _active_observers.get()
+
+        def forward(report: ComputeReport) -> None:
+            if isinstance(report, ProgressReport):
+                outer = tuple(
+                    ProgressLevel(lvl.name, lvl.current, lvl.total) for lvl in self._progress_stack
+                )
+                report = ProgressReport(levels=outer + report.levels, message=report.message)
+            for callback in observers:
+                try:
+                    callback(report)
+                except Exception:  # noqa: BLE001 - an observer must never break compute
+                    logger.exception("Progress/status observer raised; ignoring.")
+
+        previous = getattr(self, "_nesting_observers", None)
+        self._nesting_observers = observers
+        token = _active_observers.set((forward,))
+        try:
+            yield
+        finally:
+            _active_observers.reset(token)
+            self._nesting_observers = previous
+
     def report_status(self, message: str = "", **data: Any) -> None:
         """Emit a :class:`StatusReport` with arbitrary metric *data*."""
         self._dispatch(StatusReport(message=message, data=dict(data)))
@@ -453,7 +489,10 @@ class ProgressReporter:
         self._dispatch(ProgressReport(levels=levels))
 
     def _dispatch(self, report: ComputeReport) -> None:
-        for callback in (*self._report_observers, *_active_observers.get()):
+        context = getattr(self, "_nesting_observers", None)
+        if context is None:
+            context = _active_observers.get()
+        for callback in (*self._report_observers, *context):
             try:
                 callback(report)
             except Exception:  # noqa: BLE001 - an observer must never break compute

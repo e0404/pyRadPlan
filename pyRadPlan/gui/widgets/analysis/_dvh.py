@@ -14,22 +14,28 @@ from PySide6.QtWidgets import QSizePolicy, QVBoxLayout, QWidget
 from pyRadPlan.analysis._dvh import dose_at_volume
 from pyRadPlan.analysis._dvh_plot import (
     DVHCurve,
+    DVHFillBand,
     DVHPlot,
     LegendEntry,
     QIMarker,
+    build_dvh_band_plot,
     build_dvh_plot,
     format_marker_value,
 )
 from pyRadPlan.gui.widgets._plot_theme import PlotColors, apply_pyqtgraph_colors, plot_colors
 
 if TYPE_CHECKING:
-    from pyRadPlan.analysis import QICollection
+    from pyRadPlan.analysis import DVHBand, QICollection
     from pyRadPlan.analysis._dvh import DVH
 
 _LINE_WIDTH = 2
 #: Width and opacity (0-255) of the band curves (e.g. one per uncertainty scenario).
 _BAND_WIDTH = 1
 _BAND_ALPHA = 70
+#: Opacity (0-255) of one filled uncertainty band; nested bands add up towards the middle.
+_FILL_ALPHA = 45
+_FILL_FADED_ALPHA = 12
+_BAND_MEAN_WIDTH = 1.5
 _HIGHLIGHT_WIDTH = 4
 _GUIDE_WIDTH = 2
 #: Stacking above the curves (the highlighted curve is at 1): guide lines with their
@@ -41,7 +47,11 @@ _MARKER_SIZE = 9
 _HIGHLIGHT_MARKER_SIZE = 14
 #: Distance in pixels within which a click still hits a curve.
 _CURVE_CLICK_WIDTH = 8
-_LINE_STYLES = {"solid": Qt.PenStyle.SolidLine, "dashed": Qt.PenStyle.DashLine}
+_LINE_STYLES = {
+    "solid": Qt.PenStyle.SolidLine,
+    "dashed": Qt.PenStyle.DashLine,
+    "dotted": Qt.PenStyle.DotLine,
+}
 
 
 def _qcolor(color, alpha: int = 255) -> QColor:
@@ -111,6 +121,9 @@ class DVHPlotWidget(QWidget):
         self.curve_items: list[tuple[DVHCurve, pg.PlotDataItem]] = []
         #: The drawn band curves (see :attr:`DVHPlot.band_curves`).
         self.band_items: list[tuple[DVHCurve, pg.PlotDataItem]] = []
+        #: The drawn uncertainty bands and their mean curves (see :attr:`DVHPlot.fill_bands`).
+        self.fill_items: list[tuple[DVHFillBand, pg.FillBetweenItem]] = []
+        self.band_mean_items: list[tuple[DVHCurve, pg.PlotDataItem]] = []
 
         #: Marker kinds (``"dx"``, ``"vx"``) shown in the plot.
         self._visible_marker_kinds: set[str] = set()
@@ -180,6 +193,29 @@ class DVHPlotWidget(QWidget):
             )
         )
 
+    def plot_bands(
+        self,
+        bands: list[DVHBand],
+        voi_colors: dict[str, tuple[int, int, int]] | None = None,
+        overlay_unit: str = "",
+        overlay_label: str = "",
+        levels: list[float] | None = None,
+    ) -> None:
+        """Plot DVH bands of a probabilistic analysis: nominal, filled bands, dotted mean.
+
+        *levels* are the confidence levels in (0, 1) to draw, the bands' own if ``None``.
+        See :func:`~pyRadPlan.analysis._dvh_plot.build_dvh_band_plot`.
+        """
+        self._draw(
+            build_dvh_band_plot(
+                bands,
+                voi_colors=voi_colors,
+                unit=overlay_unit,
+                label=overlay_label,
+                levels=levels,
+            )
+        )
+
     def set_markers_visible(self, kind: str, visible: bool) -> None:
         """Show or hide the D_x (``"dx"``) or V_x (``"vx"``) markers.
 
@@ -218,6 +254,22 @@ class DVHPlotWidget(QWidget):
             band.setZValue(-1)
             item.addItem(band)
             self.band_items.append((curve, band))
+        for fill in plot.fill_bands:
+            area = pg.FillBetweenItem(
+                pg.PlotDataItem(fill.x, fill.lower),
+                pg.PlotDataItem(fill.x, fill.upper),
+                brush=pg.mkBrush(_qcolor(fill.color, _FILL_ALPHA)),
+            )
+            area.setZValue(-2)
+            item.addItem(area)
+            self.fill_items.append((fill, area))
+        for curve in plot.band_means:
+            mean = pg.PlotDataItem(
+                curve.x, curve.y, pen=_pen(curve.color, curve.line_style, _BAND_MEAN_WIDTH)
+            )
+            mean.setZValue(-1)
+            item.addItem(mean)
+            self.band_mean_items.append((curve, mean))
         for curve in plot.curves:
             data = pg.PlotDataItem(curve.x, curve.y)
             data.setCurveClickable(True, width=_CURVE_CLICK_WIDTH)
@@ -256,6 +308,8 @@ class DVHPlotWidget(QWidget):
         self._legend_samples = []
         self.curve_items = []
         self.band_items = []
+        self.fill_items = []
+        self.band_mean_items = []
         self.value_line = self.parameter_line = None
         self._dragged = None
         if self.secondary_view is not None:
@@ -315,6 +369,13 @@ class DVHPlotWidget(QWidget):
             width = _HIGHLIGHT_WIDTH if highlighted else _LINE_WIDTH
             item.setPen(_pen(curve.color, curve.line_style, width, self._alpha(curve.name)))
             item.setZValue(1 if highlighted else 0)
+        for fill, area in self.fill_items:
+            faded = self._highlighted_structure not in (None, fill.name)
+            area.setBrush(_qcolor(fill.color, _FILL_FADED_ALPHA if faded else _FILL_ALPHA))
+        for curve, item in self.band_mean_items:
+            item.setPen(
+                _pen(curve.color, curve.line_style, _BAND_MEAN_WIDTH, self._alpha(curve.name))
+            )
         self._draw_marker_lines()
         self._draw_markers()
 

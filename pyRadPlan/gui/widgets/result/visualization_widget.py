@@ -44,6 +44,7 @@ class VisualizationWidget(QWidget):
     isolines_set = Signal(list)  # list of float levels
     recenter_requested = Signal()
     show_analysis_requested = Signal()
+    probabilistic_analysis_requested = Signal()
     show_sequence_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -147,7 +148,21 @@ class VisualizationWidget(QWidget):
         self.dvh_btn.setToolTip("Open the plan analysis: DVHs, quality indicators and gamma index")
         self.dvh_btn.setEnabled(True)
         self.dvh_btn.clicked.connect(self.show_analysis_requested)
-        parent_layout.addWidget(self.dvh_btn)
+
+        self.probabilistic_btn = QPushButton("Probabilistic analysis…")
+        self.probabilistic_btn.setToolTip(
+            "Recompute the result in error scenarios of a scenario model and show the "
+            "DVH bands in the plan analysis"
+        )
+        self.probabilistic_btn.setEnabled(False)
+        self.probabilistic_btn.clicked.connect(self.probabilistic_analysis_requested)
+
+        analysis_row = QHBoxLayout()
+        analysis_row.setContentsMargins(0, 0, 0, 0)
+        analysis_row.setSpacing(4)
+        analysis_row.addWidget(self.dvh_btn)
+        analysis_row.addWidget(self.probabilistic_btn)
+        parent_layout.addLayout(analysis_row)
 
         self.sequence_btn = QPushButton("Show Sequence")
         self.sequence_btn.setToolTip(
@@ -157,6 +172,16 @@ class VisualizationWidget(QWidget):
         self.sequence_btn.setEnabled(False)
         self.sequence_btn.clicked.connect(self.show_sequence_requested)
         parent_layout.addWidget(self.sequence_btn)
+
+    def set_probabilistic_enabled(self, enabled: bool, reason: str = "") -> None:
+        """Enable/disable the probabilistic analysis button; *reason* explains a disabled one."""
+        self.probabilistic_btn.setEnabled(enabled)
+        self.probabilistic_btn.setToolTip(
+            reason
+            if not enabled and reason
+            else "Recompute the result in error scenarios of a scenario model and show the "
+            "DVH bands in the plan analysis"
+        )
 
     def set_sequence_enabled(self, enabled: bool) -> None:
         """Enable/disable the sequence viewer button (whether a sequence is available)."""

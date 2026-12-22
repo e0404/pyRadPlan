@@ -1,7 +1,7 @@
 import numpy as np
 
 from pyRadPlan.analysis._dvh import DVH
-from pyRadPlan.analysis._dvh_plot import DEFAULT_CURVE_COLOR, build_dvh_plot
+from pyRadPlan.analysis._dvh_plot import DEFAULT_CURVE_COLOR, build_dvh_band_plot, build_dvh_plot
 
 
 def _make_dvh(name, scale):
@@ -116,3 +116,65 @@ def test_markers_from_dx_and_vx_quality_indicators():
 
 def test_no_markers_without_quality_indicators():
     assert build_dvh_plot([_make_dvh("PTV", 2.0)]).markers == ()
+
+
+class _Band:
+    """Stand-in for a :class:`~pyRadPlan.analysis.DVHBand` with two percentile pairs."""
+
+    def __init__(self, name):
+        self.name = name
+        self.bins = np.linspace(0.0, 2.0, 5)
+        self.mean = np.array([100.0, 90.0, 50.0, 10.0, 0.0])
+        self.nominal = np.array([100.0, 95.0, 60.0, 5.0, 0.0])
+        nan = np.full(5, np.nan)
+        self._bands = [
+            (0.98, nan, nan),
+            (0.9, np.array([100.0, 85.0, np.nan, 5.0, 0.0]), self.mean + 5.0),
+        ]
+
+    def confidence_bands(self):
+        return self._bands
+
+
+def test_band_plot_draws_nominal_bands_and_mean_per_structure():
+    plot = build_dvh_band_plot(
+        [_Band("PTV"), _Band("Body")], voi_colors={"PTV": (255, 0, 0)}, unit="Gy"
+    )
+
+    assert [(c.name, c.line_style) for c in plot.curves] == [("PTV", "solid"), ("Body", "solid")]
+    np.testing.assert_array_equal(plot.curves[0].y, [100.0, 95.0, 60.0, 5.0, 0.0])
+    # The 98 % band is undefined everywhere and skipped.
+    assert [(f.name, f.level) for f in plot.fill_bands] == [("PTV", 0.9), ("Body", 0.9)]
+    fill = plot.fill_bands[0]
+    assert fill.color == (1.0, 0.0, 0.0)
+    # The undefined lower point takes the upper bound.
+    np.testing.assert_array_equal(fill.lower, [100.0, 85.0, 55.0, 5.0, 0.0])
+    assert [(m.name, m.line_style) for m in plot.band_means] == [
+        ("PTV", "dotted"),
+        ("Body", "dotted"),
+    ]
+    assert [e.label for e in plot.legend] == ["PTV", "Body", "Nominal", "Mean (90 % bands)"]
+    assert plot.x_label == "Dose [Gy]"
+
+
+class _LevelBand(_Band):
+    """A band that answers any level, as one with scenario DVHs."""
+
+    def confidence_band(self, level):
+        if level > 0.95:
+            nan = np.full(5, np.nan)
+            return nan, nan
+        return self.mean - 100 * level / 10, self.mean + 100 * level / 10
+
+
+def test_band_plot_with_chosen_levels():
+    plot = build_dvh_band_plot([_LevelBand("PTV")], levels=[0.68, 0.98, 0.95])
+    # Widest first; 98 % is not covered and skipped.
+    assert [f.level for f in plot.fill_bands] == [0.95, 0.68]
+    np.testing.assert_allclose(plot.fill_bands[1].upper, plot.band_means[0].y + 6.8)
+    assert plot.legend[-1].label == "Mean (95 %, 68 % bands)"
+
+
+def test_band_plot_without_bands_is_empty():
+    plot = build_dvh_band_plot([])
+    assert plot.curves == () and plot.fill_bands == () and plot.legend == ()

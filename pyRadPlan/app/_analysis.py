@@ -66,6 +66,71 @@ def dvh_sets(
     return {"sets": sets}
 
 
+def _band_curve(values: np.ndarray) -> np.ndarray:
+    return np.asarray(values, dtype=np.float32)
+
+
+def _band_pairs(band: Any, levels: Optional[Sequence[float]]) -> list:
+    if levels is None:
+        return band.confidence_bands()
+    return [(lv, *band.confidence_band(lv)) for lv in sorted(set(levels), reverse=True)]
+
+
+def dvh_bands(
+    session: Any, keys: Optional[Sequence[str]] = None, levels: Optional[Sequence[float]] = None
+) -> dict[str, Any]:
+    """Return the DVH bands of the uncertainty samplings of the current results.
+
+    One set per component key that has bands (all of them without *keys*), as
+    :meth:`~pyRadPlan.app.Session.dvh_band_collections` keeps them. Per structure the dose
+    axis, the nominal and mean DVH and the confidence bands between symmetric percentiles,
+    widest first; a band whose percentiles the samples do not cover is omitted.
+    """
+    collections = session.dvh_band_collections()
+    if keys is None:
+        keys = list(collections)
+    elif isinstance(keys, str):
+        raise TypeError("keys must be a list of component keys")
+    colors = {}
+    if session.workspace.cst is not None:
+        colors = {voi.name: list(voi.color) for voi in session.workspace.cst.vois}
+    entries = session.workspace.result_entries()
+    sets = []
+    for key in keys:
+        if key not in collections:
+            raise KeyError(f"No DVH bands for {key!r}; run workflow.probabilistic_analysis first")
+        structures = []
+        for name in collections[key].names:
+            band = collections[key][name]
+            confidence = [
+                {"level": float(level), "lower": _band_curve(lower), "upper": _band_curve(upper)}
+                for level, lower, upper in _band_pairs(band, levels)
+                if not (np.all(np.isnan(lower)) or np.all(np.isnan(upper)))
+            ]
+            structures.append(
+                {
+                    "name": name,
+                    "color": colors.get(name),
+                    "dose": _band_curve(band.bins),
+                    "nominal": _band_curve(band.nominal),
+                    "mean": _band_curve(band.mean),
+                    "bands": confidence,
+                }
+            )
+        info = component_info(entries, key)
+        sets.append(
+            {
+                "key": key,
+                "label": info["meta_label"],
+                "name": info["label"],
+                "unit": info["unit"],
+                "unit_info": unit_info(info["unit"]),
+                "structures": structures,
+            }
+        )
+    return {"sets": sets}
+
+
 def _valid_list(values: Any, check) -> Optional[list[float]]:
     """Return the numbers of *values* if all are finite and pass *check*, else ``None``."""
     if values is None or isinstance(values, (str, bytes)):

@@ -238,6 +238,36 @@ def _sequence(session: Session) -> dict:
     return session.state()
 
 
+@method("workflow.probabilistic_analysis")
+def _probabilistic_analysis(  # noqa: PLR0913
+    session: Session,
+    scenario_model: str = "random",
+    n_samples: Optional[int] = None,
+    seed: Optional[int] = None,
+    setup_sd: Optional[list] = None,
+    range_abs_sd: Optional[float] = None,
+    range_rel_sd: Optional[float] = None,
+    structures: Optional[list] = None,
+    physical_only: bool = False,
+) -> dict:
+    sampling = session.probabilistic_analysis(
+        scenario_model=scenario_model,
+        n_samples=n_samples,
+        seed=seed,
+        setup_sd=setup_sd,
+        range_abs_sd=range_abs_sd,
+        range_rel_sd=range_rel_sd,
+        structures=structures,
+        physical_only=physical_only,
+    )
+    return {**session.state(), "sampling": sampling}
+
+
+@method("workflow.probabilistic_defaults")
+def _probabilistic_defaults(session: Session) -> dict:
+    return session.probabilistic_defaults()
+
+
 @method("workflow.run_all")
 def _run_all(
     session: Session,
@@ -527,6 +557,13 @@ def _analysis_qi(
     ref_doses: Optional[list] = None,
 ) -> dict:
     return _analysis.quality_indicators(session, quantity, names, ref_vols, ref_doses)
+
+
+@method("analysis.dvh_bands")
+def _analysis_dvh_bands(
+    session: Session, keys: Optional[list] = None, levels: Optional[list] = None
+) -> dict:
+    return _analysis.dvh_bands(session, keys, levels)
 
 
 @method("analysis.compare_units")

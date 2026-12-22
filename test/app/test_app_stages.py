@@ -175,7 +175,8 @@ def test_display_edits_keep_the_dose_influence():
 
 def test_available_actions_follow_the_qt_buttons():
     assert available_actions(set()) == dict.fromkeys(
-        ("generate_stf", "calc_dose_influence", "optimize", "recalc"), False
+        ("generate_stf", "calc_dose_influence", "optimize", "recalc", "probabilistic_analysis"),
+        False,
     )
     patient_plan = {"ct", "cst", "pln"}
     actions = available_actions(patient_plan)
@@ -184,6 +185,8 @@ def test_available_actions_follow_the_qt_buttons():
     actions = available_actions(patient_plan | {"stf", "dij"})
     assert actions["optimize"] and not actions["recalc"]
     assert available_actions(set(WORKSPACE_KEYS))["recalc"]
+    sampling = available_actions(patient_plan | {"stf", "result"})
+    assert sampling["probabilistic_analysis"] and not sampling["recalc"]
 
 
 @pytest.mark.parametrize(

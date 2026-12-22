@@ -10,6 +10,7 @@ with the mean dose.
 from __future__ import annotations
 
 import logging
+from copy import deepcopy
 from typing import Any, Literal, Optional, Sequence, Union
 
 import numpy as np
@@ -17,7 +18,7 @@ import SimpleITK as sitk
 from numpydantic import NDArray
 from pydantic import Field
 
-from pyRadPlan.core import PyRadPlanBaseModel
+from pyRadPlan.core import ProgressReporter, PyRadPlanBaseModel
 from pyRadPlan.result import PlanResult, QuantityDistribution
 from pyRadPlan.scenarios import (
     RandomScenarioModel,
@@ -249,6 +250,50 @@ def _scenario_arrays(result: PlanResult, quantity: str, num: int) -> list[np.nda
     return [sitk.GetArrayViewFromImage(q.values) for q in images]
 
 
+class _SamplingProgress(ProgressReporter):
+    """Reports the sampled scenarios; a stop request ends the sampling between them."""
+
+    console_progress = False
+
+
+def random_scenario_model(
+    scenario_model: Union[ScenarioModel, ScenarioSet, str, dict, None] = None,
+    n_samples: int = DEFAULT_SAMPLING_SCENARIOS,
+    seed: Optional[int] = None,
+) -> RandomScenarioModel:
+    """Random scenarios with the uncertainties of another scenario model.
+
+    Parameters
+    ----------
+    scenario_model : ScenarioModel or str or dict, optional
+        Model whose setup, range and CT phase uncertainties (and distribution) are taken over,
+        e.g. ``pln.scenarios``. The default uncertainties (as matRad: setup 2.25 mm, range
+        1 mm + 3.5 %) if not given or a :class:`ScenarioSet`.
+    n_samples : int
+        Number of samples.
+    seed : int, optional
+        Seed of the random generator.
+
+    Returns
+    -------
+    RandomScenarioModel
+    """
+    if scenario_model is None or isinstance(scenario_model, ScenarioSet):
+        return RandomScenarioModel(n_samples=n_samples, seed=seed)
+    source = create_scenario_model(scenario_model)
+    extra = {}
+    if isinstance(source.distribution, (str, dict)):
+        extra["distribution"] = deepcopy(source.distribution)
+    return RandomScenarioModel(
+        n_samples=n_samples,
+        seed=seed,
+        setup=source.setup.model_copy(deep=True),
+        range=source.range.model_copy(deep=True),
+        ct_phase=source.ct_phase.model_copy(deep=True),
+        **extra,
+    )
+
+
 def _resolve_scenarios(
     scenarios: Union[ScenarioModel, ScenarioSet, str, dict, None], ct: Any
 ) -> ScenarioSet:
@@ -312,7 +357,11 @@ def sample_scenarios(  # noqa: PLR0913
             raise ValueError(f"Structures not in the structure set: {missing}")
         selected = list(structures)
 
-    nominal = calc_dose_forward(ct, cst, stf, pln, weights, scenarios="nomScen")
+    # The engines' progress (beams, rays) is reported below "Nominal dose" / "Scenario".
+    reporter = _SamplingProgress()
+    with reporter.progress("Nominal dose", 1) as handle, reporter.nested():
+        nominal = calc_dose_forward(ct, cst, stf, pln, weights, scenarios="nomScen")
+        handle.advance()
     quantity = _sampled_quantity(nominal, quantity)
 
     voxel_indices = np.unique(
@@ -337,14 +386,17 @@ def sample_scenarios(  # noqa: PLR0913
         doses.nbytes / 1e9,
     )
 
-    for start in range(0, num, batch_size):
-        batch = list(range(start, min(start + batch_size, num)))
-        result = calc_dose_forward(
-            ct, cst, stf, pln, weights, scenarios=scenario_set.subset(batch)
-        )
-        for i, array in zip(batch, _scenario_arrays(result, quantity, len(batch))):
-            doses[:, i] = np.asarray(array).ravel()[voxel_indices]
-        logger.info("Sampled scenario %d / %d.", batch[-1] + 1, num)
+    with reporter.progress("Scenario", num) as handle:
+        for start in range(0, num, batch_size):
+            batch = list(range(start, min(start + batch_size, num)))
+            with reporter.nested():
+                result = calc_dose_forward(
+                    ct, cst, stf, pln, weights, scenarios=scenario_set.subset(batch)
+                )
+            for i, array in zip(batch, _scenario_arrays(result, quantity, len(batch))):
+                doses[:, i] = np.asarray(array).ravel()[voxel_indices]
+            logger.info("Sampled scenario %d / %d.", batch[-1] + 1, num)
+            handle.advance(len(batch))
 
     return SamplingResult(nominal, quantity, scenario_set, voxel_indices, doses, structure_rows)
 
@@ -371,6 +423,9 @@ class DVHBand(PyRadPlanBaseModel):
     percentile_dvhs: NDArray = Field(description="(num_percentiles, num_points) DVHs")
     scenario_dvhs: Optional[NDArray] = Field(
         default=None, description="(num_scenarios, num_points) DVHs of the scenarios"
+    )
+    weights: Optional[NDArray] = Field(
+        default=None, description="Statistical weight per scenario (with scenario_dvhs)"
     )
 
     @classmethod
@@ -410,6 +465,7 @@ class DVHBand(PyRadPlanBaseModel):
             percentiles=percentiles,
             percentile_dvhs=weighted_quantile(curves, percentiles, weights),
             scenario_dvhs=curves if keep_scenarios else None,
+            weights=np.asarray(weights, dtype=float) if keep_scenarios else None,
         )
 
     def percentile(self, percentile: float) -> np.ndarray:
@@ -418,6 +474,33 @@ class DVHBand(PyRadPlanBaseModel):
         if matches.size == 0:
             raise KeyError(f"Percentile {percentile} not computed; have {self.percentiles}.")
         return self.percentile_dvhs[matches[0]]
+
+    def confidence_levels(self) -> list[float]:
+        """Levels of the bands :meth:`confidence_bands` gives, widest first."""
+        return [level for level, _, _ in self.confidence_bands()]
+
+    def confidence_band(self, level: float) -> tuple[np.ndarray, np.ndarray]:
+        """Lower and upper DVH of the central band covering *level* (in (0, 1)).
+
+        The ``(1 - level) / 2`` and ``(1 + level) / 2`` percentiles, e.g. P5 and P95 for 0.9,
+        computed from the scenario DVHs, so any level works; without them (``keep_scenarios``
+        off) only the levels of :meth:`confidence_bands`. Points outside the range the
+        samples cover are NaN.
+        """
+        if not 0.0 < level < 1.0:
+            raise ValueError(f"A confidence level must lie in (0, 1), got {level}.")
+        if self.scenario_dvhs is None:
+            for known, lower, upper in self.confidence_bands():
+                if np.isclose(known, level):
+                    return lower, upper
+            raise KeyError(
+                f"Level {level} needs the scenario DVHs; computed levels: "
+                f"{self.confidence_levels()}."
+            )
+        lower, upper = weighted_quantile(
+            self.scenario_dvhs, [(1.0 - level) / 2.0, (1.0 + level) / 2.0], self.weights
+        )
+        return lower, upper
 
     def confidence_bands(self) -> list[tuple[float, np.ndarray, np.ndarray]]:
         """Bands between symmetric percentile pairs, widest first.
