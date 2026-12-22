@@ -1,5 +1,6 @@
 """Tests for the planning agent's geometry, helper, feasibility and constraint tools."""
 
+import copy
 import math
 
 import numpy as np
@@ -545,6 +546,22 @@ def test_restore_brings_back_dose_and_helpers(dosed):
     assert "opt_after_v2" not in dosed.voi_names + dosed.created_helpers
     assert dosed.localize_dose_spots("hot", 1.2)["spots"]  # usable without optimize
     assert dosed.snapshot("v3")["plan"] == plan
+
+
+def test_snapshot_knows_its_plan_without_the_ct_grid_cache(dosed):
+    """The CT-grid dose of a plan is resampled anew once it was dropped from the cache."""
+    dosed.set_objectives("Core", [MeanOverdosing(priority=11, d_max=0.5)])
+    dosed.optimize(max_iter=20)
+    plan = dosed.plans[-1]
+    dosed.snapshot("cached")
+
+    state = copy.deepcopy(dosed)
+    assert state.plans[-1].dose is not state.dose
+    assert state.snapshot("copied")["plan"] == plan.index
+    state.set_objectives("Core", [SquaredOverdosing(priority=2, d_max=0.5)])
+    assert state.snapshot("no dose")["plan"] is None
+    state.restore("cached")
+    assert state.snapshot("restored")["plan"] == plan.index
 
 
 def test_optimize_uses_scipy_on_the_cpu_and_is_reproducible(dosed, monkeypatch):

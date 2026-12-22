@@ -18,7 +18,6 @@
 import logging
 
 import numpy as np
-import SimpleITK as sitk
 from copy import deepcopy
 
 from pyRadPlan import (
@@ -121,9 +120,8 @@ plot_slice(
 )
 # %%
 # And just out of curiosity, the difference between the original and sequenced dose
-a = sitk.GetArrayFromImage(result.physical_dose.values)
-b = sitk.GetArrayFromImage(result_sequenced.physical_dose.values)
-diff = a - b
+# (as images, which keep the position of the dose grid in the CT)
+diff = result.physical_dose.values - result_sequenced.physical_dose.values
 plot_slice(
     ct=ct,
     cst=cst,

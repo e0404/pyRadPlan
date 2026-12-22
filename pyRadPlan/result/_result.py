@@ -1001,8 +1001,11 @@ class PlanResult(PyRadPlanBaseModel):
         """
         target = self.ct_grid if grid is None else grid
         source = self
-        if target is not None and not self.is_on_grid(target):
-            source = self.to_grid(target)
+        if context == "mat-file" and self.scenario_quantities:
+            # Not exported (see custom_scenario_serializer), so not worth resampling
+            source = self.model_copy(update={"scenario_quantities": {}, "scenario_labels": None})
+        if target is not None and not source.is_on_grid(target):
+            source = source.to_grid(target)
         export = PyRadPlanBaseModel.to_matrad(source, context=context)
         for key in ("ctGrid", "ctQuantities", "ctBeamQuantities", "ctScenarioQuantities"):
             export.pop(key, None)

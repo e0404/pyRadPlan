@@ -116,6 +116,7 @@ class PlanningState(StructuresMixin, ProtocolMixin, BeamsMixin, OptimizeMixin, P
     pause_requested: bool = False
     finish_requested: bool = False  # the planner ended the run: only the report is left
     feedback: Optional[str] = None  # planner feedback for the next optimize result
+    _dose_plan: Optional[int] = None  # index of the plan the current dose comes from
     _reviewed_at: int = 0  # num_optimizations at the last review
     _reviewed_budget: int = 0  # max_optimizations at the last review
     _reviewed_hard_pass: bool = False

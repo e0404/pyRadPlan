@@ -432,3 +432,27 @@ def test_matrad_export_resamples_onto_the_ct_grid(dij, weights):
 
     explicit = result.to_matrad(context="mat-file", grid=DOSE_GRID)
     assert explicit["physicalDose"].size == DOSE_GRID.num_voxels
+
+
+def test_matrad_export_does_not_resample_the_scenarios(weights, monkeypatch):
+    dij = make_dij(num_scenarios=3)
+    result = dij.compute_result(weights, scenarios=[0, 2], grid="dose_grid")
+    nominal = result.model_copy(update={"scenario_quantities": {}, "scenario_labels": None})
+    num_exported = len(result.quantities) + sum(len(v) for v in result.beam_quantities.values())
+    assert result.scenario_quantities
+    expected = nominal.to_matrad(context="mat-file")
+
+    resampled = []
+    real = QuantityDistribution.resample_to_grid
+
+    def spy(self, *args, **kwargs):
+        resampled.append(self)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(QuantityDistribution, "resample_to_grid", spy)
+    exported = result.to_matrad(context="mat-file")
+
+    assert len(resampled) == num_exported
+    assert exported.keys() == expected.keys()
+    np.testing.assert_array_equal(exported["physicalDose"], expected["physicalDose"])
+    assert result.scenario_quantities and result.scenario_labels is not None

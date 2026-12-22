@@ -315,6 +315,7 @@ class OptimizeMixin:
         )
         quantity = "rbe_x_dose" if "rbe_x_dose" in result else "physical_dose"
         self.dose = result.ct_quantity(quantity).values
+        self._dose_plan = None  # until _add_plan records it
         return result, quantity
 
     def _add_plan(self, result: PlanResult, quantity: str, **data: Any) -> None:
@@ -328,6 +329,7 @@ class OptimizeMixin:
             **data,
         )
         self.plans.append(plan)
+        self._dose_plan = plan.index
         if not _dose_is_linear(self.dij, quantity):
             self._nonlinear_plans.add(plan.index)
         self._notify("plan", plan=plan)
@@ -404,10 +406,8 @@ class OptimizeMixin:
 
     # ---- plan versions -----------------------------------------------------------------
     def _current_plan_index(self) -> Optional[int]:
-        """Index of the optimization the current dose comes from, None without a dose."""
-        if self.dose is None:
-            return None
-        return next((p.index for p in reversed(self.plans) if p.dose is self.dose), None)
+        """Index of the plan the current dose comes from, None without a dose."""
+        return None if self.dose is None else self._dose_plan
 
     def snapshot(self, label: str) -> dict:
         """Save the current objectives, helpers, dose and evaluation under *label*."""
@@ -450,6 +450,7 @@ class OptimizeMixin:
         self.cst = snap["cst"]
         self.created_helpers = list(snap["helpers"])
         self.dose, self.last_evaluation = snap["dose"], snap["evaluation"]
+        self._dose_plan = snap["plan"]
         self.last_optimizer = snap["optimizer"]
         self._log("restore", label=label, plan=snap["plan"])
         out = {"restored": label, "plan": snap["plan"], "evaluation": snap["evaluation"]}
