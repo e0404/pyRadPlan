@@ -390,7 +390,8 @@ export type ActionKeyV1 =
   | "save_dij"
   | "save_cst"
   | "save_result"
-  | "save_workspace";
+  | "save_workspace"
+  | "probabilistic_analysis";
 
 export type FeatureId =
   | "image_file_io"

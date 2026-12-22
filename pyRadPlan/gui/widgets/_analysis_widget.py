@@ -36,7 +36,14 @@ from pyRadPlan.gui.widgets.analysis._qi import QITableWidget
 from pyRadPlan.gui.widgets.analysis._qi_point_dialog import PointKind, QIPointDialog
 from pyRadPlan.analysis._units import safe_unit
 from pyRadPlan.gui.widgets.result._labels import TruncatedCheckBox
-from pyRadPlan.analysis import DEFAULT_REF_VOLS, GammaResult, QICollection, format_unit_symbol
+from pyRadPlan.analysis import (
+    DEFAULT_REF_VOLS,
+    DVHBandCollection,
+    GammaResult,
+    QICollection,
+    format_unit_symbol,
+)
+from pyRadPlan.gui.widgets.analysis._dvh_bands import DVHBandsWidget
 from pyRadPlan.analysis._dvh import DVH, ureg
 
 logger = logging.getLogger(__name__)
@@ -160,6 +167,10 @@ class AnalysisWidget(QWidget):
         # ---- Tab 2: Gamma ----
         self.gamma_widget = GammaWidget()
         self.tabs.addTab(self.gamma_widget, "Gamma Analysis")
+
+        # ---- Tab 3: DVH bands of a probabilistic analysis ----
+        self.bands_widget = DVHBandsWidget()
+        self.tabs.addTab(self.bands_widget, "DVH Bands")
 
     # ------------------------------------------------------------------
     # Controls panel construction
@@ -399,6 +410,8 @@ class AnalysisWidget(QWidget):
         axes: str = "zyx",
         ct: Optional[np.ndarray] = None,
         ct_geometry: Optional[dict[str, Any]] = None,
+        *,
+        dvh_bands: Optional[dict[str, DVHBandCollection]] = None,
     ) -> None:
         """Set all data, populate controls, and trigger the initial plot.
 
@@ -436,6 +449,9 @@ class AnalysisWidget(QWidget):
         ct_geometry:
             ``origin``, ``spacing`` and ``direction`` of the grid in SimpleITK's
             (x, y, z) convention; the gamma analysis needs the spacing.
+        dvh_bands:
+            DVH bands of a probabilistic analysis by quantity name (see
+            :func:`~pyRadPlan.analysis.sampling_analysis`), shown in the DVH Bands tab.
         """
         self._quantities = quantities or {}
         self._masks = masks or {}
@@ -472,8 +488,20 @@ class AnalysisWidget(QWidget):
         )
         if initial_vois is not None:
             self.gamma_widget.show_contours(initial_vois)
+        self.bands_widget.set_data(
+            dvh_bands,
+            voi_colors=self._voi_colors,
+            units=self._overlay_units,
+            labels=self._overlay_labels,
+            initial_quantity=initial_quantity,
+            initial_vois=initial_vois,
+        )
 
         self._replot()
+
+    def show_bands_tab(self) -> None:
+        """Bring the DVH Bands tab to the front."""
+        self.tabs.setCurrentWidget(self.bands_widget)
 
     # ------------------------------------------------------------------
     # Private helpers

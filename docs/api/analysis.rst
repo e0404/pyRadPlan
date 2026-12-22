@@ -34,3 +34,20 @@ Gamma index analysis
 
    gamma_index
    GammaResult
+
+
+Uncertainty sampling and DVH bands
+----------------------------------
+
+.. autosummary::
+   :toctree: generated/analysis/
+
+   sample_scenarios
+   sampling_analysis
+   SamplingResult
+   SamplingAnalysis
+   DVHBand
+   DVHBandCollection
+   QIStatistics
+   statistical_weights
+   weighted_quantile

@@ -46,6 +46,8 @@ class AnalysisWindow(QMainWindow):
         axes: str = "zyx",
         ct: np.ndarray | None = None,
         ct_geometry: dict[str, Any] | None = None,
+        *,
+        dvh_bands: dict[str, Any] | None = None,
     ) -> None:
         # Keep ownership separate from Qt parenting to preserve the taskbar entry.
         super().__init__()
@@ -69,6 +71,7 @@ class AnalysisWindow(QMainWindow):
             axes=axes,
             ct=ct,
             ct_geometry=ct_geometry,
+            dvh_bands=dvh_bands,
         )
 
         _OPEN_WINDOWS.add(self)
@@ -107,6 +110,8 @@ def show_analysis(  # noqa: PLR0913
     axes: str = "zyx",
     ct: np.ndarray | None = None,
     ct_geometry: dict[str, Any] | None = None,
+    *,
+    dvh_bands: dict[str, Any] | None = None,
 ) -> Any:
     """Create and show an :class:`AnalysisWindow` for the given data.
 
@@ -147,6 +152,9 @@ def show_analysis(  # noqa: PLR0913
     ct_geometry:
         ``origin``, ``spacing`` and ``direction`` of the grid in SimpleITK's
         (x, y, z) convention; the gamma analysis needs the spacing.
+    dvh_bands:
+        DVH bands of sampled scenarios (``DVHBandCollection``) by quantity name, shaded
+        behind that quantity's DVHs.
 
     Returns
     -------
@@ -208,6 +216,7 @@ def show_analysis(  # noqa: PLR0913
         axes=axes,
         ct=ct,
         ct_geometry=ct_geometry,
+        dvh_bands=dvh_bands,
     )
     window.show()
     return window

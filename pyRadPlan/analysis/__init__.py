@@ -16,6 +16,20 @@ from ._qi import (
     format_metric_label,
     format_unit_symbol,
 )
+from ._sampling import (
+    DEFAULT_PERCENTILES,
+    DEFAULT_SAMPLING_SCENARIOS,
+    DVHBand,
+    DVHBandCollection,
+    QIStatistics,
+    SamplingAnalysis,
+    random_scenario_model,
+    SamplingResult,
+    sample_scenarios,
+    sampling_analysis,
+    statistical_weights,
+    weighted_quantile,
+)
 
 __all__ = [
     "DVH",
@@ -34,4 +48,16 @@ __all__ = [
     "VX",
     "format_metric_label",
     "format_unit_symbol",
+    "DEFAULT_PERCENTILES",
+    "DEFAULT_SAMPLING_SCENARIOS",
+    "DVHBand",
+    "DVHBandCollection",
+    "QIStatistics",
+    "random_scenario_model",
+    "SamplingAnalysis",
+    "SamplingResult",
+    "sample_scenarios",
+    "sampling_analysis",
+    "statistical_weights",
+    "weighted_quantile",
 ]

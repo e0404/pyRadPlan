@@ -3,6 +3,7 @@ import time
 
 from PySide6.QtCore import Qt
 from pyRadPlan.gui.widgets._analysis_widget import _NONE_LABEL, AnalysisWidget
+from pyRadPlan.gui.widgets.analysis._dvh_bands import DVHBandsWidget
 from pyRadPlan.core import ComputeCancelledError, checkpoint
 from pyRadPlan.gui.widgets._base import is_field_modified
 import numpy as np
@@ -26,7 +27,7 @@ def _masks(cst):
 def test_analysis_widget_init(qapp):
     widget = AnalysisWidget()
     assert widget is not None
-    assert widget.tabs.count() == 2
+    assert widget.tabs.count() == 3
 
 
 def test_analysis_widget_plot(qapp, test_data_photons):
@@ -1122,3 +1123,120 @@ def test_gamma_widget_shows_dose_difference(qapp, test_data_photons):
     gamma.view_combo.setCurrentText("Gamma index")
     assert viewer._active_quantity_name == "gamma"
     assert viewer.get_window_level("quantity") == (1.0, 2.0)
+
+
+class _Band:
+    """Stand-in for a :class:`~pyRadPlan.analysis.DVHBand` of one 90 % band."""
+
+    def __init__(self, name):
+        self.name = name
+        self.bins = np.linspace(0.0, 2.0, 5)
+        self.mean = np.array([100.0, 90.0, 50.0, 10.0, 0.0])
+        self.nominal = self.mean + 2.0
+        self.scenario_dvhs = np.zeros((25, 5))
+
+    def confidence_bands(self):
+        return [(0.9, self.mean - 5.0, self.mean + 5.0)]
+
+    def confidence_levels(self):
+        return [0.9]
+
+    def confidence_band(self, level):
+        if level > 0.96:  # not covered by 25 equally weighted scenarios
+            return np.full(5, np.nan), np.full(5, np.nan)
+        return self.mean - 10 * level, self.mean + 10 * level
+
+
+class _Bands:
+    """Stand-in for a :class:`~pyRadPlan.analysis.DVHBandCollection`."""
+
+    def __init__(self, names):
+        self._bands = {name: _Band(name) for name in names}
+        self.names = list(names)
+
+    def __getitem__(self, name):
+        return self._bands[name]
+
+
+def test_analysis_widget_dvh_bands_tab(qapp, test_data_photons, monkeypatch):
+    _, cst, result = test_data_photons
+    dose = np.swapaxes(result["physicalDose"], 0, 1)
+    masks = _masks(cst)
+    names = list(masks)
+
+    widget = AnalysisWidget()
+    bands = widget.bands_widget
+    widget.set_data(quantities={"Dose": dose}, masks=masks, initial_vois=names)
+    assert widget.tabs.tabText(2) == "DVH Bands"
+    assert not bands.has_bands and bands._stack.currentWidget() is bands.empty_label
+    # The DVH / QI tab never shows bands.
+    assert widget.dvh_widget.fill_items == []
+
+    widget.set_data(
+        quantities={"Dose": dose},
+        masks=masks,
+        overlay_labels={"Dose": "Physical dose"},
+        initial_quantity="Dose",
+        initial_vois=names[:1],
+        dvh_bands={"Dose": _Bands(names[:2])},
+    )
+    assert bands.has_bands and bands.quantity_combo.currentText() == "Physical dose"
+    assert bands.checked_structures() == names[:1]
+    assert [fill.name for fill, _ in bands.dvh_widget.fill_items] == names[:1]
+    assert [curve.name for curve in bands.dvh_widget.shown_plot.curves] == names[:1]
+    assert widget.dvh_widget.fill_items == []
+
+    bands._check_all(True)
+    assert [fill.name for fill, _ in bands.dvh_widget.fill_items] == names[:2]
+    assert len(bands.dvh_widget.band_mean_items) == 2
+    bands._check_all(False)
+    assert bands.dvh_widget.fill_items == []
+
+    widget.show_bands_tab()
+    assert widget.tabs.currentWidget() is bands
+
+    # Band entries: tick a band, change its level.
+    bands._check_all(True)
+    entries = bands.level_entries
+    assert len(entries) == 4
+    # The stand-in analysis has the single level 90 %: one entry ticked, the others not.
+    assert [box.isChecked() for box, _ in entries] == [True, False, False, False]
+    assert entries[0][1].value() == pytest.approx(90.0)
+    assert bands.levels() == pytest.approx([0.9])
+
+    entries[0][1].setValue(68.0)
+    entries[1][1].setValue(95.0)
+    entries[1][0].setChecked(True)
+    assert bands.levels() == pytest.approx([0.95, 0.68])
+    shown = sorted({round(f.level, 2) for f, _ in bands.dvh_widget.fill_items}, reverse=True)
+    assert shown == [0.95, 0.68]
+
+    # Ticking a level the 25 scenarios do not cover warns and leaves it unticked.
+    warnings = []
+    monkeypatch.setattr(
+        DVHBandsWidget, "_warn_uncovered", lambda self, text: warnings.append(text)
+    )
+    entries[2][1].setValue(98.0)
+    assert warnings == [] and "needs at least 50" in entries[2][1].toolTip()
+    entries[2][0].setChecked(True)
+    assert len(warnings) == 1 and "needs at least 50" in warnings[0]
+    assert not entries[2][0].isChecked()
+    assert bands.levels() == pytest.approx([0.95, 0.68])
+    assert "needs" not in entries[1][1].toolTip()
+    # So does changing a ticked entry to such a level.
+    entries[1][1].setValue(97.0)
+    assert len(warnings) == 2 and not entries[1][0].isChecked()
+    entries[1][1].setValue(95.0)
+    entries[1][0].setChecked(True)
+    assert len(warnings) == 2
+
+    entries[1][0].setChecked(False)
+    assert bands.levels() == pytest.approx([0.68])
+    shown = sorted({round(f.level, 2) for f, _ in bands.dvh_widget.fill_items}, reverse=True)
+    assert shown == [0.68]
+
+    # Uncovered levels start unticked, without a warning.
+    bands.set_levels([0.98, 0.5, 0.25])
+    assert [box.isChecked() for box, _ in entries] == [False, True, True, False]
+    assert len(warnings) == 2
+    assert bands.levels() == pytest.approx([0.5, 0.25])

@@ -115,6 +115,12 @@ class MainWindow(QMainWindow):
 
         # Running sequencing is an explicit request to see the delivery sequence.
         self.workflow_widget.sequencing_finished.connect(self._viewer._on_show_sequence)
+        # The probabilistic analysis starts in the viewer, next to "Analyze plan", and runs
+        # in the workflow widget; its DVH bands are what the user ran it for.
+        self._viewer.set_probabilistic_runner(self.workflow_widget.run_probabilistic_analysis)
+        self.workflow_widget.probabilistic_analysis_finished.connect(
+            lambda _summary: self._viewer.show_probabilistic_analysis()
+        )
 
         # Agentic mode: built on first use, as it loads pydantic-ai. Each tab after the
         # Agent tab is a plan; the workspace holds the state of the current tab and

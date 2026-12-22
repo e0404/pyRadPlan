@@ -1878,3 +1878,34 @@ def test_unexpected_prepare_error_is_shown(qapp, monkeypatch):
     assert w._prepare("Load", "load_phantom", name="x") is None
     critical.assert_called_once()
     assert "no such phantom" in critical.call_args.args[2]
+
+
+def test_probabilistic_dialog_starts_from_the_defaults_and_validates_the_seed(qapp):
+    from pyRadPlan.gui.widgets.workflow._probabilistic_dialog import (
+        ProbabilisticAnalysisDialog,
+    )
+
+    defaults = {
+        "scenario_model": "random",
+        "n_samples": 25,
+        "seed": None,
+        "setup_sd": [2.25, 2.25, 2.25],
+        "range_abs_sd": 1.0,
+        "range_rel_sd": 3.5,
+    }
+    dialog = ProbabilisticAnalysisDialog({**defaults, "scenario_models": ["random"]})
+    assert dialog._model.count() == 1 and dialog._model.currentText() == "Random sampling"
+    assert dialog.parameters() == defaults
+    dialog._samples.setValue(50)
+    dialog._seed.setText("7")
+    dialog._setup_sd[2].setValue(3.0)
+    assert dialog.parameters() == {
+        **defaults,
+        "n_samples": 50,
+        "seed": 7,
+        "setup_sd": [2.25, 2.25, 3.0],
+    }
+    dialog._seed.setText("abc")
+    dialog._accept()
+    assert dialog.result() != dialog.DialogCode.Accepted
+    assert not dialog._error.isHidden()

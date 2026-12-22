@@ -20,8 +20,9 @@ from ._units import compare_units, safe_unit
 
 if TYPE_CHECKING:
     from ._qi import QICollection
+    from ._sampling import DVHBand
 
-LineStyle = Literal["solid", "dashed"]
+LineStyle = Literal["solid", "dashed", "dotted"]
 RGB = tuple[float, float, float]
 
 #: Color of structures without an assigned color.
@@ -39,6 +40,22 @@ class DVHCurve:
     line_style: LineStyle
     #: Whether the curve belongs to the secondary x axis.
     secondary_axis: bool = False
+
+
+@dataclass(frozen=True)
+class DVHFillBand:
+    """Area between two volume curves of a structure, e.g. a confidence band of sampled DVHs.
+
+    ``level`` is the probability the band covers (e.g. 0.9 between the 5th and the 95th
+    percentile); undefined points have a band of zero width.
+    """
+
+    name: str
+    x: np.ndarray
+    lower: np.ndarray
+    upper: np.ndarray
+    color: RGB
+    level: float
 
 
 @dataclass(frozen=True)
@@ -104,6 +121,10 @@ class DVHPlot:
     markers: tuple[QIMarker, ...] = ()
     #: Thin curves drawn behind :attr:`curves`, e.g. one per uncertainty scenario.
     band_curves: tuple[DVHCurve, ...] = ()
+    #: Filled confidence bands behind :attr:`curves`, widest first, per structure.
+    fill_bands: tuple[DVHFillBand, ...] = ()
+    #: Dotted mean DVHs of the bands.
+    band_means: tuple[DVHCurve, ...] = ()
 
     def primary_curve(self, structure: str) -> Optional[DVHCurve]:
         """Return the solid curve of *structure*, or ``None`` if it is not plotted."""
@@ -228,10 +249,7 @@ def build_dvh_plot(  # noqa: PLR0913
     """
 
     def _color(name: str) -> RGB:
-        if voi_colors and name in voi_colors:
-            r, g, b = voi_colors[name]
-            return (r / 255, g / 255, b / 255)
-        return DEFAULT_CURVE_COLOR
+        return _voi_color(voi_colors, name)
 
     curves = [
         DVHCurve(
@@ -286,3 +304,108 @@ def build_dvh_plot(  # noqa: PLR0913
             for dvh in band_dvhs or ()
         ),
     )
+
+
+def _voi_color(voi_colors: Optional[dict[str, tuple[int, int, int]]], name: str) -> RGB:
+    if voi_colors and name in voi_colors:
+        r, g, b = voi_colors[name]
+        return (r / 255, g / 255, b / 255)
+    return DEFAULT_CURVE_COLOR
+
+
+def build_dvh_band_plot(
+    bands: Sequence[DVHBand],
+    voi_colors: Optional[dict[str, tuple[int, int, int]]] = None,
+    unit: str = "",
+    label: str = "",
+    levels: Optional[Sequence[float]] = None,
+) -> DVHPlot:
+    """Describe a plot of DVH bands of a probabilistic analysis.
+
+    Per structure the nominal DVH is drawn solid, the confidence bands between symmetric
+    percentiles (see :meth:`~pyRadPlan.analysis.DVHBand.confidence_bands`) as filled
+    :attr:`DVHPlot.fill_bands`, widest first, and the mean DVH dotted
+    (:attr:`DVHPlot.band_means`), all in the structure's color. Percentile pairs the
+    samples do not cover anywhere are skipped. The legend lists the structures and two
+    rows in the text color for the nominal and the mean curve; the latter names the
+    confidence levels.
+
+    Parameters
+    ----------
+    bands : Sequence[DVHBand]
+        Bands of the structures to plot (see :func:`~pyRadPlan.analysis.sampling_analysis`).
+    voi_colors : dict[str, tuple[int, int, int]] | None, optional
+        RGB colors (0-255) keyed by structure name; others use :data:`DEFAULT_CURVE_COLOR`.
+    unit, label : str, optional
+        Unit and name of the quantity for the x-axis label; the name defaults to "Dose".
+    levels : Sequence[float] | None, optional
+        Confidence levels in (0, 1) to draw (see :meth:`DVHBand.confidence_band`); the
+        band's own percentile pairs if not given. Levels the samples do not cover are
+        skipped.
+
+    Returns
+    -------
+    DVHPlot
+        The plot description.
+    """
+    curves: list[DVHCurve] = []
+    fill_bands: list[DVHFillBand] = []
+    band_means: list[DVHCurve] = []
+    drawn: list[float] = []
+    for band in bands:
+        color = _voi_color(voi_colors, band.name)
+        x = np.asarray(band.bins)
+        curves.append(DVHCurve(band.name, x, np.asarray(band.nominal), color, "solid"))
+        if levels is None:
+            pairs = band.confidence_bands()
+        else:
+            pairs = []
+            for lv in sorted(set(levels), reverse=True):
+                try:
+                    pairs.append((lv, *band.confidence_band(lv)))
+                except KeyError:  # a level that needs the scenario DVHs the band did not keep
+                    continue
+        for level, low, high in pairs:
+            lower, upper = _defined_band(low, high, band.mean)
+            if lower is None:
+                continue
+            fill_bands.append(DVHFillBand(band.name, x, lower, upper, color, level))
+            drawn.append(level)
+        band_means.append(DVHCurve(band.name, x, np.asarray(band.mean), color, "dotted"))
+
+    legend = [LegendEntry(curve.name, curve.color, "solid") for curve in curves]
+    if curves:
+        shown = ", ".join(f"{100 * lv:g} %" for lv in sorted(set(drawn), reverse=True))
+        mean_label = f"Mean ({shown} bands)" if shown else "Mean"
+        legend += [
+            LegendEntry("Nominal", None, "solid"),
+            LegendEntry(mean_label, None, "dotted"),
+        ]
+    return DVHPlot(
+        curves=tuple(curves),
+        x_label=_axis_label(label, unit),
+        y_label="Volume [%]",
+        secondary_x_label=None,
+        legend=tuple(legend),
+        fill_bands=tuple(fill_bands),
+        band_means=tuple(band_means),
+    )
+
+
+def _defined_band(
+    lower: np.ndarray, upper: np.ndarray, mean: np.ndarray
+) -> tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+    """Bounds of a band with undefined points collapsed (``(None, None)`` if none is defined).
+
+    A point where one bound is undefined takes the other; where both are, the mean.
+    """
+    lower = np.asarray(lower, dtype=float)
+    upper = np.asarray(upper, dtype=float)
+    lower_nan, upper_nan = np.isnan(lower), np.isnan(upper)
+    if np.all(lower_nan & upper_nan):
+        return None, None
+    lower = np.where(lower_nan, upper, lower)
+    upper = np.where(upper_nan, lower, upper)
+    both = np.isnan(lower)
+    mean = np.asarray(mean, dtype=float)
+    return np.where(both, mean, lower), np.where(both, mean, upper)

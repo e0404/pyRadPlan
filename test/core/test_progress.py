@@ -284,3 +284,34 @@ def test_module_checkpoint_follows_active_control():
         control.request_stop()
         assert checkpoint() is False
     assert checkpoint() is True
+
+
+def test_nested_puts_the_outer_levels_in_front_of_inner_reports():
+    outer, inner = _Algo(), _Algo()
+    seen = []
+    with observe_reports(seen.append):
+        with outer.progress("Scenario", 2) as handle:
+            for _ in range(2):
+                with outer.nested():
+                    for _ in inner.track(range(3), "Beam"):
+                        inner.report_status("ray done", ray=1)
+                handle.advance()
+    progress = [
+        tuple((lvl.name, lvl.current, lvl.total) for lvl in r.levels)
+        for r in seen
+        if isinstance(r, ProgressReport)
+    ]
+    assert (("Scenario", 0, 2), ("Beam", 2, 3)) in progress
+    assert (("Scenario", 1, 2), ("Beam", 3, 3)) in progress
+    # The outer reporter's own reports are not prefixed again.
+    assert (("Scenario", 2, 2),) in progress
+    assert all(levels[0][0] == "Scenario" for levels in progress if levels)
+    assert not any(len(levels) > 2 for levels in progress)
+    # Status reports pass unchanged and reach the observer once each.
+    assert sum(isinstance(r, StatusReport) for r in seen) == 6
+
+    # Outside the block inner reports are not prefixed.
+    seen.clear()
+    with observe_reports(seen.append):
+        list(inner.track(range(1), "Beam"))
+    assert all(lvl.name == "Beam" for r in seen for lvl in r.levels)

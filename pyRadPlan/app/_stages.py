@@ -23,7 +23,13 @@ StageStatus = Literal["missing", "done", "stale"]
 STAGES: tuple[str, ...] = ("data", "plan", "stf", "dij", "optimization")
 
 #: Action names of :func:`available_actions`.
-ACTIONS: tuple[str, ...] = ("generate_stf", "calc_dose_influence", "optimize", "recalc")
+ACTIONS: tuple[str, ...] = (
+    "generate_stf",
+    "calc_dose_influence",
+    "optimize",
+    "recalc",
+    "probabilistic_analysis",
+)
 
 
 def tissue_signature(cst: Any) -> Optional[tuple]:
@@ -180,6 +186,8 @@ def available_actions(present: Iterable[str]) -> dict[str, bool]:
         "calc_dose_influence": has_patient_and_plan,
         "optimize": has_stf_dij,
         "recalc": has_stf_dij and "result" in have,
+        # Sampling recomputes the dose per scenario, without the dose influence matrix.
+        "probabilistic_analysis": {"ct", "cst", "pln", "stf", "result"} <= have,
     }
 
 

@@ -33,6 +33,7 @@ def test_stages_after_each_step(tg119_pipeline):
         "calc_dose_influence": True,
         "optimize": True,
         "recalc": True,
+        "probabilistic_analysis": True,
         "snapshot": True,
         "load_dij": True,
         "save_pln": True,

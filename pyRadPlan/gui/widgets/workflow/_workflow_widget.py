@@ -54,6 +54,7 @@ from pyRadPlan.gui.workspace import WorkspaceManager
 from pyRadPlan.gui.widgets.optimization import OptimizationStatusWidget
 from pyRadPlan.gui.widgets.optimization._status_window import DEFAULT_METRICS
 from .._base import WorkspaceWidget, Worker
+from ._probabilistic_dialog import ProbabilisticAnalysisDialog
 from .._display_names import bio_model_display_name, quantity_display_name
 from pyRadPlan.biology._editing import tissue_issues_text
 
@@ -101,6 +102,10 @@ class WorkflowWidget(WorkspaceWidget):
     #: Emitted once sequencing has finished and the sequenced result is in the
     #: workspace, so a host can bring up the sequence viewer for it.
     sequencing_finished = Signal()
+
+    #: Emitted with the session's summary once a probabilistic analysis has finished and
+    #: its DVH bands are stored, so a host can show them in the plan analysis.
+    probabilistic_analysis_finished = Signal(dict)
 
     #: Internal: a compute report marshalled from the worker thread to the GUI
     #: thread.  Carries a :class:`~pyRadPlan.core.ComputeReport`.
@@ -1214,6 +1219,35 @@ class WorkflowWidget(WorkspaceWidget):
         if not self._resolve_pending_changes("Recalculate Dose", outdates_input=True):
             return
         self._run_calculation("Recalculate Dose", "recalc")
+
+    def run_probabilistic_analysis(self) -> None:
+        """Ask for the scenario model and its settings, then run the probabilistic analysis.
+
+        Started from the viewer (next to "Analyze plan"); it runs here, with the progress
+        bar and Stop of the other steps. :attr:`probabilistic_analysis_finished` follows a
+        successful run.
+        """
+        step = "Probabilistic Analysis"
+        if self.is_busy:
+            QMessageBox.warning(self, "Busy", "A computation is already in progress.")
+            return
+        if not self._resolve_pending_changes(step):
+            return
+        dialog = ProbabilisticAnalysisDialog(self.session.probabilistic_defaults(), parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        operation = self._prepare(step, "probabilistic_analysis", **dialog.parameters())
+        if operation is None:
+            return
+        self._run_operation(operation, on_done=self._probabilistic_analysis_done)
+
+    def _probabilistic_analysis_done(self, summary: dict) -> None:
+        if not summary["sufficient_statistics"]:
+            logger.warning(
+                "Probabilistic analysis: %d scenarios are too few for reliable statistics",
+                summary["num_scenarios"],
+            )
+        self.probabilistic_analysis_finished.emit(summary)
 
     # ------------------------------------------------------------------
     # Sequencing callbacks

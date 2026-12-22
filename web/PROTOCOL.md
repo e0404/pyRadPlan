@@ -1009,3 +1009,28 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
     `PreconditionError(code="foreign_folder")` (`data.files`) for an export without the CT into a
     folder holding DICOM files of another study, and its `exists` files are those the export
     replaces or removes.
+37. 2026-12-18 (probabilistic analysis, Qt only so far): **added** the probabilistic analysis
+    (Qt: "Probabilistic analysis…" next to "Analyze plan" and the analysis window's DVH Bands tab;
+    the web frontend does not use it yet, see `web/docs/parity.md`).
+    - `actions.probabilistic_analysis`: CT, structures, plan, steering information and a result
+      (no dose influence needed).
+    - `workflow.probabilistic_defaults` (read) -> `{scenario_model, scenario_models, n_samples,
+      seed, setup_sd: [x, y, z], range_abs_sd, range_rel_sd}`: the scenario models offered (only
+      `"random"` sampling so far, the default first), 25 samples (matRad) and the uncertainties
+      of the plan's scenario model (mm, mm, %).
+    - `workflow.probabilistic_analysis {scenario_model? = "random", n_samples?, seed?, setup_sd?,
+      range_abs_sd?, range_rel_sd?, structures?, physical_only?}` (long) -> `SessionState` plus
+      `sampling: {result, quantity, num_scenarios, structures, sufficient_statistics, settings}`
+      (`settings`: the parameters of the run, as `workflow.probabilistic_defaults` without
+      `scenario_models`).
+      Recomputes the dose of the active result in error scenarios of the model; the workspace is
+      not changed. The bands belong to that result and are dropped once it is replaced or
+      removed. An unknown `scenario_model` fails with `ValueError`; otherwise errors as
+      `workflow.recalc` (`no_weights`, `beam_geometry_changed`, `bio_model_unsupported`, ...).
+    - `analysis.dvh_bands {keys?, levels?}` (read) -> `{sets: [{key, label, name, unit, unit_info,
+      structures: [{name, color, dose, nominal, mean, bands: [{level, lower, upper}]}]}]}`: one
+      set per component key with bands (all without `keys`; `KeyError` for a key without).
+      `dose` is the dose axis and the curves are volumes in % (float32 arrays); `bands` are the
+      confidence bands between symmetric percentiles, widest first, without those the samples do
+      not cover (NaN where undefined). `levels` (fractions in (0, 1), e.g. `[0.95, 0.68]`)
+      replaces the analysis' own levels (98, 90, 75, 50 %); `ValueError` outside (0, 1).

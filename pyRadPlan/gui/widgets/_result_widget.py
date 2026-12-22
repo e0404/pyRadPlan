@@ -14,12 +14,14 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
+    QMessageBox,
     QVBoxLayout,
     QWidget,
 )
 
 from pyRadPlan.app import PreconditionError
 from pyRadPlan.app._results import result_keys_meta, scenario_labels
+from pyRadPlan.app._stages import available_actions
 from pyRadPlan.app._views import beam_geometry, plan_beam_angles, plan_iso_centers
 from pyRadPlan.app._views import default_quantity as default_quantity_key
 from pyRadPlan.cst import VOI
@@ -212,6 +214,8 @@ class ViewingWidget(WorkspaceWidget):
         #: Beam angles edited in a plan form but not applied yet (see set_beam_editor).
         self._edited_angles: Optional[tuple[list[float], list[float]]] = None
         self._beam_editor: Optional[Callable[[int, float], None]] = None
+        #: Runs a probabilistic analysis (see set_probabilistic_runner).
+        self._probabilistic_runner: Optional[Callable[[], None]] = None
         #: Scenario labels of each result by its tag, by flat scenario index.
         self._scenario_labels: dict[str, list[str]] = {}
 
@@ -228,6 +232,7 @@ class ViewingWidget(WorkspaceWidget):
         self.vis_widget.isolines_set.connect(self._on_isolines_set)
         self.vis_widget.recenter_requested.connect(self._on_recenter)
         self.vis_widget.show_analysis_requested.connect(self._on_show_analysis)
+        self.vis_widget.probabilistic_analysis_requested.connect(self._on_probabilistic_analysis)
         self.vis_widget.show_sequence_requested.connect(self._on_show_sequence)
         self._sequence_window = None
         self._shown_sequence = None
@@ -301,6 +306,7 @@ class ViewingWidget(WorkspaceWidget):
     def _do_update(self, changed_keys: list) -> None:
         """Derive viewer arrays from the workspace and drive the child widgets."""
         ws = self.workspace
+        self._update_probabilistic_button()
         full = not changed_keys
         if full or "dij" in changed_keys or "result" in changed_keys:
             self._apply_scenario_labels(ws.dij, ws.result_entries())
@@ -669,6 +675,62 @@ class ViewingWidget(WorkspaceWidget):
         """
         self._beam_editor = editor
 
+    def set_probabilistic_runner(self, runner: Optional[Callable[[], None]]) -> None:
+        """Run probabilistic analyses with *runner* (e.g. the workflow widget's).
+
+        The runner asks for the settings and runs the analysis; its host shows the result
+        with :meth:`show_probabilistic_analysis`. Without one (the default) the
+        "Probabilistic analysis…" button stays disabled.
+        """
+        self._probabilistic_runner = runner
+        self._update_probabilistic_button()
+
+    def _update_probabilistic_button(self) -> None:
+        if self._probabilistic_runner is None:
+            self.vis_widget.set_probabilistic_enabled(False)
+            return
+        available = available_actions(self.workspace.present())["probabilistic_analysis"]
+        self.vis_widget.set_probabilistic_enabled(
+            available, "Needs the beams (steering information) and an optimized result"
+        )
+
+    def _on_probabilistic_analysis(self) -> None:
+        if self._probabilistic_runner is None:
+            return
+        session = getattr(self.workspace, "session", None)
+        last = session.last_probabilistic_analysis() if session is not None else None
+        if last is not None:
+            choice = self._ask_show_or_rerun(last)
+            if choice == "show":
+                self.show_probabilistic_analysis()
+                return
+            if choice != "new":
+                return
+        self._probabilistic_runner()
+
+    def _ask_show_or_rerun(self, summary: dict) -> str:
+        """Offer the kept analysis of the active result or a new run: ``show`` / ``new`` / ``""``."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Probabilistic Analysis")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText("This result already has a probabilistic analysis.")
+        box.setInformativeText(probabilistic_settings_text(summary))
+        show = box.addButton("Show last analysis", QMessageBox.ButtonRole.AcceptRole)
+        new = box.addButton("New run…", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(show)
+        box.exec()
+        clicked = box.clickedButton()
+        return "show" if clicked is show else "new" if clicked is new else ""
+
+    def show_probabilistic_analysis(self) -> None:
+        """Open the plan analysis on its DVH Bands tab."""
+        self._analysis_window = None
+        self._on_show_analysis()
+        window = getattr(self, "_analysis_window", None)
+        if window is not None:
+            window.widget.show_bands_tab()
+
     def set_edited_beam_angles(
         self, angles: Optional[tuple[Sequence[float], Sequence[float]]]
     ) -> None:
@@ -804,7 +866,13 @@ class ViewingWidget(WorkspaceWidget):
             axes="zxy",
             ct=viewer._ct,
             ct_geometry=ct_geometry,
+            dvh_bands=self._dvh_bands(),
         )
+
+    def _dvh_bands(self) -> dict:
+        """DVH bands the workspace's session sampled for the shown results, by quantity key."""
+        session = getattr(self.workspace, "session", None)
+        return session.dvh_band_collections() if session is not None else {}
 
     def _on_show_sequence(self) -> None:
         """Show the delivery sequence viewer for the workspace's sequenced result."""
@@ -845,3 +913,17 @@ class ViewingWidget(WorkspaceWidget):
             context=context,
         )
         self._shown_sequence = result.sequence
+
+
+def probabilistic_settings_text(summary: dict) -> str:
+    """One line per setting of a probabilistic analysis summary, for a dialog."""
+    settings = summary.get("settings", {})
+    seed = settings.get("seed")
+    sd = ", ".join(f"{v:g}" for v in settings.get("setup_sd", []))
+    lines = [
+        f"{summary['num_scenarios']} scenarios ({settings.get('scenario_model', 'random')} "
+        f"sampling, seed {'random' if seed is None else seed})",
+        f"Setup SD x, y, z: {sd} mm",
+        f"Range SD: {settings.get('range_abs_sd', 0):g} mm + {settings.get('range_rel_sd', 0):g} %",
+    ]
+    return "\n".join(lines)

@@ -1064,3 +1064,67 @@ def test_deferred_structure_edit_is_dropped_when_the_structure_set_changed(
 
     assert ws.cst is other
     assert ws.cst.vois[0].voi_type == original_type
+
+
+def test_probabilistic_analysis_button_needs_a_runner_and_a_result(qapp, monkeypatch):
+    ws = WorkspaceManager()
+    widget = ViewingWidget(ws)
+    button = widget.vis_widget.probabilistic_btn
+    assert button.text() == "Probabilistic analysis…" and not button.isEnabled()
+
+    calls = []
+    widget.set_probabilistic_runner(lambda: calls.append("run"))
+    assert not button.isEnabled()
+    assert "optimized result" in button.toolTip()
+
+    present = frozenset({"ct", "cst", "pln", "stf", "result"})
+    monkeypatch.setattr(WorkspaceManager, "present", lambda self: present)
+    widget._update_probabilistic_button()
+    assert button.isEnabled()
+    button.click()
+    assert calls == ["run"]
+
+    widget.set_probabilistic_runner(None)
+    assert not button.isEnabled()
+
+
+@pytest.mark.parametrize(("choice", "expected"), [("show", "shown"), ("new", "run"), ("", None)])
+def test_probabilistic_analysis_button_offers_the_kept_analysis(
+    qapp, monkeypatch, choice, expected
+):
+    from pyRadPlan.app import Session
+
+    ws = WorkspaceManager()
+    widget = ViewingWidget(ws)
+    calls = []
+    widget.set_probabilistic_runner(lambda: calls.append("run"))
+    summary = {"num_scenarios": 25, "settings": {"seed": None, "setup_sd": [2.25] * 3}}
+    monkeypatch.setattr(Session, "last_probabilistic_analysis", lambda self: summary)
+    monkeypatch.setattr(ViewingWidget, "_ask_show_or_rerun", lambda self, s: choice)
+    monkeypatch.setattr(
+        ViewingWidget, "show_probabilistic_analysis", lambda self: calls.append("shown")
+    )
+    widget._on_probabilistic_analysis()
+    assert calls == ([] if expected is None else [expected])
+
+
+def test_probabilistic_settings_text():
+    from pyRadPlan.gui.widgets._result_widget import probabilistic_settings_text
+
+    text = probabilistic_settings_text(
+        {
+            "num_scenarios": 25,
+            "settings": {
+                "scenario_model": "random",
+                "seed": 7,
+                "setup_sd": [2.25, 2.25, 3.0],
+                "range_abs_sd": 1.0,
+                "range_rel_sd": 3.5,
+            },
+        }
+    )
+    assert text.splitlines() == [
+        "25 scenarios (random sampling, seed 7)",
+        "Setup SD x, y, z: 2.25, 2.25, 3 mm",
+        "Range SD: 1 mm + 3.5 %",
+    ]
