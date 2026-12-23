@@ -20,6 +20,22 @@ from .spectra import (
     FluenceSpectrumUnion,
     validate_fluence_spectrum,
 )
+from .source_models import (
+    HeadGeometry,
+    BeamGeometry,
+    SourceModelContext,
+    VirtualSourceModel,
+    TackeSourceModel,
+    TwoSourceModel,
+    BoundSourceModel,
+    BoundTackeSourceModel,
+    BoundTwoSourceModel,
+    VirtualSourceModelUnion,
+    validate_source_model,
+    validate_source_models,
+    bind_source_model,
+    select_source_model,
+)
 from .photons import PhotonLINAC, PhotonSVDKernel
 from .particles import (
     ParticlePencilBeamKernel,
@@ -74,4 +90,18 @@ __all__ = [
     "PhotonSpectrumAliRogers",
     "FluenceSpectrumUnion",
     "validate_fluence_spectrum",
+    "HeadGeometry",
+    "BeamGeometry",
+    "SourceModelContext",
+    "VirtualSourceModel",
+    "TackeSourceModel",
+    "TwoSourceModel",
+    "BoundSourceModel",
+    "BoundTackeSourceModel",
+    "BoundTwoSourceModel",
+    "VirtualSourceModelUnion",
+    "validate_source_model",
+    "validate_source_models",
+    "bind_source_model",
+    "select_source_model",
 ]
