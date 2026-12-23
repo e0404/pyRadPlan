@@ -118,6 +118,15 @@ def test_photon_machine_model_from_name():
     assert machine.name == "Generic"
 
 
+def test_photon_machine_model_beam_model():
+    machine = load_from_name(radiation_mode="photons", machine_name="Generic")
+    beam_model = machine.get_beam_model(6)
+    assert beam_model.pb_kernel is machine.get_kernel_by_index(0)
+    assert "total" in beam_model.spectra
+    assert "tacke" in beam_model.source_models
+    assert machine.head_geometry is not None
+
+
 def test_photon_machine_model_svdpb_get_kernel():
     machine = load_from_name(radiation_mode="photons", machine_name="Generic")
     assert isinstance(machine, PhotonLINAC)

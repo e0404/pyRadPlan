@@ -36,7 +36,7 @@ from .source_models import (
     bind_source_model,
     select_source_model,
 )
-from .photons import PhotonLINAC, PhotonSVDKernel
+from .photons import PhotonLINAC, PhotonBeamModel, PhotonSVDKernel
 from .particles import (
     ParticlePencilBeamKernel,
     LateralCutOff,
@@ -69,6 +69,7 @@ __all__ = [
     "create_bld",
     "PhotonLINAC",
     "PhotonSVDKernel",
+    "PhotonBeamModel",
     "ParticlePencilBeamKernel",
     "LateralCutOff",
     "IonAccelerator",
