@@ -36,7 +36,7 @@
             "trained_machine": "Generic",
             "_trained_machine_help": "Optional. Name of the machine the model was trained on. The engine warns if the plan uses another one.",
             "energy_input": "spectrum_mean",
-            "_energy_input_help": "Optional, default 'spectrum_mean'. Beamlet energy the model was trained with: 'spectrum_mean' (mean of the machine's energy spectrum, the nominal energy if the machine has none) or 'nominal'."
+            "_energy_input_help": "Recommended; without it the engine assumes 'spectrum_mean' and warns. Beamlet energy the model was trained with: 'spectrum_mean' (mean of the machine's energy spectrum, the nominal energy if the machine has none) or 'nominal'."
         },
         "training": {
             "dataset": "...",

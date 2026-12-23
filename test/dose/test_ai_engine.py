@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import logging
 import shutil
 from pathlib import Path
 
@@ -693,6 +694,29 @@ def test_preprocessor_without_predict_is_refused(test_data_protons, model_varian
     pln.prop_dose_calc["model"] = model
     with pytest.raises(TypeError, match=r"defines no predict\(model, model_input\)"):
         AIBeamletEngine(pln).calc_dose_influence(ct, cst, stf)
+
+
+@pytest.mark.parametrize("energy_input", [None, "spectrum_mean", "nominal"])
+def test_undeclared_energy_input_is_warned_about(
+    test_data_protons, model_variant, caplog, energy_input
+):
+    """A model that does not say which energy it was trained with runs, with a warning."""
+
+    def declare(metadata):
+        metadata["dose_calc"].pop("energy_input", None)
+        if energy_input is not None:
+            metadata["dose_calc"]["energy_input"] = energy_input
+
+    pln, ct, cst, stf, dij, _result = test_data_protons
+    pln = _ai_pln(pln, dij)
+    pln.prop_dose_calc["model"], _sentinel = model_variant(declare)
+
+    with caplog.at_level(logging.WARNING):
+        engine = AIBeamletEngine(pln)
+        engine._init_dose_calc(ct, cst, stf)
+
+    assert engine.model_cfg.energy_input == (energy_input or "spectrum_mean")
+    assert ("metadata.dose_calc.energy_input" in caplog.text) == (energy_input is None)
 
 
 def _engine_ready(test_data_protons):

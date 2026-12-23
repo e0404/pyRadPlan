@@ -833,8 +833,16 @@ class AIBeamletEngine(PencilBeamEngineAbstract):
         return model_cfg
 
     def _check_training_data_compatibility(self, stf: SteeringInformation) -> None:
-        """Warn when the machine or the energies differ from the model's training data."""
+        """Warn when the plan differs from the model's training data, or that is not declared."""
         config = self.model_cfg
+
+        if "energy_input" not in config.model_fields_set:
+            logger.warning(
+                "Model '%s' does not declare 'metadata.dose_calc.energy_input'. Assuming it was "
+                "trained on the mean energy of the machine's energy spectrum "
+                "('spectrum_mean'); a model trained on nominal energies must declare 'nominal'.",
+                self.model,
+            )
 
         trained_machine = config.trained_machine
         if trained_machine and self._machine.name != trained_machine:
