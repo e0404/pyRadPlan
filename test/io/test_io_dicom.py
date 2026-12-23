@@ -988,23 +988,23 @@ def test_dicom_prone_and_feet_first_series(dicom_dir, tmp_path, position):
 
 @pytest.mark.parametrize(
     "direction",
-    [(-1, 0, 0, 0, -1, 0, 0, 0, 1), (-1, 0, 0, 0, 1, 0, 0, 0, -1)],
-    ids=["HFP", "FFS"],
+    [(-1, 0, 0, 0, -1, 0, 0, 0, 1), (-1, 0, 0, 0, 1, 0, 0, 0, -1), (0, 0, -1, 1, 0, 0, 0, -1, 0)],
+    ids=["HFP", "FFS", "sagittal"],
 )
 @pytest.mark.parametrize("with_positions", [True, False], ids=["positions", "derivation"])
-def test_seg_of_a_prone_or_feet_first_ct(tmp_path, direction, with_positions):
+def test_seg_of_a_reoriented_ct(tmp_path, direction, with_positions):
     """SEG frames keep their place in space when the CT they refer to is reoriented."""
     ct, cst = _asymmetric_ct_and_cst(direction, {"A": np.s_[1:3, 1:3, 1:5]})
     DicomExporter(tmp_path, structure_format="seg").save(ct=ct, cst=cst)
 
     if not with_positions:
         slices = [pydicom.dcmread(f, stop_before_pixels=True) for f in tmp_path.glob("CT*.dcm")]
-        uids = {round(float(ds.ImagePositionPatient[2]), 3): ds.SOPInstanceUID for ds in slices}
+        uids = {tuple(map(float, ds.ImagePositionPatient)): ds.SOPInstanceUID for ds in slices}
         seg = pydicom.dcmread(tmp_path / "SEG.dcm")
         for frame in seg.PerFrameFunctionalGroupsSequence:
-            z = float(frame.PlanePositionSequence[0].ImagePositionPatient[2])
+            position = frame.PlanePositionSequence[0].ImagePositionPatient
             source = pydicom.Dataset()
-            source.ReferencedSOPInstanceUID = uids[round(z, 3)]
+            source.ReferencedSOPInstanceUID = uids[tuple(map(float, position))]
             derivation = pydicom.Dataset()
             derivation.SourceImageSequence = [source]
             frame.DerivationImageSequence = [derivation]

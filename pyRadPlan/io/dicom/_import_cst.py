@@ -452,12 +452,15 @@ def _seg_frame_targets(seg_dataset, ct, ct_datasets):
     image = ct.cube_hu
     shared = _first_item(seg_dataset, "SharedFunctionalGroupsSequence")
     ct_spacing = image.GetSpacing()
-    sop_uids = list(getattr(getattr(ct, "dicom_info", None), "sop_instance_uids", None) or [])
-    # The slices of the CT's own series (of a 4D CT: the first phase)
+    dicom_info = getattr(ct, "dicom_info", None)
+    series_uid = getattr(dicom_info, "series_instance_uid", None)
+    sop_uids = list(getattr(dicom_info, "sop_instance_uids", None) or [])
+    # The slices of the CT's own series (of a 4D CT: the first phase). Not selected by
+    # sop_uids, which is unset for a series whose slices are not the CT's (e.g. sagittal)
     sources = {
         str(ds.SOPInstanceUID): ds
         for ds in ct_datasets or []
-        if str(getattr(ds, "SOPInstanceUID", "")) in sop_uids
+        if str(getattr(ds, "SeriesInstanceUID", "")) == series_uid
     }
     targets = []
 
