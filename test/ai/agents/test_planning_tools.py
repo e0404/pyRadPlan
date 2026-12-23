@@ -430,6 +430,16 @@ def test_site_constraints_apply_and_automap(hn_state):
     assert hn_state.check_feasibility()["checks"]
 
 
+def test_site_constraints_keep_a_normal_tissue_goal(hn_state, monkeypatch):
+    from pyRadPlan.ai.agents._planning import _state_protocol
+
+    goal = Goal(voi="NormalTissue", metric="max", op="<=", value=2.0)
+    monkeypatch.setattr(_state_protocol, "site_goals", lambda *a, **k: ([goal], []))
+    res = hn_state.get_site_constraints("demo", "head_neck", apply=True)
+    assert res["unmatched_structures"] == []
+    assert hn_state.protocol.goals == [goal]
+
+
 def test_locked_protocol_is_not_replaced(state):
     before = state.protocol
     res = state.get_site_constraints("demo", "prostate", apply=True)
@@ -883,6 +893,19 @@ def test_optimizer_report_gives_the_objective_of_the_returned_solution(dosed):
     assert dosed._optimizer_summary(opt_info, 10, True)["objective_final"] == 1.0
     del opt_info["result_info"]
     assert dosed._optimizer_summary(opt_info, 10, True)["objective_final"] == 9.0
+
+
+def test_objective_final_is_the_solvers_with_the_default_solver(dosed):
+    dosed.optimize(max_iter=12)
+    assert dosed.solver == "scipy"
+    reported = dosed.plans[-1].result.info["objective"]
+    assert dosed.last_optimizer["objective_final"] == round(reported, 5)
+
+
+def test_overview_tells_the_fixed_iterations(state):
+    state.fixed_iterations = 70
+    budget = state.case_overview()["budget"]
+    assert budget["fixed_iterations"] == 70 and "max_iter" not in budget
 
 
 def test_fixed_iterations_override_max_iter_and_the_stall_criterion(dosed):

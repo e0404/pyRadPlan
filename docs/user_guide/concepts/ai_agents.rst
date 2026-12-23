@@ -386,7 +386,9 @@ constraint table, as described below.
 In addition to your goals, every evaluation contains one soft goal on ``NormalTissue``, the
 patient volume more than ``state.normal_tissue_margin_mm`` (default 5 mm) outside the
 targets: its maximum dose should stay below the highest target dose level. It keeps the agent
-from placing hot spots where no goal looks.
+from placing hot spots where no goal looks. A goal of your protocol on ``NormalTissue``, e.g. a
+hard maximum, replaces it. The name is reserved for this computed region and cannot be mapped to a
+structure.
 
 **Your own metrics.** ``state.metrics`` reports further numbers to the agent, e.g. an NTCP. It maps
 a name to a function that gets the dose of a plan on the CT grid (a ``SimpleITK.Image``) and
@@ -717,6 +719,10 @@ model, which cost money with a cloud provider.
        so this limits how often the agent can change the beams.
    * - ``state.max_iter``
      - Most optimizer iterations of one optimization (default 5000).
+   * - ``state.fixed_iterations``
+     - Number of iterations of every optimization, whatever the agent asks for, e.g. to compare
+       plans at equal solver effort (default ``None``: the agent chooses). An optimization ends
+       earlier only if the solver converges.
    * - ``state.min_beams``, ``state.max_beams``, ``state.allow_couch``
      - Allowed number of beams (1 to 30) and whether couch angles other than 0 may be used.
    * - ``request_limit``

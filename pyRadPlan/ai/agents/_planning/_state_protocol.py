@@ -376,7 +376,8 @@ class ProtocolMixin:
                 continue
             if name in t.sites[site].targets and len(targets) == 1:
                 auto[name] = targets[0]
-        unmatched = sorted({g.voi for g in goals} - set(clinical) - set(self.aliases) - set(auto))
+        known = {*clinical, *self.aliases, *auto, NORMAL_TISSUE}
+        unmatched = sorted({g.voi for g in goals} - known)
         result = {
             "table": f"{t.name} ({t.version})",
             "plan_fractionation": self._fractionation(),
