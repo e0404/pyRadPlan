@@ -5,7 +5,9 @@ from typing import Any
 import numpy as np
 from scipy.special import i0e
 
-_MAX_KERNEL_ENTRIES = 4e6  # entries of one chunk of the blur kernel matrix
+_MAX_KERNEL_ENTRIES = 1e6  # quadrature nodes evaluated at once
+_WINDOW_SIGMAS = 9  # the Gaussian is below 3e-18 of its maximum beyond
+_MIN_RELATIVE_SIGMA = 1e-9  # of the last knot; double precision does not resolve less
 
 
 def colon(start: float, step: float, stop: float) -> np.ndarray:
@@ -30,7 +32,8 @@ def radial_gaussian_blur(
     polar coordinates,
     ``phi(r) = int f(s) s / sigma^2 exp(-(r - s)^2 / (2 sigma^2)) I0e(r s / sigma^2) ds``
     with the scaled Bessel function ``I0e(x) = I0(x) exp(-x)``, is integrated with the
-    trapezoidal rule on the knots refined to ``sigma / steps_per_sigma``.
+    trapezoidal rule on the knots refined to ``sigma / steps_per_sigma``. Only the
+    nodes within 9 sigma of each radius are used, which bounds the memory for a narrow Gaussian.
 
     Parameters
     ----------
@@ -41,7 +44,8 @@ def radial_gaussian_blur(
     radius : array_like
         Radii [mm] at which the convolution is evaluated.
     sigma : float
-        Standard deviation [mm] of the Gaussian; 0 only interpolates.
+        Standard deviation [mm] of the Gaussian; 0, or less than 1e-9 of the last knot, only
+        interpolates.
     steps_per_sigma : int, optional
         Quadrature nodes per sigma.
 
@@ -53,19 +57,29 @@ def radial_gaussian_blur(
     knots = np.asarray(knots, dtype=np.float64).reshape(-1)
     values = np.asarray(values, dtype=np.float64).reshape(-1)
     radius = np.asarray(radius, dtype=np.float64)
-    if sigma <= 0:
+    if sigma <= _MIN_RELATIVE_SIGMA * knots[-1]:
         return np.asarray(np.interp(radius, knots, values, left=0.0, right=0.0))
 
-    nodes = np.union1d(knots, colon(0.0, sigma / steps_per_sigma, knots[-1]))
-    f = np.interp(nodes, knots, values, left=0.0, right=0.0)
-    widths = np.diff(nodes)
-    weights = (np.append(widths, 0) + np.insert(widths, 0, 0)) / 2 * f * nodes / sigma**2
-
     r = radius.reshape(-1)
+    step = sigma / steps_per_sigma
+    half = _WINDOW_SIGMAS * steps_per_sigma
+    offsets = np.arange(-half, half + 1)
     phi = np.zeros(r.size)
-    chunk_size = max(1, int(_MAX_KERNEL_ENTRIES // nodes.size))
+    chunk_size = max(1, int(_MAX_KERNEL_ENTRIES // (offsets.size + knots.size)))
     for first in range(0, r.size, chunk_size):
         part = r[first : first + chunk_size, None]
-        kernel = np.exp(-((part - nodes) ** 2) / (2 * sigma**2)) * i0e(part * nodes / sigma**2)
-        phi[first : first + chunk_size] = kernel @ weights
+        lattice = np.clip((np.round(part / step) + offsets) * step, 0.0, knots[-1])
+        # Knots outside the window collapse onto its ends, where their intervals have no width.
+        inner = np.clip(knots, lattice[:, :1], lattice[:, -1:])
+        nodes = np.sort(np.concatenate([lattice, inner], axis=1), axis=1)
+        integrand = (
+            np.interp(nodes, knots, values)
+            * (nodes / sigma)
+            * np.exp(-(((part - nodes) / sigma) ** 2) / 2)
+            * i0e((part / sigma) * (nodes / sigma))
+        )
+        widths = np.diff(nodes, axis=1) / sigma
+        phi[first : first + chunk_size] = np.sum(
+            widths * (integrand[:, 1:] + integrand[:, :-1]) / 2, axis=1
+        )
     return phi.reshape(radius.shape)

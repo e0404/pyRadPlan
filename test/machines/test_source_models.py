@@ -2,10 +2,12 @@
 
 import copy
 import json
+import tracemalloc
 
 import numpy as np
 import pytest
 from pydantic import BaseModel
+from scipy.special import i0e
 
 from pyRadPlan.machines import (
     BeamGeometry,
@@ -881,3 +883,38 @@ def test_radial_gaussian_blur():
         radial_gaussian_blur([0, 50], [1, 1], [0, 50, 70], 1), [1, 0.5, 0], atol=0.01
     )
     np.testing.assert_array_equal(radial_gaussian_blur([0, 10], [1, 0.5], [5, 20], 0), [0.75, 0])
+
+
+@pytest.mark.parametrize("sigma", [40.0, 0.5, 0.02])
+def test_blur_matches_quadrature_over_whole_table(sigma):
+    knots = np.array([0.0, 3.0, 10.03, 60.0])
+    values = np.array([1.0, 0.7, 0.9, 0.4])
+    near_knots = (knots[:, None] + sigma * np.linspace(-10, 10, 41)).ravel()
+    radius = np.concatenate([np.abs(near_knots), np.linspace(0, 70, 50)])
+
+    nodes = np.union1d(knots, np.arange(0, knots[-1], sigma / 10))
+    kernel = np.exp(-((radius[:, None] - nodes) ** 2) / (2 * sigma**2))
+    kernel *= i0e(radius[:, None] * nodes / sigma**2)
+    integrand = kernel * np.interp(nodes, knots, values) * nodes / sigma**2
+    expected = np.sum(np.diff(nodes) * (integrand[:, 1:] + integrand[:, :-1]) / 2, axis=1)
+
+    phi = radial_gaussian_blur(knots, values, radius.reshape(2, -1), sigma)
+    np.testing.assert_allclose(phi.ravel(), expected, rtol=1e-9, atol=1e-12)
+
+
+@pytest.mark.parametrize("offset", [1e-3, 1e-6, 1e-9, 1e-12])
+def test_tacke_fluence_next_to_table_plane_needs_little_memory(offset):
+    model = TackeSourceModel(
+        focal_spot_fwhm=1, fluence_plane_distance=1000, fluence_radius=[0, 200], fluence=[1, 0]
+    )
+    bound = model.bind(generic_context())
+    x = np.linspace(0, 210, 500)
+    tracemalloc.start()
+    try:
+        fluence = bound.get_fluence(x, np.zeros_like(x), 1000 + offset)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 100e6
+    # The trapezoidal rule with 10 nodes per sigma is off by 1 / 1200 on the axis.
+    np.testing.assert_allclose(fluence, np.interp(x, [0, 200], [1, 0]), atol=1e-3)
