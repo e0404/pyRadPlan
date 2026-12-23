@@ -18,6 +18,7 @@ stripped-down environment importable.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import replace
 from typing import Annotated, Any, ClassVar
 
@@ -51,9 +52,9 @@ class OptimizerIpax(NonLinearOptimizer):
         entries it names. ipax terminates on scaled KKT residuals and a relative
         objective change, so :attr:`abs_obj_tol` is unused.
     return_last_iterate : bool
-        Return the last iterate. By default ipax returns, on ``max_iter`` and other
-        failure statuses, the iterate with the lowest KKT error, which can be far back,
-        e.g. the start point of a warm-started run.
+        Return the last iterate with a finite objective. By default ipax returns, on
+        ``max_iter`` and other failure statuses, the iterate with the lowest KKT error,
+        which can be far back, e.g. the start point of a warm-started run.
     """
 
     name: ClassVar[str] = "Array-API Interior Point (ipax)"
@@ -172,9 +173,9 @@ class OptimizerIpax(NonLinearOptimizer):
         # then holds the accepted trial) right before this callback, so the iterate's
         # evaluation is the latest one.
         self._iterate_evaluations.append(self._num_evaluations - 1)
-        if self.return_last_iterate:
+        if self.return_last_iterate and math.isfinite(record.objective):
             xp = array_api_compat.array_namespace(info.x)
-            self._last_iterate = (xp.asarray(info.x, copy=True), float(record.objective))
+            self._last_iterate = (xp.asarray(info.x, copy=True), record)
         data = {
             "iteration": int(record.iteration),
             "objective": float(record.objective),
@@ -257,20 +258,25 @@ class OptimizerIpax(NonLinearOptimizer):
         if result.status not in _SUCCESS_STATES:
             logger.warning("ipax did not converge (%s): %s", result.status.value, result.message)
 
-        x, objective_value = result.x, float(result.objective)
+        x, objective_value, kkt_error = result.x, result.objective, result.kkt_error
+        message = result.message
         if self._last_iterate is not None and result.status not in _SUCCESS_STATES:
-            x, objective_value = self._last_iterate
+            x, record = self._last_iterate
+            objective_value, kkt_error = record.objective, record.kkt_error
+            # ipax's message may name the iterate it returned instead
+            message = f"{message} [last iterate {record.iteration} used, KKT {kkt_error:.3e}]"
+        self._last_iterate = None
         if backend_xp is not None:
             # Hand the solution back on the original compute backend/device.
             x = xp_utils.from_numpy(backend_xp, xp_utils.to_numpy(x), device=device)
 
         result_info = {
             "status": result.status.value,
-            "message": result.message,
-            "objective": objective_value,
+            "message": message,
+            "objective": float(objective_value),
             "num_iter": max(int(result.n_iter) - 1, 0),  # ipax counts starting point
             "iterate_evaluations": list(self._iterate_evaluations),
-            "kkt_error": float(result.kkt_error),
+            "kkt_error": float(kkt_error),
             "solve_time": float(result.solve_time),
         }
 

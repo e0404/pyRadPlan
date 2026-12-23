@@ -312,3 +312,35 @@ def test_ipax_return_last_iterate():
     assert info["status"] == "max_iter"
     assert info["objective"] == pytest.approx(reported[-1], rel=1e-12)
     assert solver.objective(x) == pytest.approx(reported[-1], rel=1e-12)
+
+
+def test_ipax_last_iterate_comes_with_its_own_kkt_error_and_message():
+    """The result info describes the returned iterate, not ipax's best one."""
+    solver = get_solver("ipax")
+    x0 = build_rosenbrock_problem(solver, [])
+    solver.max_iter = 10
+    solver.return_last_iterate = True
+    kkt_errors = []
+    solver.status_callback = lambda message="", **d: kkt_errors.append(d["kkt_error"]) or True
+
+    _, info = solver.solve(x0)
+
+    assert min(kkt_errors) < kkt_errors[-1], "last is the best iterate: the test proves nothing"
+    assert info["kkt_error"] == kkt_errors[-1]
+    assert "last iterate 10 used" in info["message"]
+
+
+def test_ipax_return_last_iterate_skips_non_finite_iterates():
+    solver = get_solver("ipax")
+    values = []
+    x0 = build_rosenbrock_problem(solver, values)
+    rosenbrock = solver.objective
+    solver.objective = lambda x: rosenbrock(x) if len(values) < 12 else float("nan")
+    solver.max_iter = 30
+    solver.return_last_iterate = True
+
+    x, info = solver.solve(x0)
+
+    assert info["status"] not in ("optimal", "acceptable")
+    assert np.isfinite(info["objective"])
+    assert rosenbrock(x) == pytest.approx(info["objective"], rel=1e-12)
