@@ -10,6 +10,16 @@ from .base import (
     create_bld,
     register_machine,
 )
+from .spectra import (
+    BinnedSpectrum,
+    FluenceSpectrum,
+    FluenceSpectrumHistogram,
+    PhotonSpectrum,
+    PhotonSpectrumFippel,
+    PhotonSpectrumAliRogers,
+    FluenceSpectrumUnion,
+    validate_fluence_spectrum,
+)
 from .photons import PhotonLINAC, PhotonSVDKernel
 from .particles import (
     ParticlePencilBeamKernel,
@@ -56,4 +66,12 @@ __all__ = [
     "remove_machine_file",
     "user_machine_dir",
     "register_machine",
+    "BinnedSpectrum",
+    "FluenceSpectrum",
+    "FluenceSpectrumHistogram",
+    "PhotonSpectrum",
+    "PhotonSpectrumFippel",
+    "PhotonSpectrumAliRogers",
+    "FluenceSpectrumUnion",
+    "validate_fluence_spectrum",
 ]
