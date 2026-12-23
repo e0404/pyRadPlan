@@ -96,6 +96,31 @@ def _image(array: np.ndarray, origin, spacing, x, y, z) -> sitk.Image:
     return image
 
 
+def reorient_to_lps(image: sitk.Image) -> sitk.Image:
+    """Permute and flip the axes of a 3D image so that they point to +x, +y and +z (LPS).
+
+    Every voxel keeps its position in space; an oblique image stays oblique. The dose
+    engines assume this axis order and orientation, which e.g. prone and feet-first
+    series do not have.
+    """
+    direction = np.reshape(image.GetDirection(), (3, 3))
+    world_axis = np.argmax(np.abs(direction), axis=0)  # of each image axis
+    signs = np.sign(direction[world_axis, np.arange(3)])
+    if len(set(world_axis)) != 3 or (np.all(world_axis == np.arange(3)) and np.all(signs > 0)):
+        return image
+
+    size = np.array(image.GetSize())
+    spacing = np.array(image.GetSpacing())
+    origin = np.array(image.GetOrigin())
+    array = sitk.GetArrayFromImage(image)  # (z, y, x)
+    for axis in np.flatnonzero(signs < 0):
+        origin = origin + (size[axis] - 1) * spacing[axis] * direction[:, axis]
+        array = np.flip(array, axis=2 - axis)
+    order = np.argsort(world_axis)  # the image axes that become x, y and z
+    array = np.ascontiguousarray(np.transpose(array, tuple(2 - order[::-1])))
+    return _image(array, origin, spacing[order], *(direction * signs)[:, order].T)
+
+
 def pixel_array(ds: pydicom.Dataset, path: Optional[str] = None) -> np.ndarray:
     """Decode the stored pixel values of *ds* (see :func:`check_decodable`)."""
     check_decodable(ds, path)
