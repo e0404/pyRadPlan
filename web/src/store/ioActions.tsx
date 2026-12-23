@@ -13,10 +13,11 @@ import { askImportVoxelplan, askVoxelplanFiles } from "../components/io/Voxelpla
 import { askExportKind, askExportParts } from "../components/io/ExportDialogs";
 import { askImportImage } from "../components/io/ImportImageDialog";
 import { canSave } from "../components/io/menuModel";
+import { askPhantom } from "../components/io/PhantomDialog";
 import { askYesNo, messageBox, promptText, showCritical, showInfo, showWarning } from "../components/io/messageBox";
 import { sanitizeTag } from "../components/io/models";
 import { askSaveFile, askSaveResult, type QuantityChoice } from "../components/io/SaveDialogs";
-import { log, storeInternals, useApp, type LogEntry } from "./appStore";
+import { actions, log, storeInternals, useApp, type LogEntry } from "./appStore";
 import { bumpBaseData, useIo, type LogThreshold } from "./ioStore";
 import { resolvePendingChanges } from "./pendingChanges";
 import { setUiMode, type UiMode } from "./uiMode";
@@ -537,8 +538,9 @@ export async function saveResult(): Promise<boolean> {
     await showWarning(title, "The result has no exportable image quantities.");
     return false;
   }
-  const keys = await askSaveResult(quantities);
-  if (!keys) return false;
+  const picked = await askSaveResult(quantities);
+  if (!picked) return false;
+  const { keys, doseGrid } = picked;
   const choice = await askSaveFile({
     title,
     formats: formatsFor("result"),
@@ -546,7 +548,7 @@ export async function saveResult(): Promise<boolean> {
     note: keys.length > 1 ? resultArchiveNote : undefined,
   });
   return choice
-    ? performSave(title, { object: "result", format: choice.format.format, quantities: keys, basename: choice.basename })
+    ? performSave(title, { object: "result", format: choice.format.format, quantities: keys, dose_grid: doseGrid, basename: choice.basename })
     : false;
 }
 
@@ -766,6 +768,20 @@ export async function refreshPhantoms(): Promise<void> {
   } catch {
     useIo.setState({ phantoms: null });
   }
+}
+
+/** Qt `WorkflowWidget._on_load_phantom`: choose one of the curated phantoms, then load it. */
+export async function chooseAndLoadPhantom(): Promise<boolean> {
+  let phantoms;
+  try {
+    phantoms = (await call("data.provided_phantoms", {})).phantoms;
+  } catch (err) {
+    reportError("Load Example Case", err);
+    return false;
+  }
+  const name = await askPhantom(phantoms);
+  if (name === null) return false;
+  return actions.loadPhantom(name);
 }
 
 // ---------------------------------------------------------------------------

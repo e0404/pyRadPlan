@@ -1,6 +1,7 @@
 import logging
 
 import numpy as np
+import pytest
 import SimpleITK as sitk
 
 from pyRadPlan.sequencing import run_sequencing
@@ -185,3 +186,79 @@ def test_sequencing_warns_for_a_uniform_fluence_dij(test_data_xia, caplog):
         result_seq = run_sequencing(result_mat, pln_mat, stf_mat, dij=dij_mat)
     assert "uniform primary fluence" in caplog.text
     assert result_seq.sequence is not None
+
+
+def _with_coarser_dose_grid(dij_mat):
+    """The dose influence matrix read as if its voxels were twice as wide in x and y."""
+    from pyRadPlan.core import Grid
+
+    grid = dij_mat.dose_grid
+    resolution = {**grid.resolution, "x": 2 * grid.resolution["x"], "y": 2 * grid.resolution["y"]}
+    coarser = Grid(
+        resolution=resolution,
+        dimensions=grid.dimensions,
+        origin=grid.origin,
+        direction=grid.direction,
+    )
+    return dij_mat.model_copy(update={"dose_grid": coarser})
+
+
+def _result_in_mode(result_mat, dij, mode):
+    result = dij.compute_result(result_mat.fluence, grid=mode)
+    return result.model_copy(update={"fluence": result_mat.fluence})
+
+
+@pytest.mark.parametrize("mode", ["dose_grid", "both", "ct_grid"])
+def test_sequencing_keeps_the_grid_of_the_result(test_data_xia, mode, set_result_grid):
+    from pyRadPlan.core import same_grid
+
+    pln_mat, stf_mat, dij_mat, _ct_mat, _cst_mat, result_mat, _result_seq_mat = test_data_xia
+    dij = _with_coarser_dose_grid(dij_mat)
+    result = _result_in_mode(result_mat, dij, mode)
+    assert result.grid_mode == mode
+    set_result_grid({"dose_grid": "ct_grid", "both": "dose_grid", "ct_grid": "both"}[mode])
+
+    result_seq = run_sequencing(result, pln_mat, stf_mat, dij=dij)
+
+    assert result_seq.grid_mode == mode
+    assert result_seq.ct_grid == result.ct_grid
+    assert same_grid(result_seq.grid, result.grid)
+    assert same_grid(result_seq.quantities["physical_dose_sequenced"].values, result.grid)
+    assert same_grid(result_seq.beam_quantities["physical_dose_sequenced"][0].values, result.grid)
+    if mode == "both":
+        assert set(result_seq.ct_quantities) == set(result_seq.quantities)
+        assert set(result_seq.ct_beam_quantities) == set(result_seq.beam_quantities)
+        sequenced = result_seq.ct_quantities["physical_dose_sequenced"]
+        assert same_grid(sequenced.values, result.ct_grid)
+
+
+def test_sequenced_dose_on_the_dose_grid_matches_that_on_the_ct_grid(test_data_xia):
+    pln_mat, stf_mat, dij_mat, _ct_mat, _cst_mat, result_mat, _result_seq_mat = test_data_xia
+    dij = _with_coarser_dose_grid(dij_mat)
+    on_dose = run_sequencing(
+        _result_in_mode(result_mat, dij, "dose_grid"), pln_mat, stf_mat, dij=dij
+    )
+    on_ct = run_sequencing(_result_in_mode(result_mat, dij, "ct_grid"), pln_mat, stf_mat, dij=dij)
+
+    assert not on_dose.is_on_ct_grid and on_ct.is_on_ct_grid
+    np.testing.assert_allclose(
+        sitk.GetArrayFromImage(on_dose.ct_quantity("physical_dose_sequenced").values),
+        _dose(on_ct),
+        rtol=1e-5,
+        atol=1e-6,
+    )
+
+
+def test_sequencing_a_dose_grid_result_with_a_dij_on_the_ct_grid_follows_the_result(
+    test_data_xia,
+):
+    from pyRadPlan.core import same_grid
+
+    pln_mat, stf_mat, dij_mat, _ct_mat, _cst_mat, result_mat, _result_seq_mat = test_data_xia
+    dij = _with_coarser_dose_grid(dij_mat)
+    result = _result_in_mode(result_mat, dij, "dose_grid")
+
+    result_seq = run_sequencing(result, pln_mat, stf_mat, dij=dij_mat)
+
+    assert same_grid(result_seq.grid, result.grid)
+    assert same_grid(result_seq.quantities["physical_dose_sequenced"].values, result.grid)

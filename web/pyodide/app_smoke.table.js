@@ -143,6 +143,12 @@ data = load_data("/tmp/smoke/tg119_native.pkl")
   { v: 1, method: "base_data.list", params: { kind: "machines" }, expect: (r) => has(r, "rows") },
   {
     v: 1,
+    method: "data.provided_phantoms",
+    session: false,
+    expect: (r) => r.phantoms?.[0]?.name === "TG119" || JSON.stringify(r),
+  },
+  {
+    v: 1,
     method: "cst.get",
     expect: (r) => has(r, "structures"),
     after: (r, ctx) => {
@@ -153,6 +159,14 @@ data = load_data("/tmp/smoke/tg119_native.pkl")
   { v: 1, method: "objectives.catalog", expect: (r) => has(r, "objectives") },
   { v: 1, method: "workflow.snapshot", params: { tag: "smoke" } },
   { v: 1, method: "view.volume", params: { name: "ct", encoding: "auto" } },
+  {
+    v: 1,
+    method: "view.volume",
+    params: { name: "physical_dose", grid: "stored" },
+    expect: (r, resp) =>
+      resp.buffers[r.data.$array]?.nbytes === 4 * prod(r.grid.shape) ||
+      `buffer size ${resp.buffers[r.data.$array]?.nbytes} for the grid ${r.grid.shape}`,
+  },
   { v: 1, method: "view.structure_masks", params: { encoding: "bits" } },
   { v: 1, method: "view.beams", expect: (r) => has(r, "beams") },
   { v: 1, method: "analysis.dvh", params: { range: "shared" } },
@@ -362,6 +376,13 @@ result`,
     params: { object, format, ...(structure_format ? { structure_format } : {}) },
     expect: (r, resp) => resp.buffers[r.data.$array]?.nbytes > 1000 || `${resp.buffers[r.data.$array]?.nbytes} bytes`,
   })),
+  {
+    v: 1,
+    method: "export.save",
+    note: "result npz on the CT grid (dose_grid: false)",
+    params: { object: "result", format: "npz", dose_grid: false },
+    expect: (r, resp) => resp.buffers[r.data.$array]?.nbytes > 1000 || `${resp.buffers[r.data.$array]?.nbytes} bytes`,
+  },
   {
     v: 1,
     python: (ctx) => `

@@ -315,6 +315,21 @@ QScrollBar::add-page, QScrollBar::sub-page {{
 """
 
 
+def palette_dark(palette: QPalette) -> bool:
+    """Whether *palette* is a dark one (the text is lighter than the window)."""
+    window = palette.color(QPalette.ColorRole.Window).lightness()
+    return palette.color(QPalette.ColorRole.WindowText).lightness() > window
+
+
+def start_hint_color(palette: QPalette) -> QColor:
+    """Return the accent color marking the place to start while nothing is loaded.
+
+    The web version's ``--accent`` (light / dark); the palette's highlight is the system
+    accent color, which can be anything.
+    """
+    return QColor("#2a82da" if palette_dark(palette) else "#005fb8")
+
+
 def build_stylesheet(dark: bool) -> str:
     """Return the application style sheet for the dark (True) or light (False) scheme."""
     variant = "dark" if dark else "light"

@@ -479,14 +479,15 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
         self._planning_ct = self._ct
         self._planning_cst = self._cst
 
-        # resampling to dose-grid
-        self._ct = self._ct.resample_to_grid(self._dij.dose_grid)
-
-        # apply overlap priorities
-        if self.apply_overlap:
-            self._cst = self._cst.apply_overlap_priorities()
-
-        self._cst = self._cst.resample_on_new_ct(self._ct)
+        # structures on the dose grid, from the dose calculation where still valid
+        dose_grid = self._dij.dose_grid
+        self._ct = self._ct.resample_to_grid(dose_grid)
+        self._cst = self._cst.on_grid(
+            dose_grid,
+            apply_overlap=self.apply_overlap,
+            ct=self._ct,
+            reuse=self._dij.dose_grid_structures,
+        )
         if self._dose_convention == "total":
             logger.info(
                 "Objective references are interpreted for the total course "

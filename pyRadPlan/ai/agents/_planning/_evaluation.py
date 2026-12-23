@@ -112,7 +112,7 @@ class PlanRecord(BaseModel):
     beams: dict[str, list] = Field(
         default_factory=lambda: {"gantry_angles": [], "couch_angles": []}
     )
-    result: Optional[PlanResult] = Field(None, description="Dose and fluence on the CT grid.")
+    result: Optional[PlanResult] = Field(None, description="Dose and fluence of the plan.")
     quantity: str = Field("physical_dose", description="The quantity the goals are judged on.")
     cst: Optional[StructureSet] = Field(None, description="Structures and objectives.")
     objectives: dict[str, list[dict]] = Field(
@@ -123,8 +123,8 @@ class PlanRecord(BaseModel):
 
     @property
     def dose(self) -> Any:
-        """Image of :attr:`quantity`, None without a result."""
-        return None if self.result is None else self.result[self.quantity].values
+        """Image of :attr:`quantity` on the CT grid, None without a result."""
+        return None if self.result is None else self.result.ct_quantity(self.quantity).values
 
     @property
     def fluence(self) -> Optional[np.ndarray]:

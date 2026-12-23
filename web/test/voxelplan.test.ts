@@ -14,6 +14,7 @@ import {
   voxelplanSelection,
   type VoxelplanForm,
 } from "../src/components/io/VoxelplanImportDialog";
+import { voxelplanAdopt } from "../src/components/io/doseGridOptions";
 import type { VoxelplanDose, VoxelplanFiles, VoxelplanPatient, VoxelplanPlan, VoxelplanSeries } from "../src/api/protocol/io";
 
 const plan = (over: Partial<VoxelplanPlan> = {}): VoxelplanPlan => ({
@@ -142,7 +143,7 @@ describe("Voxelplan selection", () => {
     const selection = voxelplanSelection(p, false, form({ plan: "105", structures: "/m/synth000.vdx", dij: true }));
     expect(selection).toEqual({
       patient: "synth", series: "000", plan: "105", structures: "/m/synth000.vdx", constraints: null,
-      load_plan: true, load_dij: true, doses: [], isocenter: "auto", keep_ct: false,
+      load_plan: true, load_dij: true, doses: [], isocenter: "auto", keep_ct: false, own_grid: true, adopt_dose_grid: false,
     });
     expect(voxelplanSelection(p, false, form({ series: "", structures: "auto" }))).toMatchObject({ series: null, structures: "auto", plan: null, load_plan: false });
     // The workspace CT does not matter unless "Current CT" is chosen.
@@ -157,7 +158,7 @@ describe("Voxelplan selection", () => {
     const kept = voxelplanSelection(p, true, form({ series: CURRENT_CT, plan: "105", dij: true, constraints: "/m/synth105.cst" }));
     expect(kept).toEqual({
       patient: "synth", series: "001", plan: "105", structures: null, constraints: "/m/synth105.cst",
-      load_plan: true, load_dij: true, doses: [], isocenter: "auto", keep_ct: true,
+      load_plan: true, load_dij: true, doses: [], isocenter: "auto", keep_ct: true, own_grid: true, adopt_dose_grid: false,
     });
     expect(voxelplanSelection(p, true, form({ series: CURRENT_CT, structures: "/m/synth000.vdx" }))).toMatchObject({ series: "001", structures: "/m/synth000.vdx", keep_ct: true });
   });
@@ -173,7 +174,7 @@ describe("Voxelplan selection", () => {
     }));
     expect(selection).toEqual({
       patient: "synth", series: null, plan: null, structures: null, constraints: null,
-      load_plan: false, load_dij: false, doses: [d.path], isocenter: "auto", keep_ct: true,
+      load_plan: false, load_dij: false, doses: [d.path], isocenter: "auto", keep_ct: true, own_grid: true, adopt_dose_grid: false,
     });
   });
 
@@ -182,5 +183,40 @@ describe("Voxelplan selection", () => {
     expect(currentCtLabel(p)).toBe("Current CT (import doses only)");
     expect(currentCtHint(p)).toMatch(/no CT image series.*\.hed and \.ctx/);
     expect(voxelplanSelection(p, true, form({ series: CURRENT_CT, plan: "105" }))).toMatchObject({ series: null, plan: null, keep_ct: true });
+  });
+});
+
+describe("Voxelplan dose grid choices", () => {
+  const d = dose("synth105_dc.h5", { kind: "dc", plan: "105", primary: true });
+  const p = patient({ plans: [plan({ has_dij: true })], doses: [d] });
+  const checked = new Set([d.path]);
+
+  it("keeps the doses on their own grid by default and takes the dose grid of the plan only when asked", () => {
+    expect(voxelplanSelection(p, false, form({ plan: "105", doses: checked, adopt: false }))).toMatchObject({ own_grid: true, adopt_dose_grid: false });
+    expect(voxelplanSelection(p, false, form({ ownGrid: false, doses: checked }))).toMatchObject({ own_grid: false, adopt_dose_grid: false });
+  });
+
+  it("ticks the dose grid of the plan at first while a plan is imported with a dose, until the user decides", () => {
+    // Plan and dose: ticked (as Qt's `_update_adopt`).
+    expect(voxelplanSelection(p, false, form({ plan: "105", doses: checked }))).toMatchObject({ load_plan: true, own_grid: true, adopt_dose_grid: true });
+    // A dose alone, or a plan alone, does not tick it.
+    expect(voxelplanSelection(p, false, form({ doses: checked }))).toMatchObject({ adopt_dose_grid: false });
+    expect(voxelplanSelection(p, false, form({ plan: "105" }))).toMatchObject({ adopt_dose_grid: false });
+    expect(voxelplanSelection(p, false, form({ plan: "105", loadPlan: false, doses: checked }))).toMatchObject({ load_plan: false, adopt_dose_grid: false });
+    // The user's choice stays, in both directions.
+    expect(voxelplanSelection(p, false, form({ plan: "105", doses: checked, adopt: false }))).toMatchObject({ adopt_dose_grid: false });
+    expect(voxelplanSelection(p, false, form({ doses: checked, adopt: true }))).toMatchObject({ adopt_dose_grid: true });
+  });
+
+  it("offers it only with a dose on its own grid and without the matrix of the plan", () => {
+    const base = { withDose: true, ownGrid: true, dij: false, plan: true, choice: null };
+    expect(voxelplanAdopt(base)).toEqual({ enabled: true, checked: true, adopt_dose_grid: true });
+    expect(voxelplanAdopt({ ...base, withDose: false })).toEqual({ enabled: false, checked: false, adopt_dose_grid: false });
+    expect(voxelplanAdopt({ ...base, ownGrid: false })).toEqual({ enabled: false, checked: false, adopt_dose_grid: false });
+    expect(voxelplanAdopt({ ...base, dij: true })).toEqual({ enabled: false, checked: false, adopt_dose_grid: false });
+    // A choice made earlier is kept while the box is disabled, but is not sent.
+    expect(voxelplanAdopt({ ...base, ownGrid: false, choice: true })).toEqual({ enabled: false, checked: true, adopt_dose_grid: false });
+    expect(voxelplanSelection(p, false, form({ plan: "105", dij: true, doses: checked }))).toMatchObject({ load_dij: true, adopt_dose_grid: false });
+    expect(voxelplanSelection(p, false, form({ plan: "105", doses: checked, ownGrid: false }))).toMatchObject({ own_grid: false, adopt_dose_grid: false });
   });
 });

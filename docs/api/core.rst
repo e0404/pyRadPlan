@@ -7,6 +7,7 @@ core
    :toctree: generated/core/
 
    PyRadPlanBaseModel
+   fingerprint_values
    PyRadPlanError
    Grid
    resample_image

@@ -1,5 +1,6 @@
 """Tests for the planning agent's geometry, helper, feasibility and constraint tools."""
 
+import copy
 import math
 
 import numpy as np
@@ -424,6 +425,16 @@ def dosed():
     return s
 
 
+def test_agents_work_on_the_ct_grid_whatever_the_result_stores(dosed):
+    from pyRadPlan.core import same_grid
+
+    plan = dosed.plans[-1]
+    assert not plan.result.is_on_ct_grid
+    assert same_grid(plan.dose, dosed.ct.cube_hu)
+    assert same_grid(dosed.dose, dosed.ct.cube_hu)
+    assert plan.dose is plan.result.ct_quantity(plan.quantity).values
+
+
 def test_localize_hot_and_cold_spots(dosed):
     hot = dosed.localize_dose_spots("hot", 1.2)
     assert hot["spots"] and hot["spots"][0]["dose_extreme"] > 1.2
@@ -537,6 +548,22 @@ def test_restore_brings_back_dose_and_helpers(dosed):
     assert dosed.snapshot("v3")["plan"] == plan
 
 
+def test_snapshot_knows_its_plan_without_the_ct_grid_cache(dosed):
+    """The CT-grid dose of a plan is resampled anew once it was dropped from the cache."""
+    dosed.set_objectives("Core", [MeanOverdosing(priority=11, d_max=0.5)])
+    dosed.optimize(max_iter=20)
+    plan = dosed.plans[-1]
+    dosed.snapshot("cached")
+
+    state = copy.deepcopy(dosed)
+    assert state.plans[-1].dose is not state.dose
+    assert state.snapshot("copied")["plan"] == plan.index
+    state.set_objectives("Core", [SquaredOverdosing(priority=2, d_max=0.5)])
+    assert state.snapshot("no dose")["plan"] is None
+    state.restore("cached")
+    assert state.snapshot("restored")["plan"] == plan.index
+
+
 def test_optimize_uses_scipy_on_the_cpu_and_is_reproducible(dosed, monkeypatch):
     import pyRadPlan.ai.agents._planning._state_optimize as pa  # noqa: PLC0415
     from pyRadPlan import settings  # noqa: PLC0415
@@ -562,7 +589,7 @@ def test_optimize_uses_scipy_on_the_cpu_and_is_reproducible(dosed, monkeypatch):
     assert settings.xp.prefer_gpu == before
     plan = dosed.plans[-1]
     assert plan.fluence.size == dosed.dij.total_num_of_bixels
-    assert plan.dose is plan.result[plan.quantity].values
+    assert plan.dose is plan.result.ct_quantity(plan.quantity).values
     assert not plan.result.beam_quantities  # kept plans hold the totals only
 
 

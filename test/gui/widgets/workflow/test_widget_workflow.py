@@ -579,7 +579,7 @@ def test_results_loaded_without_ct_join_the_workspace(qapp):
     """Only a new patient replaces the results; a loaded plan result the active one."""
     ws = WorkspaceManager()
     w = WorkflowWidget(ws)
-    ws.set_many(ct=object(), result=_result())
+    ws.set_many(ct=_dose_image(0.0), result=_result())
     ws.add_result("saved", _result())
     ws.add_result("imported", _result())
     kept = ws.results
@@ -1577,7 +1577,7 @@ def test_save_result_dicom_writes_ct_and_rtdose(qapp, tmp_path, monkeypatch, ans
         return getattr(QMessageBox.StandardButton, answer)
 
     class _Dialog:
-        def __init__(self, keys, parent=None):
+        def __init__(self, keys, parent=None, **kwargs):
             self.keys = keys
 
         def exec(self):
@@ -1585,6 +1585,9 @@ def test_save_result_dicom_writes_ct_and_rtdose(qapp, tmp_path, monkeypatch, ans
 
         def selected_quantities(self):
             return ["physical_dose", "let"]
+
+        def dose_grid(self):
+            return True
 
     kinds = []
 
@@ -1631,7 +1634,7 @@ def test_save_result_writes_the_format_of_the_chosen_filter(
     ws.set_many(ct=ct, result={"physical_dose": sitk.Image(ct.cube_hu) + 2.0, "w": [1.0]})
 
     class _Dialog:
-        def __init__(self, keys, parent):
+        def __init__(self, keys, parent, **kwargs):
             assert keys == ["physical_dose"]
 
         def exec(self):
@@ -1639,6 +1642,9 @@ def test_save_result_writes_the_format_of_the_chosen_filter(
 
         def selected_quantities(self):
             return ["physical_dose"]
+
+        def dose_grid(self):
+            return True
 
     filters = []
 
@@ -1690,7 +1696,7 @@ def test_save_result_offers_the_quantities_of_all_results(qapp, tmp_path, monkey
     offered = []
 
     class _Dialog:
-        def __init__(self, keys, parent):
+        def __init__(self, keys, parent, **kwargs):
             offered.extend(keys)
 
         def exec(self):
@@ -1698,6 +1704,9 @@ def test_save_result_offers_the_quantities_of_all_results(qapp, tmp_path, monkey
 
         def selected_quantities(self):
             return ["measured/physical_dose"]
+
+        def dose_grid(self):
+            return True
 
     names = []
 
@@ -1878,3 +1887,42 @@ def test_unexpected_prepare_error_is_shown(qapp, monkeypatch):
     assert w._prepare("Load", "load_phantom", name="x") is None
     critical.assert_called_once()
     assert "no such phantom" in critical.call_args.args[2]
+
+
+def test_load_example_case_is_the_place_to_start_until_a_ct_is_loaded(qapp, test_data_photons):
+    """The button is tinted and bold like the File menu while nothing is loaded."""
+    from pyRadPlan.gui._theme import start_hint_color
+    from pyRadPlan.gui.widgets.workflow._start_hint_button import START_HINT_TIP
+
+    def underline(button):
+        image = button.grab().toImage()
+        return image.pixelColor(image.width() // 2, image.height() - 2)
+
+    ws = WorkspaceManager()
+    w = WorkflowWidget(ws)
+    button = w._btn_load_phantom
+    accent = start_hint_color(button.palette())
+    assert button.start_hint and button.font().bold()
+    assert button.toolTip().startswith(START_HINT_TIP)
+    assert "TG119" in button.toolTip().splitlines()[-1]
+    assert underline(button).rgb() == accent.rgb()
+    assert not w._btn_load_file.font().bold()
+    # the tint lies under the label: its text keeps the color of the palette
+    text = button.palette().buttonText().color().rgb()
+    image = button.grab().toImage()
+    assert any(
+        image.pixelColor(x, y).rgb() == text
+        for x in range(2, image.width() - 2)
+        for y in range(2, image.height() - 4)
+    )
+
+    w._set_busy(True)  # a disabled button is not marked
+    assert button.start_hint and underline(button).rgb() != accent.rgb()
+    w._set_busy(False)
+    assert underline(button).rgb() == accent.rgb()
+
+    ct, cst, _ = test_data_photons
+    ws.set_many(ct=ct, cst=cst)
+    assert not button.start_hint and not button.font().bold()
+    assert START_HINT_TIP not in button.toolTip()
+    assert underline(button).rgb() != accent.rgb()

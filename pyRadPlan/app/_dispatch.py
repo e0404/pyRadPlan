@@ -185,6 +185,18 @@ def _load_phantom(session: Session, name: str) -> dict:
     return session.state()
 
 
+@method("data.provided_phantoms", session=False)
+def _provided_phantoms() -> dict:
+    from pyRadPlan.io import provided_phantoms  # noqa: PLC0415
+
+    return {
+        "phantoms": [
+            {"name": p.name, "source": p.source, "location": p.location, "path": str(p.path)}
+            for p in provided_phantoms()
+        ]
+    }
+
+
 @method("data.load_file")
 def _load_file(
     session: Session, filename: str, data: Any, kind: str = "auto", name: Optional[str] = None
@@ -250,8 +262,10 @@ def _run_all(
 
 
 @method("view.volume")
-def _volume(session: Session, name: str, phase: int = 0, encoding: str = "float32") -> dict:
-    return session.views.volume(name, phase, encoding)
+def _volume(
+    session: Session, name: str, phase: int = 0, encoding: str = "float32", grid: str = "ct"
+) -> dict:
+    return session.views.volume(name, phase, encoding, grid)
 
 
 @method("view.structure_masks")
@@ -269,10 +283,11 @@ def _dvh(
     num_points: int = 500,
     keys: Optional[list] = None,
     range: str = "shared",  # noqa: A002 - protocol parameter name
+    grid: str = "ct",
 ) -> dict:
     if keys is not None:
-        return _analysis.dvh_sets(session, keys, names, num_points, range)
-    return session.views.dvh(quantity, names, num_points, range)
+        return _analysis.dvh_sets(session, keys, names, num_points, range, grid)
+    return session.views.dvh(quantity, names, num_points, range, grid)
 
 
 # App, files, base data, views and analysis.
@@ -371,6 +386,8 @@ def _import_voxelplan(
         "load_dij": False,
         "doses": [],
         "keep_ct": False,
+        "own_grid": True,
+        "adopt_dose_grid": False,
         **selection,
     }
     scanned = getattr(session, "_browser_voxelplan", None)
@@ -420,12 +437,16 @@ def _import_dicom(
     struct_file: Optional[str] = None,
     load_dose: bool = True,
     dose_file: Optional[str] = None,
+    own_grid: bool = True,
+    adopt_dose_grid: bool = False,
 ) -> dict:
     selection = {
         "series_uid": series_uid,
         "struct_file": struct_file,
         "load_dose": load_dose,
         "dose_file": dose_file,
+        "own_grid": own_grid,
+        "adopt_dose_grid": adopt_dose_grid,
     }
     try:
         session.execute(_io.prepare_import_dicom_upload(session, selection))
@@ -470,8 +491,9 @@ def _export_save(
     quantities: Optional[list] = None,
     structure_format: Optional[str] = None,
     basename: Optional[str] = None,
+    dose_grid: bool = True,
 ) -> dict:
-    return _io.save(session, object, format, quantities, structure_format, basename)
+    return _io.save(session, object, format, quantities, structure_format, basename, dose_grid)
 
 
 @method("base_data.list", session=False)
@@ -525,8 +547,9 @@ def _analysis_qi(
     names: Optional[list] = None,
     ref_vols: Optional[list] = None,
     ref_doses: Optional[list] = None,
+    grid: str = "ct",
 ) -> dict:
-    return _analysis.quality_indicators(session, quantity, names, ref_vols, ref_doses)
+    return _analysis.quality_indicators(session, quantity, names, ref_vols, ref_doses, grid)
 
 
 @method("analysis.compare_units")

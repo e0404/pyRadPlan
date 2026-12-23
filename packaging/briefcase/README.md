@@ -98,6 +98,8 @@ the matRad release pinned in the script and checks them against its SHA-256 hash
 next to them. Briefcase copies the folder into the bundle with the app's sources, and the app
 searches it after the shared base data folders the user configured
 (`PYRADPLAN_BASE_DATA_PATH`), so the phantoms are listed under File → Open Example Phantom.
+They are also offered by Load Phantom… in the workflow panel, after the folders of curated
+phantoms configured with `PYRADPLAN_PROVIDED_PHANTOMS_PATH`.
 Without the download the app builds and runs as before, with TG119 only. For a newer matRad
 release, change `MATRAD_RELEASE` and the hashes in the script.
 

@@ -15,6 +15,7 @@ import { useDialogs } from "../src/store/dialogStore";
 import type { ReactElement } from "react";
 import { describeDownload, downloadFile, safeFilename, type DownloadEnv } from "../src/components/io/download";
 import { buildMenus, canSave, findEntry, type MenuInput } from "../src/components/io/menuModel";
+import { phantomLabel, phantomTooltip } from "../src/components/io/PhantomDialog";
 import { baseNameOf, formatLogLine, sanitizeTag, splashPhase, statusWithFurtherResults, visibleLogs } from "../src/components/io/models";
 import { orderSections } from "../src/components/settings/model";
 import { lockedByUiMode } from "../src/store/uiMode";
@@ -121,7 +122,7 @@ function menuInput(overrides: Partial<MenuInput> = {}): MenuInput {
 const fileMenu = (input: MenuInput) => buildMenus(input).find((m) => m.id === "file")!;
 
 describe("start hint", () => {
-  it("highlights File > Open Example Phantom > TG119 only while no CT is loaded", () => {
+  it("highlights File > Open Example Case > TG119 only while no CT is loaded", () => {
     const input = menuInput();
     const empty = { ...input, state: { ...input.state!, has: { ...input.state!.has, ct: false } } };
     const loaded = { ...input, state: { ...input.state!, has: { ...input.state!.has, ct: true } } };
@@ -237,6 +238,13 @@ describe("menu model", () => {
     const menu = findEntry(fileMenu(menuInput()).entries, "phantoms");
     const names = menu?.kind === "submenu" ? menu.entries.filter((e) => e.kind === "item" && e.action === "loadPhantom").map((e) => e.id) : [];
     expect(names).toEqual(["phantom:TG119", "phantom:Liver"]);
+  });
+
+  it("labels the curated phantoms of Load Example Case… with their location", async () => {
+    const backend = new MockBackend({ speed: 0 });
+    const { phantoms } = await backend.request("data.provided_phantoms", {});
+    expect(phantoms.map(phantomLabel)).toEqual(["TG119 (local)", "BOXPHANTOM (local)"]);
+    expect(phantoms.map(phantomTooltip)).toEqual(["Shipped with pyRadPlan", "/opt/pyradplan/data/phantoms/BOXPHANTOM.mat"]);
   });
 
   it("checks the UI mode, dark mode and log panel entries", () => {
@@ -372,8 +380,8 @@ describe("DICOM folder upload", () => {
       structs: [{ file: "RS.dcm", modality: "RTSTRUCT", label: "Plan", structure_names: ["BODY"] }],
       doses: [{ file: "RD.dcm", summation: "PLAN", description: "physical" }],
     };
-    expect(defaultDicomSelection(catalog)).toEqual({ series_uid: catalog.series[0].series_uid, struct_file: "RS.dcm", load_dose: true, dose_file: null });
-    expect(defaultDicomSelection({ ...catalog, structs: [], doses: [] })).toEqual({ series_uid: catalog.series[0].series_uid, struct_file: null, load_dose: false, dose_file: null });
+    expect(defaultDicomSelection(catalog)).toEqual({ series_uid: catalog.series[0].series_uid, struct_file: "RS.dcm", load_dose: true, dose_file: null, own_grid: true, adopt_dose_grid: false });
+    expect(defaultDicomSelection({ ...catalog, structs: [], doses: [] })).toEqual({ series_uid: catalog.series[0].series_uid, struct_file: null, load_dose: false, dose_file: null, own_grid: true, adopt_dose_grid: false });
     expect(seriesLabel(catalog.series[0])).toBe("1.2.3.4.5.6.  (129 slices)");
   });
 

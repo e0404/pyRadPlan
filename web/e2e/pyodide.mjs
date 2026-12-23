@@ -880,6 +880,7 @@ try {
     expect(structs.length === 2 && /RTSTRUCT, 3 structures/.test(structs[1]), `structure sets offered: ${structs.join(" | ")}`);
     expect(doses[1] === "Auto (plan physical dose)" && doses.length === 4, `doses offered: ${doses.join(" | ")}`);
     expect((await tid("dicom-struct").inputValue()) === "RTSTRUCT.dcm" && (await tid("dicom-dose").inputValue()) === "__auto__", "Qt defaults: first structure set, the plan's physical dose");
+    expect((await tid("dicom-own-grid").isChecked()) && !(await tid("dicom-adopt-grid").isChecked()), "the dose stays on its own grid, the plan's dose grid is not changed");
     await shot("dicom-import-dialog", tid("dicom-import-dialog"));
     const importStart = Date.now();
     await tid("dicom-import-ok").click();

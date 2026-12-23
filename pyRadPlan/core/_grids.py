@@ -419,3 +419,66 @@ class Grid(PyRadPlanBaseModel):
             origin=new_origin,
             direction=self.direction,
         )
+
+
+#: Tolerance (in mm, and for direction cosines) up to which two grids count as identical.
+GRID_TOLERANCE = 1e-4
+
+
+def _grid_geometry(source: Union[Grid, sitk.Image]) -> tuple[tuple[int, ...], np.ndarray]:
+    """Size and spacing, origin and direction cosines of the first three axes."""
+    if isinstance(source, Grid):
+        size = tuple(int(n) for n in source.dimensions[:3])
+        spacing = [source.resolution[axis] for axis in "xyz"]
+        origin = np.asarray(source.origin, dtype=float)[:3]
+        direction = np.asarray(source.direction, dtype=float)[:3, :3]
+    else:
+        dimension = source.GetDimension()
+        size = tuple(int(n) for n in source.GetSize()[:3])
+        spacing = source.GetSpacing()[:3]
+        origin = source.GetOrigin()[:3]
+        direction = np.reshape(source.GetDirection(), (dimension, dimension))[:3, :3]
+    return size, np.concatenate([spacing, origin, np.ravel(direction)])
+
+
+def same_grid(
+    a: Union[Grid, sitk.Image], b: Union[Grid, sitk.Image], tolerance: float = GRID_TOLERANCE
+) -> bool:
+    """
+    Whether two grids or images share size and geometry.
+
+    Only the first three axes count, so the phases of a 4D CT do not matter. Origins and
+    spacings (mm) and direction cosines may differ by *tolerance*, to ignore rounding.
+
+    Parameters
+    ----------
+    a, b : Grid or sitk.Image
+        The grids, or images whose grids are compared.
+    tolerance : float, optional
+        Absolute tolerance of spacing, origin and direction cosines.
+
+    Returns
+    -------
+    bool
+        Whether the grids are the same.
+    """
+    size_a, geometry_a = _grid_geometry(a)
+    size_b, geometry_b = _grid_geometry(b)
+    return size_a == size_b and bool(np.allclose(geometry_a, geometry_b, rtol=0.0, atol=tolerance))
+
+
+def grid_of_image(image: sitk.Image) -> Grid:
+    """
+    Return the 3D grid of an image, of its first volume for a 4D image.
+
+    Parameters
+    ----------
+    image : sitk.Image
+        A 3D image, or a 4D image whose last axis holds volumes such as CT phases.
+
+    Returns
+    -------
+    Grid
+        The grid.
+    """
+    return Grid.from_sitk_image(image if image.GetDimension() == 3 else image[:, :, :, 0])

@@ -94,6 +94,44 @@ def test_available_phantoms_lists_tg119():
     assert "TG119" in available_phantoms()
 
 
+def test_provided_phantoms_are_the_shipped_ones_and_those_of_the_setting(
+    phantom_folders, tmp_path, monkeypatch
+):
+    from pyRadPlan import settings
+    from pyRadPlan.io import provided_phantoms
+
+    user, shared = phantom_folders
+    (user / "MyCase.mat").write_bytes(b"")
+    (shared / "Course Case.mat").write_bytes(b"")
+    assert [(p.name, p.source) for p in provided_phantoms()] == [("TG119", "bundled")]
+
+    first, second = tmp_path / "teaching", tmp_path / "more"
+    first.mkdir()
+    second.mkdir()
+    for name in ("Liver.npz", "box.MAT", "tg119.npz", "notes.txt"):
+        (first / name).write_bytes(b"")
+    (second / "liver.mat").write_bytes(b"")
+    (second / "Prostate.mat").write_bytes(b"")
+    (user / "Liver.mat").write_bytes(b"")
+    missing = tmp_path / "missing"
+    monkeypatch.setattr(
+        settings, "provided_phantoms_path", os.pathsep.join(map(str, (first, missing, second)))
+    )
+
+    phantoms = provided_phantoms()
+    assert [(p.name, p.source, p.location) for p in phantoms] == [
+        ("TG119", "bundled", "local"),
+        ("box", "provided", "local"),
+        ("Liver", "provided", "local"),
+        ("Prostate", "provided", "local"),
+    ]
+    # a provided phantom is loaded by name and wins over the user's phantom of that name
+    assert phantom_path("liver") == first / "Liver.npz"
+    assert phantom_path("Prostate") == second / "Prostate.mat"
+    assert phantom_path("MyCase") == user / "MyCase.mat"
+    assert str(phantom_path("TG119")).lower().endswith("tg119.mat")
+
+
 @pytest.fixture
 def phantom_folders(tmp_path, monkeypatch):
     """An isolated user phantom folder and one shared base data root holding phantoms."""

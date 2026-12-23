@@ -44,6 +44,20 @@ def test_app_info(client):
     _json_only({"result": info})
 
 
+def test_provided_phantoms(client, tmp_path, monkeypatch):
+    from pyRadPlan import settings
+
+    (tmp_path / "Course.npz").write_bytes(b"")
+    monkeypatch.setattr(settings, "provided_phantoms_path", str(tmp_path))
+    result = client.ok("data.provided_phantoms", session=False)["result"]
+    assert [(p["name"], p["source"], p["location"]) for p in result["phantoms"]] == [
+        ("TG119", "bundled", "local"),
+        ("Course", "provided", "local"),
+    ]
+    assert result["phantoms"][1]["path"] == str(tmp_path / "Course.npz")
+    _json_only({"result": result})
+
+
 def test_session_lifecycle_and_state(client):
     state = client.ok("session.state")["result"]
     assert state["session"] == client.session

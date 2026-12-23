@@ -38,6 +38,8 @@ export interface ViewerSlice {
   editVoi: number | null;
   /** The slices follow the isocenter until the user picks a slice (Qt `_follow_isocenter`). */
   followIsocenter: boolean;
+  /** Component key of a quantity the viewer is fetching to show it (a quantity is fetched when it is first shown). */
+  loadingQuantity: string | null;
 }
 
 export const EMPTY_REVISIONS: AppliedRevisions = {
@@ -62,6 +64,7 @@ export const viewerSliceInitial: ViewerSlice = {
   sequenceBeam: null,
   editVoi: null,
   followIsocenter: true,
+  loadingQuantity: null,
 };
 
 /**
