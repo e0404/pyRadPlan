@@ -4,7 +4,8 @@ Extending biological models
 ===========================
 
 Biological models can be supplied by application code or another package without modifying
-pyRadPlan. A model is a lightweight, serialisable parameter object. It creates a fresh evaluator
+pyRadPlan. A model is a lightweight, serialisable parameter object, a pydantic model whose
+parameters are validated fields. It creates a fresh evaluator
 for each dose calculation; the evaluator owns machine- and patient-specific state and communicates
 with the dose engine through named inputs and outputs.
 
@@ -128,8 +129,7 @@ so the evaluator follows the backend selected by the dose engine.
         output_quantities = ("alpha", "beta")
         possible_radiation_modes = ("protons",)
 
-        def __init__(self, slope: float = 0.02):
-            self.slope = slope
+        slope: float = 0.02
 
         def evaluator(self, machine, voxel_params) -> BioModelEvaluator:
             return LinearLETEvaluator(self)
@@ -142,10 +142,16 @@ alias, specification dictionary or instance:
 
     pln.bio_model = {"model": "linear_let", "slope": 0.03}
 
-The base class records explicitly supplied constructor arguments. Consequently
+Parameters are fields of the model, so they are validated (and unknown parameters rejected) when
+the model is created, and every class-level declaration other than a field has to be a
+``ClassVar``. The model records which fields were set explicitly. Consequently
 ``pln.bio_model.to_dict()`` returns
 ``{"model": "linear_let", "slope": 0.03}``, which is the form used for native plan
-serialisation. Constructor parameters should therefore be serialisable. Custom matRad translation
+serialisation, while ``pln.bio_model.slope`` is the same value with or without it. Fields should
+therefore be serialisable. Models are compared and fingerprinted by content, defaults included:
+``LinearLETModel() == LinearLETModel(slope=0.02)``. Data derived from the fields (loaded tables,
+say) belongs in pydantic private attributes, which take no part in equality, fingerprints or
+serialisation. Custom matRad translation
 requires an explicit import/export adapter; a registry name alone does not establish equivalence
 to a matRad model.
 

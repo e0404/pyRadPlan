@@ -4,12 +4,13 @@ import logging
 import os
 from typing import Optional
 
+import numpy as np
 import pydicom
 
 from pyRadPlan.core import ProgressReporter
 from pyRadPlan.ct import validate_ct, CT, DicomInfo
 
-from ._pixels import read_series, sort_slices
+from ._pixels import read_series, reorient_to_lps, sort_slices
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,8 @@ def import_ct(
     The slices of the first file's series are sorted along the slice normal and read with
     pydicom (:func:`~pyRadPlan.io.dicom._pixels.read_series`), which sets origin, spacing
     and direction (orientation) from the DICOM headers as SimpleITK's GDCM reader does.
+    The image is then reoriented to LPS (:func:`~pyRadPlan.io.dicom._pixels.reorient_to_lps`),
+    so that e.g. prone and feet-first series can be used for dose calculation.
 
     Parameters
     ----------
@@ -65,6 +68,10 @@ def import_ct(
 
     ordered = [slice_headers[f] for f in file_names]
     dicom_info = DicomInfo.model_validate(ordered[0])
-    dicom_info.sop_instance_uids = [str(ds.SOPInstanceUID) for ds in ordered]
+    # One UID per slice of the reoriented image, unless its slices are no longer the files
+    slice_axis = np.reshape(image.GetDirection(), (3, 3))[:, 2]
+    if np.argmax(np.abs(slice_axis)) == 2:
+        uids = [str(ds.SOPInstanceUID) for ds in ordered]
+        dicom_info.sop_instance_uids = uids if slice_axis[2] > 0 else uids[::-1]
 
-    return validate_ct(cube_hu=image, dicom_info=dicom_info)
+    return validate_ct(cube_hu=reorient_to_lps(image), dicom_info=dicom_info)

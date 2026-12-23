@@ -11,6 +11,8 @@ Top-level API
 - :func:`load_tg119` -- load the bundled TG119 phantom.
 - :func:`phantom_path` / :func:`available_phantoms` / :func:`list_phantoms` -- locate the
   phantoms (shipped, the user's and shared ones) by name.
+- :func:`provided_phantoms` -- the curated phantoms: shipped ones and those of
+  ``settings.provided_phantoms_path``.
 
 Low-level handlers
 ------------------
@@ -61,6 +63,8 @@ from ._load_save import (
     phantom_path,
     available_phantoms,
     list_phantoms,
+    provided_phantoms,
+    ProvidedPhantom,
 )
 
 __all__ = [
@@ -72,6 +76,8 @@ __all__ = [
     "phantom_path",
     "available_phantoms",
     "list_phantoms",
+    "provided_phantoms",
+    "ProvidedPhantom",
     "load_binary_patient",
     "list_image_files",
     "BaseImporter",

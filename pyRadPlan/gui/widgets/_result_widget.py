@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import warnings
+from collections.abc import Mapping
 from typing import Callable, Optional, Sequence
 
 import numpy as np
@@ -19,11 +20,10 @@ from PySide6.QtWidgets import (
 )
 
 from pyRadPlan.app import PreconditionError
-from pyRadPlan.app._results import result_keys_meta, scenario_labels
-from pyRadPlan.app._views import beam_geometry, plan_beam_angles, plan_iso_centers
+from pyRadPlan.app._results import result_components, result_keys_meta, scenario_labels
+from pyRadPlan.app._views import ViewCache, beam_geometry, plan_beam_angles, plan_iso_centers
 from pyRadPlan.app._views import default_quantity as default_quantity_key
 from pyRadPlan.cst import VOI
-from pyRadPlan.core.resample import resample_image
 from pyRadPlan.ct import CT
 from pyRadPlan.cst import StructureSet
 from pyRadPlan.gui.widgets.result.aperture_widget import SequenceViewContext
@@ -33,8 +33,8 @@ from pyRadPlan.result import PlanResult
 
 # Local import (module is in the same folder)
 from ._base import WorkspaceWidget
-from ._display_names import result_key
 from pyRadPlan.biology._editing import load_machine_quietly, plan_dose_engine
+from .result._display_arrays import DisplayArrays, DisplayCache
 from .result.quantity_widget import QuantityWidget
 from .result.visualization_widget import VisualizationWidget
 from .result.viewer_options_widget import ViewerOptionsWidget
@@ -43,62 +43,26 @@ from .result.vois_widget import VOIsWidget
 logger = logging.getLogger(__name__)
 
 
-# --- Data derivation helpers (workspace objects -> viewer-ready arrays) -------
-
-
-def _on_grid(image: sitk.Image, reference: Optional[sitk.Image]) -> sitk.Image:
-    """Return *image* on the grid of *reference*, resampling it if the grids differ."""
-    if reference is None or image is reference:
-        return image
-
-    def geometry(img: sitk.Image) -> np.ndarray:
-        return np.concatenate([img.GetSpacing(), img.GetOrigin(), img.GetDirection()])
-
-    if image.GetSize() == reference.GetSize() and np.allclose(
-        geometry(image), geometry(reference), rtol=0.0, atol=1e-4
-    ):
-        return image
-    return resample_image(
-        image, interpolator=sitk.sitkLinear, target_image=reference, extrapolate=0
-    )
-
-
-def _display_array(
-    images: sitk.Image | tuple[Optional[sitk.Image], ...] | None,
-    reference: Optional[sitk.Image] = None,
-) -> np.ndarray | list | None:
-    """Transpose an image (or each per-beam/per-scenario image) into the viewer's axis order.
-
-    Images on another grid than *reference* (the CT) are resampled onto it first.
-    ``None`` entries (scenarios without a result) stay ``None``, so that list positions keep
-    their meaning (beam or flat scenario index).
-    """
-    if images is None:
-        return None
-    if isinstance(images, tuple):
-        return [_display_array(image, reference) for image in images]
-    return np.transpose(sitk.GetArrayFromImage(_on_grid(images, reference)), (0, 2, 1))
-
-
-def _same_images(a: object, b: object) -> bool:
-    if isinstance(a, tuple) and isinstance(b, tuple):
-        return len(a) == len(b) and all(x is y for x, y in zip(a, b))
-    return a is b
-
-
 def _build_overlay_meta(
-    quantity_data: dict | np.ndarray | None,
+    quantity_data: Mapping | np.ndarray | None,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """Build overlay unit and label dicts from the processed quantity data."""
+    """Build overlay unit and label dicts from the processed quantity data.
+
+    Besides flat keys (:class:`DisplayArrays`), a mapping may list the beams or scenarios of
+    a quantity as a list under one key.
+    """
 
     overlay_units: dict[str, str] = {}
     overlay_labels: dict[str, str] = {}
-    if isinstance(quantity_data, dict):
-        expanded_keys = [
-            f"{k} {i}" if isinstance(v, list) else k
-            for k, v in quantity_data.items()
-            for i in (range(len(v)) if isinstance(v, list) else [None])
-        ]
+    if isinstance(quantity_data, Mapping):
+        lazy = isinstance(quantity_data, DisplayArrays)  # whose items are not to be converted
+        expanded_keys: list[str] = []
+        for key in quantity_data:
+            entries = None if lazy else quantity_data[key]
+            if isinstance(entries, list):
+                expanded_keys += [f"{key} {i}" for i in range(len(entries))]
+            else:
+                expanded_keys.append(key)
         for expanded, (qname, unit) in result_keys_meta(expanded_keys).items():
             overlay_units[expanded] = unit
             overlay_labels[expanded] = qname
@@ -208,7 +172,11 @@ class ViewingWidget(WorkspaceWidget):
         # notification would block the GUI thread with large memcopies.
         self._ct_cache: Optional[tuple[object, np.ndarray]] = None
         self._mask_cache: dict[str, tuple[object, np.ndarray]] = {}
-        self._quantity_cache: dict[str, tuple[object, object]] = {}
+        #: Converted quantity arrays by the identity of their images; only the components
+        #: that are read are converted, see :meth:`_display_arrays`.
+        self._display_cache = DisplayCache()
+        #: Show quantities stored on another grid than the CT as blocks of their own voxels.
+        self._dose_grid_voxels = False
         #: Beam angles edited in a plan form but not applied yet (see set_beam_editor).
         self._edited_angles: Optional[tuple[list[float], list[float]]] = None
         self._beam_editor: Optional[Callable[[int, float], None]] = None
@@ -224,6 +192,7 @@ class ViewingWidget(WorkspaceWidget):
         self.vis_widget.isocenter_toggled.connect(self._on_isocenter_toggled)
         self.vis_widget.beams_toggled.connect(self._on_beams_toggled)
         self.vis_widget.orientation_toggled.connect(self._on_orientation_toggled)
+        self.vis_widget.dose_grid_toggled.connect(self._on_dose_grid_toggled)
         self.vis_widget.quantity_changed.connect(self._on_quantity_changed)
         self.vis_widget.isolines_set.connect(self._on_isolines_set)
         self.vis_widget.recenter_requested.connect(self._on_recenter)
@@ -348,7 +317,7 @@ class ViewingWidget(WorkspaceWidget):
     def _clear_data(self) -> None:
         self._has_data = False
         self._ct_cache = None
-        self._quantity_cache.clear()
+        self._display_cache.clear()
         self._mask_cache.clear()
         self._vois = []
         self.vois_widget.set_vois([])
@@ -368,59 +337,35 @@ class ViewingWidget(WorkspaceWidget):
     def _display_arrays(
         self,
         results: PlanResult | Sequence[tuple[str, PlanResult]] | None,
-        reference: Optional[sitk.Image] = None,
-    ) -> dict | None:
-        """Viewer-ready arrays of the *results*, reusing per-quantity conversions by identity.
+        reference: sitk.Image,
+    ) -> DisplayArrays | None:
+        """Viewer arrays of the components of the *results*, converted when they are read.
 
         *results* are ``(tag, result)`` pairs (see
         :meth:`~pyRadPlan.gui.workspace.WorkspaceManager.result_entries`) or a single
-        result; their quantities are listed under
-        :func:`~pyRadPlan.gui.widgets._display_names.result_key`.  Quantities on another
-        grid than *reference* (the CT) are resampled onto it.
+        result; their components (the whole volumes, each beam and each scenario) are listed
+        under the keys of :func:`pyRadPlan.app._results.result_components`. Only a component
+        that is read is converted: onto the grid of *reference* (the CT), if it is stored on
+        another grid, and into the viewer's axis order. Converted arrays are kept by the
+        identity of their image, so that unchanged cubes are not converted again.
 
-        A stored :class:`~pyRadPlan.result.PlanResult` is replaced (not mutated) on
-        every optimization/recalculation, and a snapshot shares the images of the
-        result it copies, so unchanged cubes are not converted again.
+        A stored :class:`~pyRadPlan.result.PlanResult` is replaced (not mutated) on every
+        optimization/recalculation, and a snapshot shares the images of the result it
+        copies, so a snapshot adds no arrays of its own.
         """
         if isinstance(results, PlanResult):
             results = [("", results)]
-        if not results:
-            self._quantity_cache.clear()
+        images = result_components(results) if results else {}
+        if not images:
+            self._display_cache.clear()
             return None
-        cache: dict[str, tuple[object, object]] = {}
-        processed: dict = {}
-        entries: list[tuple[str, object]] = []
-        for tag, result in results:
-            entries += [
-                (result_key(tag, name), qd.values) for name, qd in result.quantities.items()
-            ]
-            entries += [
-                (result_key(tag, f"{name}_beam"), tuple(qd.values for qd in qds))
-                for name, qds in result.beam_quantities.items()
-            ]
-            entries += [
-                (
-                    result_key(tag, f"{name}_scenario"),
-                    tuple(None if qd is None else qd.values for qd in qds),
-                )
-                for name, qds in result.scenario_quantities.items()
-                if any(qd is not None for qd in qds)
-            ]
-        for key, images in entries:
-            cached = self._quantity_cache.get(key)
-            if cached is None or not _same_images(cached[0], images):
-                # A snapshot lists the images of the result it copies under its own keys.
-                known = (*cache.values(), *self._quantity_cache.values())
-                cached = next((c for c in known if _same_images(c[0], images)), None)
-            cache[key] = cached or (images, _display_array(images, reference))
-            processed[key] = cache[key][1]
-        self._quantity_cache = cache
-        return processed
+        arrays = DisplayArrays(
+            images, reference, self._display_cache, nearest=self._dose_grid_voxels
+        )
+        self._display_cache.retain(arrays.images(), reference)
+        return arrays
 
     def _apply_ct_and_result(self, ct: CT, cst, results) -> None:
-        if self._ct_cache is None or self._ct_cache[0] is not ct.cube_hu:
-            # Quantities on another grid were resampled onto the previous CT.
-            self._quantity_cache.clear()
         ct_arr = self._ct_array(ct)
         quantity_data = self._display_arrays(results, ct.cube_hu)
         overlay_units, overlay_labels = _build_overlay_meta(quantity_data)
@@ -429,21 +374,45 @@ class ViewingWidget(WorkspaceWidget):
         self.quantity_widget.set_ct_geometry(
             ct.cube_hu.GetOrigin(), ct.cube_hu.GetSpacing(), ct.cube_hu.GetDirection()
         )
+        quantities = list(quantity_data or ())
+        active_quantity = default_quantity_key(quantities)
         self.quantity_widget.set_data(
             ct_arr,
             quantity_data,
             overlay_units,
             isocenter_vox,
             overlay_label=overlay_labels,
+            active_quantity=active_quantity,
         )
 
-        quantities = self.quantity_widget.get_available_quantities()
-        active_quantity = default_quantity_key(quantities)
-        if active_quantity is not None:
-            self.quantity_widget.set_active_quantity(active_quantity)
-
         self.vis_widget.update_quantity_selector(quantities, active_quantity)
+        self._update_dose_grid_toggle()
 
+        mode = "quantity" if self.opts_widget.cmap_mode_btn.isChecked() else "ct"
+        self._sync_ui_to_mode(mode)
+
+    def _update_dose_grid_toggle(self) -> None:
+        """Enable the dose grid voxel toggle if the displayed quantity is on a dose grid."""
+        arrays = self.quantity_widget._quantities
+        key = self.quantity_widget._active_quantity_name
+        if not isinstance(arrays, DisplayArrays) or key not in arrays:
+            self.vis_widget.set_dose_grid_available(False, "No result to show")
+        elif arrays.on_reference_grid(key):
+            self.vis_widget.set_dose_grid_available(
+                False,
+                "The displayed quantity is stored on the CT grid:\n"
+                "there is no other dose grid to show.",
+            )
+        else:
+            self.vis_widget.set_dose_grid_available(True)
+
+    def _on_dose_grid_toggled(self, checked: bool) -> None:
+        """Show the stored voxels of dose grid quantities as blocks, or interpolated."""
+        self._dose_grid_voxels = checked
+        arrays = self.quantity_widget._quantities
+        if not isinstance(arrays, DisplayArrays) or arrays.nearest == checked:
+            return
+        self.quantity_widget.set_quantity_arrays(arrays.with_mode(checked))
         mode = "quantity" if self.opts_widget.cmap_mode_btn.isChecked() else "ct"
         self._sync_ui_to_mode(mode)
 
@@ -708,6 +677,7 @@ class ViewingWidget(WorkspaceWidget):
     def _on_quantity_changed(self, name: str) -> None:
         """Update the active quantity in the widget."""
         self.quantity_widget.set_active_quantity(name)
+        self._update_dose_grid_toggle()
         # Only update UI limits if we are already in quantity/Quantity mode
         if self.opts_widget.cmap_mode_btn.isChecked():
             # Just update the range limits
@@ -779,6 +749,9 @@ class ViewingWidget(WorkspaceWidget):
         if not masks:
             return
 
+        if isinstance(quantities, DisplayArrays):
+            # On the CT grid the quantities are interpolated, whatever way the viewer shows them
+            quantities = quantities.with_mode(False)
         initial_quantity = self.quantity_widget._active_quantity_name or ""
         initial_vois = list(self.selected_vois())
         voi_colors = self.vois_widget.get_voi_colors()
@@ -804,7 +777,38 @@ class ViewingWidget(WorkspaceWidget):
             axes="zxy",
             ct=viewer._ct,
             ct_geometry=ct_geometry,
+            dose_grid=self._dose_grid_analysis(),
         )
+
+    def _dose_grid_analysis(self) -> Optional[Callable[[str], object]]:
+        """Provide quantities and structure masks on the grid a quantity is stored on.
+
+        For the analysis window: ``provider(key)`` returns the stored (dose grid) array of the
+        component *key* with the masks of the full structures resampled onto that grid, from
+        the views of the app layer (:meth:`~pyRadPlan.app._views.ViewCache.analysis_arrays`),
+        or ``None`` for a component stored on the CT grid. The window keeps working on the
+        results and structures of the moment it was opened.
+        """
+        from pyRadPlan.gui.widgets._analysis_widget import GridArrays  # noqa: PLC0415
+
+        ws = self.workspace
+        ct, cst = ws.ct, ws.cst
+        if ct is None or cst is None:
+            return None
+        entries = ws.result_entries()
+        images = result_components(entries)
+        views = ViewCache({"ct": ct, "cst": cst, "results": entries}.get)
+        positions = {voi.name: i for i, voi in enumerate(cst.vois)}
+
+        def provider(key: str) -> Optional[GridArrays]:
+            if key not in images or views.analysis_grid(key, "dose") == "ct":
+                return None
+            values, masks, _ = views.analysis_arrays(key, list(positions.values()), "dose")
+            return GridArrays(
+                values, dict(zip(positions, masks)), tuple(images[key].GetSpacing()[:3])
+            )
+
+        return provider
 
     def _on_show_sequence(self) -> None:
         """Show the delivery sequence viewer for the workspace's sequenced result."""

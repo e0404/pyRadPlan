@@ -4,7 +4,7 @@ import { COLORMAP_NAMES } from "../renderer/colormaps";
 import { DEFAULT_VIEW } from "../renderer/geometry";
 import { DEFAULT_VIEWER, setViewer, useApp } from "../store/appStore";
 import { NumberField } from "./common";
-import { centerWidth, displayModel } from "./viewerModel";
+import { centerWidth, displayModel, quantityInterpolation } from "./viewerModel";
 
 const CT_PRESETS: Record<string, [number, number]> = {
   Abdomen: [40, 400],
@@ -154,7 +154,8 @@ export function ViewerOptionsWidget() {
         onClick={() => {
           const vol = isQ ? model.quantity : ct;
           if (!vol) return;
-          const [lo, hi] = sliceRange(vol.data.data, vol.grid, viewer.plane, viewer.slices[viewer.plane], isQ, viewer.convention);
+          const source = isQ && ct ? { grid: vol.grid, interpolation: quantityInterpolation(viewer) } : undefined;
+          const [lo, hi] = sliceRange(vol.data.data, ct ? ct.grid : vol.grid, viewer.plane, viewer.slices[viewer.plane], isQ, viewer.convention, source);
           setWindow((lo + hi) / 2, hi - lo);
         }}
       >

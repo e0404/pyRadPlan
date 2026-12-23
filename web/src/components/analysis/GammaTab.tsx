@@ -300,7 +300,8 @@ export function GammaTab(props: { groups: ResultGroup[]; structures: readonly St
     for (const key of wanted) {
       if (requested.current.has(key)) continue;
       requested.current.add(key);
-      request<Volume>("view.volume", { name: key })
+      // The gamma map and the difference are shown over the CT voxels, as the gamma analysis runs there.
+      request<Volume>("view.volume", { name: key, grid: "ct" })
         .then((v) => {
           if (epoch.current !== mine || !requested.current.has(key)) return;
           setVolumes((m) => ({ ...m, [key]: v }));

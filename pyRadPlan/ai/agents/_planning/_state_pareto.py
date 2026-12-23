@@ -53,7 +53,7 @@ class ParetoMixin:
         fluences = [self._plan_fluence(i, self.dij) for i in plans]
         fluence = sum(wi * f for wi, f in zip(w, fluences))
         result, quantity = self._use_result(
-            self.dij.compute_result_ct_grid(fluence, num_of_fractions=self.pln.result_dose_factor)
+            self.dij.compute_result(fluence, num_of_fractions=self.pln.result_dose_factor)
         )
         weights_out = [round(float(wi), 4) for wi in w]
 

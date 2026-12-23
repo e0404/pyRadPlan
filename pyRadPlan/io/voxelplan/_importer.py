@@ -14,7 +14,7 @@ from pyRadPlan.ct import CT
 from pyRadPlan.dij import Dij
 
 from ..base import BaseImporter
-from ..dicom._importer import _resample_dose_to_ct
+from ..dicom._importer import _place_dose
 from . import _geometry as geo
 from ._import_cst import (
     bit_masks,
@@ -748,8 +748,9 @@ class VoxelplanImporter(BaseImporter):
         plan: Union[int, str, os.PathLike, None] = None,
         kind: str = "dc",
         ct: Optional[CT] = None,
+        grid: str = "ct",
     ) -> Optional[sitk.Image]:
-        """Load a dose of a plan resampled onto the CT grid.
+        """Load a dose of a plan, by default resampled onto the CT grid.
 
         Parameters
         ----------
@@ -758,11 +759,17 @@ class VoxelplanImporter(BaseImporter):
         kind : {"dc", "bc_dc", "wc_dc", "dos"}
             The nominal, best-case or worst-case dose cube (``S_<kind>.h5``) or a ``S.hed`` +
             ``S.dos`` pair. ``"dc"`` falls back to the pair if there is no cube.
+        ct : CT, optional
+            The CT; loaded if omitted.
+        grid : {"ct", "own"}
+            ``"ct"`` resamples the dose onto the CT grid, ``"own"`` keeps the grid of the
+            cube or ``.dos`` file if its axes are those of the CT (any origin, spacing and
+            extent), see :meth:`~pyRadPlan.io.dicom.DicomImporter.load_dose`.
 
         Returns
         -------
         sitk.Image or None
-            The dose in Gy on the CT grid, ``None`` if the plan has no such dose.
+            The dose in Gy on the grid chosen, ``None`` if the plan has no such dose.
         """
         if kind not in _DOSE_KINDS:
             raise ValueError(f"Unknown dose kind {kind!r}; use one of {_DOSE_KINDS}.")
@@ -775,10 +782,12 @@ class VoxelplanImporter(BaseImporter):
             return None
         if ct is None:
             ct = self._ct if self._ct is not None else self.load_ct()
-        return _resample_dose_to_ct(dose, ct)
+        return _place_dose(dose, ct, grid)
 
-    def load_dose_file(self, path: Union[str, os.PathLike], ct: Optional[CT] = None) -> sitk.Image:
-        """Load a dose file resampled onto the CT grid.
+    def load_dose_file(
+        self, path: Union[str, os.PathLike], ct: Optional[CT] = None, grid: str = "ct"
+    ) -> sitk.Image:
+        """Load a dose file, by default resampled onto the CT grid.
 
         Parameters
         ----------
@@ -791,11 +800,14 @@ class VoxelplanImporter(BaseImporter):
             as for a patient without a CT series.
         ct : CT, optional
             The CT; loaded if omitted.
+        grid : {"ct", "own"}
+            ``"ct"`` resamples the dose onto the CT grid, ``"own"`` keeps the grid of the file
+            if its axes are those of the CT, see :meth:`load_dose`.
 
         Returns
         -------
         sitk.Image
-            The dose in Gy on the CT grid.
+            The dose in Gy on the grid chosen.
 
         Raises
         ------
@@ -816,7 +828,7 @@ class VoxelplanImporter(BaseImporter):
             )
         if ct is None:
             ct = self._ct if self._ct is not None else self.load_ct()
-        return _resample_dose_to_ct(dose, ct)
+        return _place_dose(dose, ct, grid)
 
     def _dose_cube_owner(self, path: str) -> Optional[tuple[dict, str]]:
         if not self.list_patients():

@@ -6,6 +6,9 @@ decision for a compared quantity (``pyRadPlan.analysis._units.compare_units``) a
 gamma tab (``gui/widgets/analysis/_gamma.py``), whose table and histogram helpers live
 here for both frontends. All arrays come from the session's
 :class:`~pyRadPlan.app._views.ViewCache`, so they are the CT-grid volumes the viewer shows.
+DVHs and quality indicators can instead be computed on the grid a result stores its quantity
+on (``grid="dose"``), with the full structures resampled onto it, which avoids interpolating
+the dose onto the CT grid.
 """
 
 from __future__ import annotations
@@ -36,8 +39,15 @@ def dvh_sets(
     names: Optional[Sequence[Any]] = None,
     num_points: int = 500,
     range_mode: str = "shared",
+    grid: str = "ct",
 ) -> dict[str, Any]:
-    """One DVH set per component key; structures without voxels are omitted."""
+    """One DVH set per component key; structures without voxels are omitted.
+
+    *grid* is ``"ct"`` or ``"dose"``: where the quantities of a result lie on the CT grid (or
+    are analysed there on request) the DVHs are computed on the CT grid, else on the grid they
+    are stored on with the full structures resampled onto it. Each set reports the ``grid`` it
+    was computed on.
+    """
     if isinstance(keys, str) or not keys:
         raise TypeError("keys must be a non-empty list of component keys")
     result = session.workspace.result_entries()
@@ -48,10 +58,11 @@ def dvh_sets(
     sets = []
     for key in keys:
         info = component_info(result, key)
-        curves = session.views.dvh_curves(key, indices, num_points, range_mode)
+        curves = session.views.dvh_curves(key, indices, num_points, range_mode, grid)
         sets.append(
             {
                 "key": key,
+                "grid": session.views.analysis_grid(key, grid),
                 "label": info["meta_label"],
                 "name": info["label"],
                 "unit": info["unit"],
@@ -95,8 +106,12 @@ def quality_indicators(
     names: Optional[Sequence[Any]] = None,
     ref_vols: Optional[Sequence[float]] = None,
     ref_doses: Optional[Sequence[float]] = None,
+    grid: str = "ct",
 ) -> dict[str, Any]:
     """Compute the Qt QI table of *quantity* for the structures (all without *names*).
+
+    *grid* is ``"ct"`` or ``"dose"``, as for :func:`dvh_sets`; the ``grid`` the table was
+    computed on is returned.
 
     Invalid or empty ``ref_vols`` (finite, 0..100 %) and ``ref_doses`` (finite, >= 0)
     fall back to :data:`~pyRadPlan.analysis.DEFAULT_REF_VOLS` and
@@ -115,13 +130,13 @@ def quality_indicators(
     info = component_info(session.workspace.result_entries(), quantity)
     indices = session.views.structure_indices(names)
     vois = [session.workspace.cst.vois[i] for i in indices]
-    values = session.views.volume_array(quantity)
+    values, mask_arrays, used_grid = session.views.analysis_arrays(quantity, indices, grid)
     used_vols = _valid_list(ref_vols, lambda v: 0.0 <= v <= 100.0) or list(DEFAULT_REF_VOLS)
     used_doses = _valid_list(ref_doses, lambda v: v >= 0.0)
     if used_doses is None:
         used_doses = QICollection.default_ref_doses(values)
     keys = [str(i) for i in indices]
-    masks = {key: session.views.mask_array(i) for key, i in zip(keys, indices)}
+    masks = dict(zip(keys, mask_arrays))
     qis = QICollection.from_masks(
         masks,
         values,
@@ -156,6 +171,7 @@ def quality_indicators(
         rows.append({"name": voi.name, "index": i, "color": list(voi.color), "values": row_values})
     return {
         "quantity": quantity,
+        "grid": used_grid,
         "label": info["meta_label"],
         "name": info["label"],
         "unit": info["unit"],

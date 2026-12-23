@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from pyRadPlan._settings import PyRadPlanSettings, get_settings
 from pyRadPlan.app._settings import (
+    GENERAL_HELP as _GENERAL_HELP,
     PERSISTED,
     SECTION_TITLES,
     apply_settings_values,
@@ -131,7 +132,14 @@ class SettingsDialog(QDialog):
                 self._general_form = ConfigFormWidget(
                     model_cls, initial=general_initial, exclude=set(nested)
                 )
-                self._tabs.addTab(self._wrap(self._general_form), "General")
+                for field in PERSISTED.get("general", ()):
+                    reason = locked_reason("general", field)
+                    if reason is not None:
+                        self._general_form.lock_field(field, reason)
+                        self._locked.setdefault("general", set()).add(field)
+                self._tabs.addTab(
+                    self._general_tab(self._general_form, list(general_initial)), "General"
+                )
 
             for name in nested:
                 self._tabs.addTab(self._wrap(_sub_form(name)), _tab_title(name))
@@ -156,6 +164,22 @@ class SettingsDialog(QDialog):
         self.resize(460, 250 if section is not None else 340)
 
     @staticmethod
+    def _general_tab(form: QWidget, fields: list[str]) -> QScrollArea:
+        """Build the General form with the explanations of its settings below."""
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(form)
+        for name, text in _GENERAL_HELP.items():
+            if name in fields:
+                label = QLabel(text)
+                label.setWordWrap(True)
+                label.setStyleSheet("color: gray;")
+                layout.addWidget(label)
+        layout.addStretch(1)
+        return SettingsDialog._wrap(content)
+
+    @staticmethod
     def _wrap(form: QWidget) -> QScrollArea:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -170,9 +194,15 @@ class SettingsDialog(QDialog):
     def apply(self) -> None:
         """Write the form state to the settings singleton and the process environment."""
         if self._general_form is not None:
-            apply_settings_values(
-                type(self._settings), self._settings, self._general_form.values()
-            )
+            locked = self._locked.get("general", ())
+            values = {
+                field: value
+                for field, value in self._general_form.values().items()
+                if field not in locked
+            }
+            changed = {f: v for f, v in values.items() if getattr(self._settings, f) != v}
+            apply_settings_values(type(self._settings), self._settings, values)
+            self._persist("general", changed)
         for name, form in self._sub_forms.items():
             target = getattr(self._settings, name)
             values = {
@@ -182,14 +212,18 @@ class SettingsDialog(QDialog):
             }
             changed = {f: v for f, v in values.items() if getattr(target, f) != v}
             apply_settings_values(form.model_cls, target, values)
-            try:
-                persist_settings_values(name, changed)
-            except OSError as exc:
-                QMessageBox.warning(
-                    self,
-                    "Settings not saved",
-                    f"The change applies to this session only, it could not be saved:\n{exc}",
-                )
+            self._persist(name, changed)
+
+    def _persist(self, section: str, changed: dict) -> None:
+        """Save the changed values that are kept in the per-user ``.env`` file."""
+        try:
+            persist_settings_values(section, changed)
+        except OSError as exc:
+            QMessageBox.warning(
+                self,
+                "Settings not saved",
+                f"The change applies to this session only, it could not be saved:\n{exc}",
+            )
 
 
 class SettingsMenu(QMenu):

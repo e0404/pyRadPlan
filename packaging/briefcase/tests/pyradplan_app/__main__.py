@@ -103,10 +103,12 @@ def _check_matrad_phantoms():
     add_bundled_base_data()
 
     from pyRadPlan import validate_cst, validate_ct
-    from pyRadPlan.io import available_phantoms, load_data, phantom_path
+    from pyRadPlan.io import available_phantoms, load_data, phantom_path, provided_phantoms
 
     names = available_phantoms()
     assert set(MATRAD_PHANTOMS) <= set(names), names
+    provided = [p.name for p in provided_phantoms()]
+    assert set(MATRAD_PHANTOMS) <= set(provided), provided
     data = load_data(phantom_path("HEAD_AND_NECK"))
     ct = validate_ct(data["ct"])
     cst = validate_cst(data["cst"], ct=ct)

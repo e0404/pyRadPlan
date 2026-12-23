@@ -6,7 +6,7 @@ import warnings
 
 import numpy as np
 import SimpleITK as sitk
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Literal, Optional, Sequence
 
 from pydicom.dataset import Dataset
 from pydicom.tag import Tag
@@ -15,6 +15,7 @@ from pydicom.valuerep import format_number_as_ds
 
 from pyRadPlan.result import PlanResult
 
+from ..base import check_export_grid
 from ._export_dvh import DvhExport, add_dvh_module
 from ._export_common import (
     RT_DOSE_STORAGE,
@@ -25,7 +26,7 @@ from ._export_common import (
     ds_list,
 )
 
-_UINT32_MAX = 2**32 - 1
+_UINT16_MAX = 2**16 - 1
 
 
 def _frame_offsets(dose: sitk.Image, orientation: list) -> list:
@@ -36,6 +37,17 @@ def _frame_offsets(dose: sitk.Image, orientation: list) -> list:
         float(np.dot(np.array(dose.TransformIndexToPhysicalPoint((0, 0, k))) - origin, normal))
         for k in range(dose.GetSize()[2])
     ]
+
+
+def _nonzero_box(pixels: np.ndarray) -> tuple[slice, slice, slice]:
+    """Index ranges ``(z, y, x)`` of the nonzero voxels' box, with a voxel of margin where it fits."""
+    nonzero = np.nonzero(pixels)
+    if not nonzero[0].size:
+        return tuple(slice(0, n) for n in pixels.shape)
+    return tuple(
+        slice(max(int(i.min()) - 1, 0), min(int(i.max()) + 2, n))
+        for i, n in zip(nonzero, pixels.shape)
+    )
 
 
 def _referenced_plan_sequence(
@@ -72,6 +84,12 @@ def export_dose(  # noqa: PLR0913 - DICOM dose attributes
     """
     Write a dose distribution as a multi-frame DICOM RTDOSE file.
 
+    The dose is stored as 16-bit integers scaled by Dose Grid Scaling, on the smallest box
+    of the dose grid that holds every voxel with a nonzero stored value, plus one voxel of
+    zero dose around it (where the grid has one), so that interpolating the stored dose onto
+    another grid still falls off to zero as the full grid would. Readers treat the region
+    outside the box as zero dose, so nothing is lost.
+
     Parameters
     ----------
     dose : sitk.Image
@@ -104,10 +122,6 @@ def export_dose(  # noqa: PLR0913 - DICOM dose attributes
         The path of the written RTDOSE file.
     """
     arr = sitk.GetArrayFromImage(dose).astype(np.float64)  # (z, y, x)
-    nz, ny, nx = arr.shape
-    spacing = dose.GetSpacing()
-    orientation = direction_to_orientation(dose.GetDirection())
-    position = dose.TransformIndexToPhysicalPoint((0, 0, 0))
 
     finite = np.isfinite(arr)
     if not finite.all():
@@ -119,12 +133,19 @@ def export_dose(  # noqa: PLR0913 - DICOM dose attributes
     max_value = float(arr.max()) if arr.size else 0.0
     if max_value > 0:
         # DoseGridScaling is a DS (16 characters at most), so quantize it before use.
-        scaling = float(format_number_as_ds(max_value / _UINT32_MAX))
-        # Divide in float64; clip guards against float rounding overflowing uint32.
-        pixels = np.clip(np.round(arr / scaling), 0, _UINT32_MAX).astype("<u4")
+        scaling = float(format_number_as_ds(max_value / _UINT16_MAX))
+        # Divide in float64; clip guards against float rounding overflowing uint16.
+        pixels = np.clip(np.round(arr / scaling), 0, _UINT16_MAX).astype("<u2")
     else:
         scaling = 1.0
-        pixels = np.zeros_like(arr, dtype="<u4")
+        pixels = np.zeros_like(arr, dtype="<u2")
+
+    box_z, box_y, box_x = _nonzero_box(pixels)
+    stored_grid = dose[box_x, box_y, box_z]
+    nz, ny, nx = pixels[box_z, box_y, box_x].shape
+    spacing = stored_grid.GetSpacing()
+    orientation = direction_to_orientation(stored_grid.GetDirection())
+    position = stored_grid.TransformIndexToPhysicalPoint((0, 0, 0))
 
     ds = Dataset()
     populate_common(
@@ -148,13 +169,13 @@ def export_dose(  # noqa: PLR0913 - DICOM dose attributes
     ds.Columns = nx
     ds.NumberOfFrames = nz
     ds.FrameIncrementPointer = Tag(0x3004, 0x000C)  # -> GridFrameOffsetVector
-    ds.GridFrameOffsetVector = ds_list(_frame_offsets(dose, orientation))
+    ds.GridFrameOffsetVector = ds_list(_frame_offsets(stored_grid, orientation))
 
     ds.SamplesPerPixel = 1
     ds.PhotometricInterpretation = "MONOCHROME2"
-    ds.BitsAllocated = 32
-    ds.BitsStored = 32
-    ds.HighBit = 31
+    ds.BitsAllocated = 16
+    ds.BitsStored = 16
+    ds.HighBit = 15
     ds.PixelRepresentation = 0
 
     ds.DoseUnits = "GY"
@@ -169,11 +190,12 @@ def export_dose(  # noqa: PLR0913 - DICOM dose attributes
         )
 
     if dvh is not None:
+        # On the full grid: structures may reach beyond the stored box.
         stored = sitk.GetImageFromArray(pixels.astype(np.float64) * scaling)
         stored.CopyInformation(dose)
         add_dvh_module(ds, stored, dose_type, dvh)
 
-    ds.PixelData = pixels.tobytes()
+    ds.PixelData = np.ascontiguousarray(pixels[box_z, box_y, box_x]).tobytes()
 
     out_path = os.path.join(directory, file_name)
     ds.save_as(out_path, enforce_file_format=True)
@@ -203,23 +225,39 @@ def result_labels(names: Iterable[str]) -> dict[str, str]:
     return labels
 
 
+def _distribution(
+    result: PlanResult, quantity: str, index: Optional[int], grid: str
+) -> Optional[Any]:
+    """Return a quantity (or its per-beam entry) of *result* as stored or on the CT grid."""
+    if grid == "ct":
+        return result.ct_quantity(quantity, beam=index)
+    if index is None:
+        return result.quantities[quantity]
+    return result.beam_quantities[quantity][index]
+
+
 def _dose_items(
-    result: PlanResult, per_beam: bool, skipped_beams: Sequence[int], name: Optional[str]
+    result: PlanResult,
+    per_beam: bool,
+    skipped_beams: Sequence[int],
+    name: Optional[str],
+    grid: str = "dose",
 ) -> list[tuple[str, str, str, Optional[int], Any]]:
     """List ``(file name, quantity, dose type, beam index or None, distribution)`` of a result."""
     prefix = f"{_safe_label(name)}_" if name is not None else ""
     items: list[tuple[str, str, str, Optional[int], Any]] = []
     for quantity, dose_type in RESULT_DOSE_TYPES.items():
-        distribution = result.quantities.get(quantity)
-        if distribution is not None:
+        if quantity in result.quantities:
+            distribution = _distribution(result, quantity, None, grid)
             items.append(
                 (f"RTDOSE_{prefix}{quantity}.dcm", quantity, dose_type, None, distribution)
             )
     if per_beam:
         for quantity, dose_type in RESULT_DOSE_TYPES.items():
-            for index, distribution in enumerate(result.beam_quantities.get(quantity, ())):
+            for index in range(len(result.beam_quantities.get(quantity, ()))):
                 if index not in skipped_beams:
                     file_name = f"RTDOSE_{prefix}{quantity}_beam{index + 1}.dcm"
+                    distribution = _distribution(result, quantity, index, grid)
                     items.append((file_name, quantity, dose_type, index, distribution))
     return items
 
@@ -247,6 +285,7 @@ def export_result(  # noqa: PLR0913 - export options
     skipped_beams: Sequence[int] = (),
     name: Optional[str] = None,
     series_number: int = 2,
+    grid: Literal["dose", "ct"] = "dose",
 ) -> list[str]:
     """
     Write the dose quantities of a plan result as RTDOSE files.
@@ -261,6 +300,11 @@ def export_result(  # noqa: PLR0913 - export options
     ``RTDOSE_<name>_<quantity>[_beam<N>].dcm`` (the name made safe for file names) and the
     quantity in the Dose Comment is followed by the name, so that the doses of several
     results can share a directory. ``series_number`` is the Series Number of the first file.
+    ``grid`` chooses the grid of the files: ``"dose"`` (default) writes every dose on the grid it
+    is stored on, which is the dose grid of a plan result (cropped to the box with dose, see
+    :func:`export_dose`), ``"ct"`` on the CT grid of the result
+    (:meth:`~pyRadPlan.result.PlanResult.ct_quantity`; a result on the CT grid is written
+    as it is either way).
 
     Returns
     -------
@@ -284,7 +328,8 @@ def export_result(  # noqa: PLR0913 - export options
             stacklevel=3,
         )
 
-    items = _dose_items(result, per_beam, skipped_beams, name)
+    check_export_grid(grid)
+    items = _dose_items(result, per_beam, skipped_beams, name, grid)
     if per_beam and not any(item[3] is not None for item in items):
         warnings.warn("per_beam_doses requested, but the result has no per-beam doses.")
     tag = f" ({name})" if name is not None else ""

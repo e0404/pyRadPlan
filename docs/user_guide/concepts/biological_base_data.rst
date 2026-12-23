@@ -177,7 +177,19 @@ department, for example the cases of a teaching session:
 
 Like every setting it can also be given in a ``.env`` file, e.g. ``~/.pyradplan/.env`` for
 the desktop application, or in the GUI's *Settings → Preferences*. The GUI lists the phantoms
-under *File → Open Example Phantom*.
+under *File → Open Example Case*.
+
+*Load Example Case…* in the GUI's workflow panel offers only curated phantoms: the ones shipped with
+pyRadPlan, then the ``.mat`` and ``.npz`` files directly in the folders of the
+``PYRADPLAN_PROVIDED_PHANTOMS_PATH`` setting (``pyRadPlan.settings.provided_phantoms_path``,
+separated like ``PATH``), e.g. the datasets a standalone installation for teaching is deployed
+with (see :func:`pyRadPlan.io.provided_phantoms`):
+
+.. code-block:: text
+
+    PYRADPLAN_PROVIDED_PHANTOMS_PATH=/opt/teaching/phantoms
+
+The desktop installers and the container image set it to the phantoms of matRad they ship.
 
 Files are added with a check of their content:
 

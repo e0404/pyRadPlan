@@ -17,6 +17,7 @@ import type {
 } from "../../api/protocol/io";
 import { showDialog } from "../../store/dialogStore";
 import { Dialog } from "../common";
+import { ADOPT_GRID_HINT, ADOPT_GRID_LABEL, OWN_GRID_HINT, OWN_GRID_LABEL, voxelplanAdopt } from "./doseGridOptions";
 import "./io.css";
 
 const mib = (bytes: number) => `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
@@ -151,6 +152,10 @@ export interface VoxelplanForm {
   loadPlan: boolean;
   dij: boolean;
   doses: ReadonlySet<string>;
+  /** Keep the doses on their own grids (default). */
+  ownGrid?: boolean;
+  /** What the user chose for the plan's dose grid, `null` (default) until the checkbox is clicked. */
+  adopt?: boolean | null;
 }
 
 /**
@@ -164,6 +169,9 @@ export function voxelplanSelection(patient: VoxelplanPatient, hasCt: boolean, fo
   const matching = matchingSeries(patient);
   const usable = !keepCt || matching !== null;
   const options = planImportOptions(patient.plans.find((p) => p.plan === form.plan), form.loadPlan, form.dij, usable);
+  const doses = patient.doses.filter((d) => form.doses.has(d.path)).map((d) => d.path);
+  const ownGrid = form.ownGrid ?? true;
+  const adopt = voxelplanAdopt({ withDose: doses.length > 0, ownGrid, dij: options.load_dij, plan: options.load_plan, choice: form.adopt ?? null });
   return {
     patient: patient.patient,
     series: keepCt ? matching : form.series || null,
@@ -172,9 +180,11 @@ export function voxelplanSelection(patient: VoxelplanPatient, hasCt: boolean, fo
     constraints: usable ? form.constraints || null : null,
     load_plan: options.load_plan,
     load_dij: options.load_dij,
-    doses: patient.doses.filter((d) => form.doses.has(d.path)).map((d) => d.path),
+    doses,
     isocenter: "auto",
     keep_ct: keepCt,
+    own_grid: ownGrid,
+    adopt_dose_grid: adopt.adopt_dose_grid,
   };
 }
 
@@ -215,12 +225,15 @@ function ImportView({ catalog, budget, hasCt, close }: { catalog: VoxelplanCatal
   const [loadPlan, setLoadPlan] = useState(true);
   const [dij, setDij] = useState(false);
   const [doses, setDoses] = useState<ReadonlySet<string>>(new Set());
+  const [ownGrid, setOwnGrid] = useState(true);
+  const [adoptChoice, setAdoptChoice] = useState<boolean | null>(null);
   const keepCt = hasCt && series === CURRENT_CT;
   const hint = keepCt ? currentCtHint(patient) : null;
   const usable = hint === null;
   const entry = patient.plans.find((p) => p.plan === plan);
   const options = planImportOptions(entry, loadPlan, dij, usable);
-  const accept = () => close(voxelplanSelection(patient, hasCt, { series, plan, structures, constraints, loadPlan, dij, doses }));
+  const adopt = voxelplanAdopt({ withDose: doses.size > 0, ownGrid, dij: options.load_dij, plan: options.load_plan, choice: adoptChoice });
+  const accept = () => close(voxelplanSelection(patient, hasCt, { series, plan, structures, constraints, loadPlan, dij, doses, ownGrid, adopt: adoptChoice }));
   return <Dialog title="Import Voxelplan / KonRad" testId="voxelplan-import-dialog" onClose={() => close(null)} buttons={<>
     <button className="btn primary" data-testid="voxelplan-import-ok" onClick={accept}>Import</button>
     <button className="btn" onClick={() => close(null)}>Cancel</button>
@@ -253,6 +266,8 @@ function ImportView({ catalog, budget, hasCt, close }: { catalog: VoxelplanCatal
     <label style={{ display: "block" }}><input type="checkbox" data-testid="voxelplan-dij" checked={options.load_dij} disabled={!options.canDij} onChange={(e) => setDij(e.target.checked)} /> Load full dose-influence matrix{entry?.has_dij ? ` (~${entry.dij_mb} MB; can require substantial memory)` : " (can require substantial memory)"}</label>
     <p style={{ margin: "10px 0 4px" }}>Doses: each checked file becomes a result named by the file. Only the doses among the files checked in the preceding dialog are listed; a browser cannot add .dos files from elsewhere (the desktop GUI can).</p>
     <DoseTable patient={patient} checked={doses} setChecked={setDoses} plan={plan} />
+    <label className="check" title={OWN_GRID_HINT}><input type="checkbox" data-testid="voxelplan-own-grid" checked={ownGrid} onChange={(e) => setOwnGrid(e.target.checked)} /> {OWN_GRID_LABEL}</label>
+    <label className="check" title={ADOPT_GRID_HINT}><input type="checkbox" data-testid="voxelplan-adopt-grid" checked={adopt.checked} disabled={!adopt.enabled} onChange={(e) => setAdoptChoice(e.target.checked)} /> {ADOPT_GRID_LABEL}</label>
     <p data-testid="voxelplan-memory-budget">Doses and matrices start unchecked. Estimated import budget: {mib(budget.budget_bytes)}.
       {budget.basis === "fallback" ? " Runtime memory information is unavailable; a conservative fallback is in use." : " Based on current runtime use and browser capacity hints, with headroom reserved."}
       {" "}This is checked again before import and is not a measurement of free system RAM.</p>

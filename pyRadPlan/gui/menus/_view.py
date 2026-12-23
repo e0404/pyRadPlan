@@ -15,6 +15,7 @@ from PySide6.QtGui import QAction, QGuiApplication, QPalette
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 from pyRadPlan.gui._theme import build_palette
+from pyRadPlan.gui._theme import palette_dark as _palette_dark
 
 #: (label, tooltip) for each not-yet-implemented view action.
 _STUBS = (
@@ -86,11 +87,6 @@ def _reported_dark(scheme: Optional[Qt.ColorScheme] = None) -> Optional[bool]:
     if scheme == Qt.ColorScheme.Light:
         return False
     return None
-
-
-def _palette_dark(palette: QPalette) -> bool:
-    window = palette.color(QPalette.ColorRole.Window).lightness()
-    return palette.color(QPalette.ColorRole.WindowText).lightness() > window
 
 
 class _ColorSchemeSwitch(QObject):

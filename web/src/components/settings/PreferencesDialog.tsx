@@ -93,6 +93,11 @@ function PreferencesView(props: {
             }}
           />
         )}
+        {active?.form.notes?.map((note) => (
+          <div key={note} className="cf-note" style={{ marginTop: 8 }} data-testid="preferences-note">
+            {note}
+          </div>
+        ))}
       </div>
       <div className="form-error" data-testid="preferences-status">
         {status}

@@ -547,7 +547,9 @@ class OptimizationWidget(WorkspaceWidget):
         if isinstance(dose, tuple):
             dose = dose[0]
         try:
-            return QICollection.from_structure_set(cst, dose), True
+            # On the CT grid, whatever grid the result stores its quantities on, as the planning
+            # agent judges its plans.
+            return QICollection.from_structure_set(cst, dose, grid="ct"), True
         except (ValueError, TypeError) as exc:
             self._set_status(f"Could not compute QIs from '{label}': {exc}")
             return None, True

@@ -6,6 +6,7 @@ import numpy as np
 from abc import abstractmethod
 from typing import Optional, Union
 
+from pyRadPlan.core import Grid
 from pyRadPlan.dij import Dij
 from pyRadPlan.plan import Plan, validate_pln
 from pyRadPlan.result import BeamSequence, PlanResult, Sequence, validate_result
@@ -562,15 +563,23 @@ class PhotonSequencer(Sequencer):
         sequence = sequence.aperture_info(stf).to_sequence()
         result_data = result.model_dump()
         result_data["sequence"] = sequence
-        return self._result_with_sequenced_quantities(result_data, sequence.fluence, dij)
+        return self._result_with_sequenced_quantities(
+            result_data, sequence.fluence, dij, grid=result.grid_mode, result_grid=result.grid
+        )
 
     def _result_with_sequenced_quantities(
-        self, result_data: dict, fluence: np.ndarray, dij: Optional[Dij]
+        self,
+        result_data: dict,
+        fluence: np.ndarray,
+        dij: Optional[Dij],
+        grid: Optional[str] = None,
+        result_grid: Optional[Grid] = None,
     ) -> PlanResult:
         """Validate *result_data*, adding quantities recomputed from *fluence*.
 
         Sequenced quantities of an earlier sequencing are removed first: they describe
-        another delivery. The new ones follow the dose convention of the plan.
+        another delivery. The new ones follow the dose convention of the plan and are stored
+        like the quantities of the result.
 
         Parameters
         ----------
@@ -580,13 +589,28 @@ class PhotonSequencer(Sequencer):
             The sequenced (deliverable) fluence.
         dij : Dij, optional
             Dose influence matrix.
+        grid : {"dose_grid", "both", "ct_grid"}, optional
+            How the result stores its quantities (:attr:`PlanResult.grid_mode`), which the
+            sequenced quantities have to follow to share their grid. Defaults to the
+            ``result_grid`` setting.
+        result_grid : Grid, optional
+            The grid the quantities of the result lie on. Sequenced quantities of a dose
+            influence matrix with another dose grid are resampled onto it.
 
         Returns
         -------
         PlanResult
             The validated result.
         """
-        for field in ("quantities", "beam_quantities", "scenario_quantities"):
+        containers = (
+            "quantities",
+            "beam_quantities",
+            "scenario_quantities",
+            "ct_quantities",
+            "ct_beam_quantities",
+            "ct_scenario_quantities",
+        )
+        for field in containers:
             if result_data.get(field):
                 result_data[field] = {
                     name: value
@@ -597,10 +621,13 @@ class PhotonSequencer(Sequencer):
         if dij is None:
             return validate_result(result_data)
 
-        sequenced = dij.compute_result_ct_grid(
-            fluence, num_of_fractions=self._result_dose_factor
-        ).model_dump()
-        for field in ("quantities", "beam_quantities"):
+        sequenced = dij.compute_result(
+            fluence, num_of_fractions=self._result_dose_factor, grid=grid
+        )
+        if result_grid is not None and not sequenced.is_on_grid(result_grid):
+            sequenced = sequenced.to_grid(result_grid)
+        sequenced = sequenced.model_dump()
+        for field in ("quantities", "beam_quantities", "ct_quantities", "ct_beam_quantities"):
             delivered = {
                 f"{name}{self.SEQUENCED_SUFFIX}": value
                 for name, value in (sequenced.get(field) or {}).items()

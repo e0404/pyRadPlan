@@ -156,19 +156,20 @@ print(f"NTCP model-guided: {ntcp_history_active[-1]:.2%}")
 print(f"NTCP native:       {ntcp_history_native[-1]:.2%}")
 
 # %%
-# The results hold the total-course dose on the CT grid
+# The results hold the total-course dose on the dose grid. The masks lie on the CT grid, so the
+# dose is taken there.
 
 
-def mean_dose(dose_image, voi):
+def mean_dose(plan_result, voi):
     """Mean total-course dose inside a VOI."""
-    dose = sitk.GetArrayViewFromImage(dose_image)
+    dose = sitk.GetArrayViewFromImage(plan_result.ct_quantity("physical_dose").values)
     return float(dose[sitk.GetArrayViewFromImage(voi.mask) > 0].mean())
 
 
 for voi in cst.vois[:4]:
     print(
-        f"Mean dose {voi.name:<12} model-guided: {mean_dose(result.physical_dose.values, voi):6.2f} Gy"
-        f"   native: {mean_dose(result_native.physical_dose.values, voi):6.2f} Gy"
+        f"Mean dose {voi.name:<12} model-guided: {mean_dose(result, voi):6.2f} Gy"
+        f"   native: {mean_dose(result_native, voi):6.2f} Gy"
     )
 
 result_collective = result.model_copy()

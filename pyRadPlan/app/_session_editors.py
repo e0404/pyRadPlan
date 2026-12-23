@@ -69,7 +69,8 @@ class SessionEditorsMixin:
         import SimpleITK as sitk  # noqa: PLC0415
 
         try:
-            count = int(np.count_nonzero(sitk.GetArrayViewFromImage(voi._nominal_mask_3d())))
+            # A copy: the 3D mask of a 4D one is a temporary image, whose view would dangle
+            count = int(np.count_nonzero(sitk.GetArrayFromImage(voi._nominal_mask_3d())))
         except Exception:  # noqa: BLE001 - a mask that cannot be read counts as empty
             count = 0
         self._voxel_counts[index] = (voi.mask, count)

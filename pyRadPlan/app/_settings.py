@@ -295,7 +295,7 @@ def _section_model(section: str) -> tuple[type, Any]:
 #: Settings saved to the per-user ``.env`` file when the user changes them, per section.
 #: Deliberately a short list: other values may have been filled in by the runtime, such as
 #: the base data folder the desktop app appends to ``base_data_path``.
-PERSISTED = {"gui": ("check_for_updates",)}
+PERSISTED = {"gui": ("check_for_updates",), "general": ("result_grid",)}
 
 
 def _override_reason(section: str, name: str) -> Optional[str]:
@@ -352,13 +352,45 @@ def locked_reason(section: str, name: str) -> Optional[str]:
         if running_in_pyodide():
             return "The browser version is updated on the server"
         return _override_reason(section, name)
-    if section == "general" and name == "base_data_path":
+    if section == "general" and name in ("base_data_path", "provided_phantoms_path"):
         return _NO_HOST_FILES if running_in_pyodide() else None
+    if section == "general" and name == "result_grid":
+        return _override_reason(section, name)
     if section == "xp" and _gpu_reason() and module_missing("numba"):
         return "This runtime computes with numpy only (no GPU array backend, no numba)"
     if section == "ai":
         return AI_MISSING if module_missing("pydantic_ai") else None
     return None
+
+
+#: Explanations of the settings of a section, shown below its form (``notes``). The Qt
+#: Preferences dialog (``gui/menus/_settings.py``) shows the same text below its General tab.
+GENERAL_HELP = {
+    "result_grid": (
+        "Result grid: where a plan result keeps its quantities.\n"
+        "dose_grid (default): on the grid of the dose calculation, which is far smaller than "
+        "the CT grid; the viewer and the analyses compute CT-grid values when they need them.\n"
+        "ct_grid: resampled onto the CT grid when the result is created, as before.\n"
+        "both: keeps both, at the memory of both.\n"
+        "Applies to results computed from now on."
+    )
+}
+
+_SECTION_HELP = {"general": GENERAL_HELP}
+
+
+def _section_notes(section: str, locked: Mapping[str, tuple[str, str]]) -> list[str]:
+    """Return the explanations of the settings of *section*, and why a persisted one is locked.
+
+    *locked* maps the name of a locked setting to its label and the reason.
+    """
+    notes = []
+    for name, text in _SECTION_HELP.get(section, {}).items():
+        notes.append(text)
+        if name in locked and name in PERSISTED.get(section, ()):
+            label, reason = locked[name]
+            notes.append(f"{label} cannot be changed here: {reason}.")
+    return notes
 
 
 def _section_form(section: str) -> dict[str, Any]:
@@ -372,11 +404,14 @@ def _section_form(section: str) -> dict[str, Any]:
         values={name: getattr(target, name) for name in names},
         exclude=exclude,
     )
+    locked = {}
     for descriptor in form["fields"]:
         reason = locked_reason(section, descriptor["name"])
         if reason is not None:
             descriptor["editable"] = False
             descriptor["reason"] = reason
+            locked[descriptor["name"]] = (descriptor["label"], reason)
+    form["notes"] = _section_notes(section, locked)
     return form
 
 

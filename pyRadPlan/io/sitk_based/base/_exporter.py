@@ -11,7 +11,7 @@ from pyRadPlan.ct import CT
 from pyRadPlan.cst import StructureSet
 from pyRadPlan.result import PlanResult
 
-from ...base import BaseExporter
+from ...base import BaseExporter, check_export_grid
 from ._serialize import (
     SEGMENTATION_MODES,
     apply_interop_metadata,
@@ -52,6 +52,9 @@ class SitkExporterBase(BaseExporter):
         VOIs overlap. The image and ``cst.json`` hold the VOI names, types and colors; the
         importers read all variants. Exporting a structure set removes the structure set
         files (``cst*``) of earlier exports from the folder.
+    grid : {"dose", "ct"}, default "dose"
+        The grid of the dose of a ``result``: the grid it is stored on (the dose grid of a plan
+        result) or the CT grid. Ignored for a ``dose`` image, written as it is.
 
     Notes
     -----
@@ -78,11 +81,13 @@ class SitkExporterBase(BaseExporter):
         self,
         path,
         segmentation: Literal["labelmap", "auto", "layers"] = "labelmap",
+        grid: Literal["dose", "ct"] = "dose",
     ):
         super().__init__(path)
         if segmentation not in SEGMENTATION_MODES:
             raise ValueError(f"segmentation must be one of {SEGMENTATION_MODES}.")
         self.segmentation = segmentation
+        self.grid = check_export_grid(grid)
 
     def _is_single_file_target(self) -> bool:
         name = self.path.lower()
@@ -98,7 +103,7 @@ class SitkExporterBase(BaseExporter):
         **extra,
     ) -> None:
         # These formats store single images, not a full result.
-        dose = self.resolve_dose(dose, result)
+        dose = self.resolve_dose(dose, result, self.grid)
         if ct is None and cst is None and dose is None:
             raise ValueError("Nothing to export: provide at least one of ct, cst, dose.")
 

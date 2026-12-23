@@ -289,6 +289,11 @@ LOAD_NOTES_KEY = "load_notes"
 #: patient use it for the weights of an imported plan.
 ADDED_RESULT_KEY = "added_result"
 
+#: Key of the loaded data holding the :class:`~pyRadPlan.plan.PlanDoseGrid` that the plan of the
+#: workspace (the loaded one, else the existing or default plan) takes as its dose grid; see
+#: :meth:`~pyRadPlan.app.Session.merge_loaded`.
+ADOPT_DOSE_GRID_KEY = "adopt_dose_grid"
+
 
 def merge_loaded_data(
     data: Mapping[str, Any],
@@ -296,6 +301,7 @@ def merge_loaded_data(
     keys: Iterable[str],
     results: Optional[Mapping[str, Any]] = None,
     active_result: str = DEFAULT_RESULT_NAME,
+    ct: Any = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Decide which loaded objects go into the workspace.
 
@@ -323,6 +329,9 @@ def merge_loaded_data(
         The results of the workspace by name (:attr:`Workspace.results`).
     active_result
         Name of the active result of the workspace.
+    ct
+        The CT of the workspace, which the results of a bare dose belong to unless the load
+        brings a CT.
 
     Returns
     -------
@@ -338,7 +347,7 @@ def merge_loaded_data(
         payload.pop("cst")
     if "stf" in payload and "dij" not in payload and "dij" in keys:
         payload["dij"] = None
-    loaded, loaded_active = loaded_results(data)
+    loaded, loaded_active = loaded_results(data, data["ct"] if data.get("ct") is not None else ct)
     added = data.get(ADDED_RESULT_KEY)
     if "ct" in payload:
         payload = {**dict.fromkeys(keys), **payload}

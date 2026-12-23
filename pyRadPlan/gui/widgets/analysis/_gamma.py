@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections.abc
 import dataclasses
 import logging
 import math
@@ -49,6 +50,7 @@ from pyRadPlan.core.xp_utils import to_numpy
 from pyRadPlan.gui.widgets._base import Worker, set_field_modified
 from pyRadPlan.gui.widgets._plot_theme import apply_pyqtgraph_colors, plot_colors
 from pyRadPlan.gui.widgets._quantity_selector import QuantitySelector
+from pyRadPlan.gui.widgets.result._display_arrays import DisplayArrays
 from pyRadPlan.gui.widgets.result.quantity_widget import QuantityWidget
 
 logger = logging.getLogger(__name__)
@@ -87,6 +89,33 @@ GAMMA_COLORMAP = pg.ColorMap(
 _COLORBAR_RANGE = (0.0, 2.0)
 #: Axis labels are HTML, hence the escaped "<".
 _COLORBAR_LABEL = "passed voxels &lt; 1"
+
+
+class _Reordered(collections.abc.Mapping):
+    """The arrays of a mapping in the viewer's axis order, transposed (not copied) when read.
+
+    Reading does not touch the other items, which matters for arrays that are converted when
+    read (:class:`DisplayArrays`).
+    """
+
+    def __init__(self, source: Mapping[str, Any], keys: Sequence[str], order: Sequence[int]):
+        self._source = source
+        self._keys = list(keys)
+        self._order = tuple(order)
+
+    def __getitem__(self, key: str) -> np.ndarray:
+        if key not in self._keys:
+            raise KeyError(key)
+        return np.transpose(np.asarray(self._source[key]), self._order)
+
+    def __iter__(self):
+        return iter(self._keys)
+
+    def __len__(self) -> int:
+        return len(self._keys)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._keys
 
 
 class GammaWidget(QWidget):
@@ -378,10 +407,14 @@ class GammaWidget(QWidget):
         def to_viewer(arr: np.ndarray) -> np.ndarray:
             return np.transpose(np.asarray(arr), order)
 
-        self._quantities = {
-            k: to_viewer(v) for k, v in (quantities or {}).items() if np.ndim(v) == 3
-        }
-        shape = next(iter(self._quantities.values())).shape if self._quantities else None
+        quantities = quantities if quantities is not None else {}
+        lazy = isinstance(quantities, DisplayArrays)
+        keys = [k for k in quantities if lazy or np.ndim(quantities[k]) == 3]
+        self._quantities = _Reordered(quantities, keys, order)
+        shape = None
+        if keys:
+            shape = quantities.shape if lazy else np.shape(quantities[keys[0]])
+            shape = tuple(shape[i] for i in order)
         self._masks = {
             name: to_viewer(mask)
             for name, mask in (masks or {}).items()

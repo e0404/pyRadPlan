@@ -320,10 +320,14 @@ class BeamsMixin:
         return picked
 
     def _dose_grid_indices(self, dij: Dij, apply_overlap: bool = False) -> dict[str, np.ndarray]:
-        cst = self.cst.apply_overlap_priorities() if apply_overlap else self.cst
         with warnings.catch_warnings():  # empty structures are reported by the callers
             warnings.filterwarnings("ignore", "Resampling created an empty structure")
-            cst_dg = cst.resample_on_new_ct(self.ct.resample_to_grid(dij.dose_grid))
+            cst_dg = self.cst.on_grid(
+                dij.dose_grid,
+                apply_overlap=apply_overlap,
+                ct=self.ct.resample_to_grid(dij.dose_grid),
+                reuse=dij.dose_grid_structures,
+            )
         return {v.name: np.asarray(v.indices_numpy) for v in cst_dg.vois}
 
     def beam_influence(self) -> dict:

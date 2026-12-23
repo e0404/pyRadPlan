@@ -10,7 +10,7 @@ import array_api_compat
 import numpy as np
 import SimpleITK as sitk
 
-from pyRadPlan.core import ComputeCancelledError, checkpoint
+from pyRadPlan.core import ComputeCancelledError, checkpoint, grid_of_image, same_grid
 from pyRadPlan.core.xp_utils import scatter, to_numpy
 
 #: Default criteria: 3 % / 3 mm, evaluated above 10 % of the reference maximum.
@@ -504,13 +504,27 @@ def _image_inputs(
     return reference, evaluated, resolution, evaluated_resolution, evaluated_offset, geometry
 
 
-def _voi_masks(cst: Any, shape: tuple[int, ...]) -> dict[str, np.ndarray]:
-    """Boolean mask per structure of *cst* (a StructureSet or name -> mask), checked on *shape*."""
+def _voi_masks(
+    cst: Any, shape: tuple[int, ...], reference: Optional[sitk.Image] = None
+) -> dict[str, np.ndarray]:
+    """Boolean mask per structure of *cst* (a StructureSet or name -> mask), checked on *shape*.
+
+    A structure set on another grid than the *reference* image is resampled onto it first
+    (``cst.on_grid(grid, apply_overlap=False)``).
+    """
     if cst is None:
         return {}
     if isinstance(cst, Mapping):
         items = list(cst.items())
     else:
+        ct_image = getattr(getattr(cst, "ct_image", None), "cube_hu", None)
+        if (
+            reference is not None
+            and reference.GetDimension() == 3
+            and ct_image is not None
+            and not same_grid(reference, ct_image)
+        ):
+            cst = cst.on_grid(grid_of_image(reference), apply_overlap=False)
         items = [(voi.name, voi.mask) for voi in getattr(cst, "vois", [])]
     masks = {}
     for name, mask in items:
@@ -524,7 +538,7 @@ def _voi_masks(cst: Any, shape: tuple[int, ...]) -> dict[str, np.ndarray]:
     return masks
 
 
-def gamma_index(  # noqa: PLR0913
+def gamma_index(  # noqa: PLR0912, PLR0913, PLR0915
     reference: Any,
     evaluated: Any,
     resolution: Optional[Sequence[float]] = None,
@@ -594,7 +608,10 @@ def gamma_index(  # noqa: PLR0913
         Structures to report the gamma index for, as a
         :class:`~pyRadPlan.cst.StructureSet` (its masks in SimpleITK's (z, y, x)
         array order, as the doses' arrays) or a mapping of name -> mask array on
-        the reference grid. The result's :meth:`~GammaResult.voi_pass_rates` and
+        the reference grid. A structure set on another grid than the reference image (the CT
+        grid, for a reference on the dose grid) is resampled onto it
+        (:meth:`~pyRadPlan.cst.StructureSet.on_grid`, full structures, nearest neighbor). The
+        result's :meth:`~GammaResult.voi_pass_rates` and
         :meth:`~GammaResult.voi_values` then give the gamma index per structure.
 
     Returns
@@ -610,6 +627,7 @@ def gamma_index(  # noqa: PLR0913
         :class:`~pyRadPlan.core.ComputeControl` (see
         :func:`~pyRadPlan.core.observe_control`), checked between the chunks of the search.
     """
+    reference_image = reference if isinstance(reference, sitk.Image) else None
     reference, evaluated, resolution, evaluated_resolution, evaluated_offset, geometry = (
         _image_inputs(reference, evaluated, resolution, evaluated_resolution, evaluated_offset)
     )
@@ -642,7 +660,7 @@ def gamma_index(  # noqa: PLR0913
         math.isfinite(normalization_dose) and normalization_dose > 0
     ):
         raise ValueError(f"The normalization dose must be positive, got {normalization_dose}.")
-    voi_masks = _voi_masks(cst, tuple(int(n) for n in reference.shape))
+    voi_masks = _voi_masks(cst, tuple(int(n) for n in reference.shape), reference_image)
 
     ref = _as_float64(xp, reference)
     ev = _as_float64(xp, evaluated)

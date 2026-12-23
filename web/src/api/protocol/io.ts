@@ -51,6 +51,12 @@ export interface ExportSaveParams {
   quantities?: string[];
   structure_format?: "rtstruct" | "seg" | "layers";
   basename?: string;
+  /**
+   * `object: "result"` only (v1 amendment 39), default `true`: write the quantities on the grid
+   * they are stored on (the dose grid of a plan result); `false` resamples them onto the CT grid.
+   * A quantity stored on the CT grid, and the `mat` format (always CT grid), ignore it.
+   */
+  dose_grid?: boolean;
 }
 
 export type LoadKind = "auto" | "ct_new" | "ct_replace" | "structures" | "dose";
@@ -73,6 +79,16 @@ export type BaseDataSource = "bundled" | "user" | "shared";
 export interface BaseDataFolder {
   source: BaseDataSource;
   label: string;
+  path: string;
+}
+
+/** A curated phantom of `data.provided_phantoms` (Python `pyRadPlan.io.ProvidedPhantom`). */
+export interface ProvidedPhantom {
+  name: string;
+  /** Shipped with pyRadPlan, or in a folder of `settings.provided_phantoms_path`. */
+  source: "bundled" | "provided";
+  /** On this computer, or to be downloaded first (none yet). */
+  location: "local" | "download";
   path: string;
 }
 
@@ -142,6 +158,16 @@ export interface DicomSelection {
   load_dose?: boolean;
   /** `null`: the plan's physical dose (importer's choice). */
   dose_file?: string | null;
+  /**
+   * Keep the dose on the grid of its file (default `true`, v1 amendment 39) instead of resampling
+   * it onto the CT grid; a dose whose axes are rotated against the CT is resampled either way.
+   */
+  own_grid?: boolean;
+  /**
+   * The plan takes the grid of the dose as its dose grid (default `false`); only with `own_grid`.
+   * Only the voxel size is taken if the grid does not cover the structures with objectives.
+   */
+  adopt_dose_grid?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -195,6 +221,7 @@ export interface ExportSelection {
   parts: string[];
   /** Dose keys (default: all offered); only with the `doses` part. */
   doses?: string[];
+  /** Option values by id; the `dicom` and `binary` kinds have the bool `dose_grid` (v1 amendment 39). */
   options?: Record<string, string | boolean>;
 }
 
@@ -233,6 +260,7 @@ export interface IoMethods {
   "data.scan_dicom": { params: { files: DicomUploadFile[] }; result: DicomCatalog };
   "data.import_dicom": { params: DicomSelection; result: SessionState };
   "data.discard_dicom": { params: Record<string, never>; result: Record<string, never> };
+  "data.provided_phantoms": { params: Record<string, never>; result: { phantoms: ProvidedPhantom[] } };
   "export.save": { params: ExportSaveParams; result: FileResult };
   "export.options": { params: Record<string, never>; result: { kinds: ExportKindSpec[] } };
   "export.bundle": { params: ExportSelection & { basename?: string }; result: FileResult };
@@ -355,4 +383,11 @@ export interface VoxelplanSelection {
   isocenter: "auto" | "pln";
   /** Import onto the CT of the workspace (the doses always, structures / plan / matrix if `series` matches it). */
   keep_ct?: boolean;
+  /** Keep the doses on the grid of their files (default `true`, v1 amendment 39) instead of resampling them onto the CT grid. */
+  own_grid?: boolean;
+  /**
+   * The imported (or existing) plan takes the grid of the dose as its dose grid (default `false`);
+   * not with `own_grid: false`, nor with `load_dij` (the matrix lies on the CT grid).
+   */
+  adopt_dose_grid?: boolean;
 }

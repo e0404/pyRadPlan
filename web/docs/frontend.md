@@ -105,8 +105,9 @@ production host must send the same headers (or use a service-worker shim such as
 - Workflow requests run through one `run()` helper: busy flag (disables inputs), progress, status
   bar text, error dialog + log entry on failure. After `data.*` the CT and masks are refetched
   (`view.volume ct`, `view.structure_masks`) and the viewer jumps to the isocenter / target centre
-  slices; after `workflow.optimize|recalc|run_all` every name in `quantities` is fetched with
-  `view.volume`. SessionState carries no revision numbers, so refetching is driven by which
+  slices; after `workflow.optimize|recalc|run_all` the shown quantity is fetched with
+  `view.volume {grid: "stored"}` (the others when they are selected, see "Revision-driven
+  refetching"). SessionState carries no revision numbers, so refetching is driven by which
   method ran.
 - `PreconditionError` with `code: "bio_model_unsupported"` opens a confirm dialog and retries with
   `physical_only: true`, like the Qt dialog.
@@ -117,10 +118,11 @@ production host must send the same headers (or use a service-worker shim such as
 - The workflow grid follows the Qt widget's columns; the protocol's five stages map to its three
   dots: Loading = `data`, Dose Influence = worst of `stf`/`dij` (missing if `dij` is missing),
   Result Computation = `optimization`. The buttons are the Qt ones in the Qt places (Load File /
-  Load Folder / Import from Binary, Calc. Dose Influence / Load Dij, Optimize / Recalculate Dose /
-  Run Sequencing, Snapshot Result); there is no Run All, Generate STF or phantom selector, phantoms
-  are opened from File > Open Example Phantom as in Qt. "Import from Binary" ("Not yet implemented", as Qt) is
-  disabled. "Load Folder" opens the browser's folder chooser for DICOM data (`loadDicomFolder` in
+  Load Folder / Load Example Case…, Calc. Dose Influence / Load Dij, Optimize / Recalculate Dose /
+  Run Sequencing, Snapshot Result); there is no Run All or Generate STF. "Load Example Case…" opens a
+  dialog (`components/io/PhantomDialog.tsx`, Qt `_phantom_dialog.py`) with the curated phantoms
+  of `data.provided_phantoms` in a dropdown, each marked `local` or `download`; all phantoms,
+  also the user's, are opened from File > Open Example Case as in Qt. "Load Folder" opens the browser's folder chooser for DICOM data (`loadDicomFolder` in
   `store/ioActions.tsx`; the first time in a tab after a note that the files stay in the browser): the
   files with the DICOM preamble are passed to the Python runtime of the tab with `data.scan_dicom`,
   the Import DICOM dialog (`components/io/DicomImportDialog.tsx`) picks CT series, structure set
@@ -170,10 +172,24 @@ production host must send the same headers (or use a service-worker shim such as
 (`appliedRevisions` in `store/viewerSlice.ts`) and refetches only what changed: the CT
 (`revisions.volumes.ct`, `encoding: "auto"`), masks (`revisions.masks`, `encoding: "crops"`),
 structure details (`revisions.workspace.cst` → `cst.get`), beams (`revisions.beams` → `view.beams`
-with the plan form's draft), and the shown quantity plus every full quantity
-(`revisions.volumes[key]`, also the `"<result>/<key>"` keys of snapshots and imported doses;
-snapshot keys sharing a revision reuse the held array). After a result
-change the shown quantity is reset to `results.default` (Qt ambiguity 6). Without `revisions`
+with the plan form's draft), and the shown quantity (`revisions.volumes[key]`, also the
+`"<result>/<key>"` keys of snapshots and imported doses; snapshot keys sharing a revision reuse
+the held array). After a result change the shown quantity is reset to `results.default` (Qt
+ambiguity 6).
+
+Quantities travel on the grid they are stored on (`view.volume {grid: "stored"}`, amendment 38):
+for a plan result that is the dose grid, a cube with a fraction of the CT voxels (1/8 for a dose
+grid with twice the CT spacing per axis, about 1/9 for 3 mm dose voxels on a CT of 1 x 1 x 3 mm)
+instead of a CT-grid cube per quantity. Only the
+shown quantity is fetched with the sync; any other (a full quantity or a beam / scenario
+component) when it is selected: `selectQuantity` sets `loadingQuantity` (the selector shows
+"Loading ...", the shown quantity stays until the new one is there), the last of several quick
+selections wins. `Volume.grid` is the geometry of the held array, so a quantity may have another
+grid than `ct`; the renderer maps it onto the CT voxels (`docs/renderer.md`). The store holds at
+most `MAX_HELD_QUANTITIES` (8) quantities, the shown one and the most recently shown others;
+evicted ones are fetched again when they are shown. A stored grid the renderer cannot map (another
+direction than the CT) is requested again on the CT grid (`grid: "ct"`), and the gamma tab
+requests CT-grid volumes for its difference map. Without `revisions`
 (v0 backend) the caller's hint decides, as before (`run(..., "data" | "result")`). Other packages
 call `syncViews` / `scheduleViewSync` / `selectQuantity` / `setDraftBeams` /
 `registerBeamEditor`; the plan form registers the beam editor and reports its draft angles.
@@ -197,6 +213,9 @@ runtimes: `?runtime=native` flips the mock to a native runtime), `src/store/ioAc
   format and file name (stand-in for QFileDialog); formats come from `capabilities.formats.export`
   (unavailable ones are listed disabled with their reason). Plan and workspace saves resolve pending
   plan edits first (`store/pendingChanges.ts`: editors register with `registerPendingSource`).
+  Save Result has the checkbox "Export doses on the dose grid" (`dose_grid` of `export.save`); the
+  texts and rules of the dose grid options of the import and export dialogs are in
+  `components/io/doseGridOptions.ts` (v1 amendment 39).
 - **Loading** uses a file chooser (`pickFile`, needs the user gesture, so the first call of a flow is
   the chooser). No drag and drop: the Qt GUI has none.
 - **Warnings after a run**: `log` events with `report: true` (the backend's `WarningReport`s, what

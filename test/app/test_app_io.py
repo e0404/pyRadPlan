@@ -187,6 +187,10 @@ def _dose_array(session, key="physical_dose", result="current"):
     return sitk.GetArrayFromImage(session.workspace.results[result][key].values)
 
 
+def _ct_dose_array(session, key="physical_dose", result="current"):
+    return sitk.GetArrayFromImage(session.workspace.results[result].ct_quantity(key).values)
+
+
 def test_result_npz_round_trip(pipeline, client):
     source_client, source = pipeline
     result, data = _save(source_client, {"object": "result", "format": "npz"})
@@ -208,9 +212,11 @@ def test_result_mat_holds_every_selected_quantity_in_result_gui(pipeline, tmp_pa
     path = tmp_path / result["filename"]
     path.write_bytes(data)
     gui = _matfile.load(path)["resultGUI"]
-    expected = np.transpose(_dose_array(source), (1, 2, 0))
+    expected = np.transpose(_ct_dose_array(source), (1, 2, 0))
     np.testing.assert_allclose(gui["physicalDose"], expected)
-    beam = sitk.GetArrayFromImage(source.workspace.result.beam.physical_dose[0].values)
+    beam = sitk.GetArrayFromImage(
+        source.workspace.result.ct_quantity("physical_dose", beam=0).values
+    )
     np.testing.assert_allclose(gui["physical_dose_beam_0"], np.transpose(beam, (1, 2, 0)))
 
 

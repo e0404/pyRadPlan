@@ -125,8 +125,9 @@ raise.
 Grid information
 ~~~~~~~~~~~~~~~~
 
-Dose is typically computed on a coarser *dose grid* (for speed) and then interpolated back to
-the *CT grid* for display:
+Dose is typically computed on a coarser *dose grid* (for speed). Plan results keep their
+quantities on this dose grid by default and compute the values on the *CT grid* where they
+are needed (display, comparison with the structures of the CT, export to matRad):
 
 .. list-table::
    :header-rows: 1
@@ -143,17 +144,127 @@ the *CT grid* for display:
    * - ``total_num_of_bixels``
      - Number of beamlets (= columns of the dose matrix).
 
-Reconstructing dose on the CT grid
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. _result_grids:
+
+Result grids
+~~~~~~~~~~~~
+
+A plan result (:class:`~pyRadPlan.result.PlanResult`) stores all its quantities on one grid.
+Which one is a global setting, ``result_grid`` (``pyRadPlan.settings.result_grid``,
+environment variable ``PYRADPLAN_RESULT_GRID``), read when a result is created from a dose
+influence matrix, i.e. by the forward dose calculation, the optimization and the sequencing:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - ``result_grid``
+     - Stored quantities
+   * - ``"dose_grid"`` (default)
+     - On the dose grid. A result of 27 scenarios of 7 quantities on a 512 x 512 x 116 CT needs
+       23 GB on the CT grid and 1.6 GB on a 3 mm dose grid. CT-grid values are computed on
+       demand.
+   * - ``"ct_grid"``
+     - Resampled onto the CT grid when the result is created, as pyRadPlan did before the
+       default changed.
+   * - ``"both"``
+     - Both: the stored quantities on the dose grid and a copy on the CT grid
+       (``result.ct_quantities``, ``ct_beam_quantities``, ``ct_scenario_quantities``).
+
+``result.grid`` is the grid of the stored quantities, ``result.ct_grid`` the grid of the CT the
+result belongs to (``None`` for results of unknown origin, whose quantities are then taken to lie
+on the CT grid) and ``result.is_on_ct_grid`` tells whether they are the same. Whatever the
+setting, :meth:`~pyRadPlan.result.PlanResult.ct_quantity` returns any quantity, per-beam or
+per-scenario entry on the CT grid, interpolating linearly from the stored grid (zero outside it)
+where necessary; the interpolated cubes are cached on the result, within a memory limit.
 
 .. code-block:: python
 
-    # Compute dose for optimized fluence and resample to CT grid
-    result = dij.compute_result_ct_grid(fluence)
-    physical_dose_ct = result.physical_dose.values  # SimpleITK image on the CT grid
+    # Dose of the optimized fluence on the dose grid (default) ...
+    result = dij.compute_result(fluence)
+    dose = result.physical_dose.values          # SimpleITK image on result.grid
+
+    # ... and on the CT grid, for display or comparison with the CT
+    dose_ct = result.ct_quantity("physical_dose").values
+
+    # Explicitly for one result, independent of the setting
+    result = dij.compute_result(fluence, grid="ct_grid")
+
+    # The same result with every quantity on the CT grid
+    result_ct = result.to_grid()
 
     # Inspect which quantities are available
     print(dij.quantities)   # e.g. ['physical_dose', 'alpha_dose', 'sqrt_beta_dose']
+
+:meth:`~pyRadPlan.dij.Dij.compute_result_dose_grid` and
+:meth:`~pyRadPlan.dij.Dij.compute_result_ct_grid` always store on the dose grid and the CT grid,
+respectively.
+
+.. _adapt_scripts_to_dose_grid_results:
+
+.. admonition:: Adapting scripts to results on the dose grid
+
+   Up to version 0.10, results held their quantities on the CT grid. A script that combines
+   ``result.physical_dose`` with something on the CT grid has to be adapted. Most such scripts
+   stop with a shape or index error, but **CT indices that happen to fit into the smaller dose
+   grid silently read other voxels**, so check every place that indexes a result.
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 40 60
+
+      * - The script ...
+        - Use
+      * - indexes the dose with ``voi.mask`` or CT indices (``ct.size``)
+        - ``result.ct_quantity("physical_dose").values``
+      * - computes a single quality indicator with ``voi.mask``
+        - ``Mean.compute_from(quantity=result.ct_quantity("physical_dose"), mask=voi.mask)``
+      * - plots the difference of two doses as an array
+        - the difference of the images,
+          ``result_a.physical_dose.values - result_b.physical_dose.values``, which keeps its grid
+      * - should run unchanged
+        - ``PYRADPLAN_RESULT_GRID=ct_grid`` or ``settings.result_grid = "ct_grid"``
+
+   ``DVHCollection.from_structure_set``, ``QICollection.from_structure_set``, ``plot_slice`` and
+   the viewers handle both grids themselves.
+
+Plan analysis follows the grid of the quantity. :meth:`pyRadPlan.analysis.DVHCollection.from_structure_set`
+and :meth:`pyRadPlan.analysis.QICollection.from_structure_set` resample the *full* structures
+(not the overlap-cut ones of the optimization) onto the dose grid with nearest neighbor
+(:meth:`~pyRadPlan.cst.StructureSet.on_grid`), so the dose is not interpolated, or, with
+``grid="ct"``, interpolate the dose onto the CT grid and use the structures as they are. The
+difference between the two is the discretization error of the dose grid.
+:func:`~pyRadPlan.visualization.plot_slice` interpolates an overlay on another grid onto the
+CT grid, and the matRad export writes the cubes on the CT grid, as matRad expects them.
+
+Exports follow the stored grid as well: the DICOM RTDOSE, NIfTI, NRRD, MetaImage and NumPy
+exporters write the doses of a result on the grid they are stored on (``grid="dose"``, the
+default; DICOM crops them to the box that holds dose), or with ``grid="ct"`` on the CT grid
+(``ct_quantity``), and the Export and Save Result dialogs offer *Export doses on the dose grid*,
+ticked by default. A result stored on the CT grid, or whose CT grid is unknown, is written as it
+is either way, and the matRad export always writes the CT grid.
+
+.. code-block:: python
+
+    from pyRadPlan import save_data
+
+    save_data(file_name="dose.nii.gz", result=result)                              # dose grid
+    save_data(file_name="dose.nii.gz", result=result, exporter_options={"grid": "ct"})
+    save_data(file_name="dicom_out", format="dcm", ct=ct, result=result)           # RTDOSE on the dose grid
+
+Imported doses can stay on their own grid as well (``grid="own"`` of the importers, *Keep dose on
+its own grid* in the import dialogs) and then are results with ``ct_grid`` set to the CT grid.
+The dose grid of the plan can take the grid of an imported dose, so that a recalculation lands on
+the same voxels and the two can be compared voxel by voxel; see :doc:`patient_data`
+(*Importing doses*). Dose engines accept a full :class:`~pyRadPlan.core.Grid` as
+``pln.prop_dose_calc["dose_grid"]`` (instead of ``{"resolution": ...}``) and calculate on exactly
+that grid.
+
+The desktop GUI follows the same rule. The viewer interpolates the shown quantity onto the CT grid
+(only the one on screen is converted), and *Dose grid* in its visualization options shows
+the stored dose-grid values as blocks instead. The plan analysis window computes DVHs and quality
+indicators on the CT grid, or on the dose grid with *Dose grid*. *Result grid* in
+*Settings > Preferences > General* sets ``result_grid`` for the next start.
 
 Dose engines
 ------------
