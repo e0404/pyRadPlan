@@ -281,6 +281,15 @@ one line:
      - Description
    * - ``"SVDPB"``
      - SVD-accelerated pencil beam (photons). Improved lateral scatter modelling.
+   * - ``"CCC"``
+     - Collapsed cone convolution/superposition (photons, Ahnesjo 1989), ported from matRad.
+       Transports the TERMA of each bixel with a polyenergetic water kernel scaled by the
+       electron density, so it models heterogeneities better than the pencil beam (see
+       :ref:`concept_ccc_kernel`). The absolute dose is normalized to the SVD pencil beam depth
+       dose of the machine. TERMA and transport use Array API operations only and run on the
+       configured array backend (NumPy, CuPy, PyTorch; with JAX they run in NumPy on the
+       host); forward calculations transport each beam once (``beam_forward``). Field shape beamlets (e.g. sequenced plans) are
+       supported: the mask convolved with the penumbra gives the lateral TERMA fluence.
    * - ``"HongPB"``
      - Hong's particle pencil-beam model. Reference implementation for protons/ions.
    * - ``"FRED"``
@@ -362,6 +371,49 @@ seeds the random sequence; the same seed reproduces the same matrix.
 A sampled matrix is a random realisation: single entries in the tail differ from the exact
 dose, and two seeds give two different matrices. Quantities derived from the dose (LET,
 biological quantities, range scenarios) use the same samples and weights.
+
+.. _concept_ccc_kernel:
+
+Collapsed cone kernel and energy spectrum
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The ``"CCC"`` engine builds its kernel for each beam energy from two inputs: a database of
+monoenergetic energy deposition kernels in water and the photon energy spectrum of the beam.
+The database shipped with pyRadPlan (``data/kernels/photons_collapsedCone_kernelDatabase_water.mat``,
+:func:`~pyRadPlan.machines.photons.load_kernel_database`) holds kernels for 18 energies between
+0.1 and 25 MeV computed with EGSnrc/EDKnrc, and the mass attenuation coefficients of water. The
+kernels are combined with the fraction of the TERMA that each spectral bin carries
+(:func:`~pyRadPlan.machines.photons.combine_collapsed_cone_kernels`) and the polyenergetic
+kernel is fitted per polar bin
+(:func:`~pyRadPlan.machines.photons.get_collapsed_cone_kernel`), starting at half the smallest
+voxel size of the dose grid. The fit is cached, so repeated dose calculations do not repeat it.
+
+The spectrum is that of the machine for the beam energy
+(:attr:`~pyRadPlan.machines.PhotonLINAC.energy_spectra`, read from ``data.energySpectrum`` of a
+matRad machine file; the Generic machine carries the 6 MV spectrum of Mohan et al.,
+Med. Phys. 12, 592 (1985)), unless the plan gives one in ``energy_spectrum``, as a dictionary
+with the bin energies ``energy`` in MeV and the relative ``fluence``, or as the path of an
+EGSnrc spectrum file (:func:`pyRadPlan.io.read_egsnrc_spectrum`). Without a spectrum the engine
+refuses the calculation. A warning reports spectra with more than 1 % of their TERMA outside of
+the energy range of the database.
+
+The kernel and the cones are configured in ``kernel_settings``; fields that are not given keep
+their default and unknown fields are ignored with a warning:
+
+.. code-block:: python
+
+    pln.prop_dose_calc = {
+        "engine": "CCC",
+        "kernel_settings": {
+            "num_polar_angles": 12,        # divides the 48 cones of the database
+            "num_azimuthal_angles": 8,
+            "num_scatter_exponentials": 1,
+            "scatter_fit_radius": 200.0,   # mm
+            "tilt": "beam",                # or "ray"
+            "database": None,              # or the path of another database
+        },
+        "energy_spectrum": None,           # or {"energy": [...], "fluence": [...]}
+    }
 
 Primary photon fluence in bixel-based calculation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -12,6 +12,7 @@ from pydantic import (
 )
 
 from pyRadPlan.machines.base import ExternalBeamMachine, MLC
+from ._energy_spectrum import PhotonEnergySpectrum
 from ._svd_kernel import PhotonSVDKernel
 
 
@@ -29,6 +30,10 @@ class PhotonLINAC(ExternalBeamMachine):
         The source-to-collimator distance of the machine
     pb_kernels : dict[float, PhotonSVDKernel]
         Pencil-beam kernels for the machine
+    energy_spectra : dict[float, PhotonEnergySpectrum], optional
+        Photon energy spectra of the machine by energy [MV], from the ``energySpectrum`` of a
+        matRad machine file (bin energies [MeV] and relative fluence). They weight the
+        monoenergetic kernels of the collapsed cone engine.
     of : np.ndarray
         Output factor data
     tpr : np.ndarray
@@ -56,6 +61,9 @@ class PhotonLINAC(ExternalBeamMachine):
     # Optionally we can have pencil-beam kernels
     pb_kernels: Optional[dict[float, PhotonSVDKernel]] = None
 
+    # Photon energy spectra by machine energy
+    energy_spectra: Optional[dict[float, PhotonEnergySpectrum]] = None
+
     # Commissioning data
     of: Optional[NDArray] = Field(default=None, description="Output Factor")
     tpr: Optional[NDArray] = Field(default=None, description="Tissue-to-phantom-Ratio")
@@ -74,6 +82,13 @@ class PhotonLINAC(ExternalBeamMachine):
         super(PhotonLINAC, cls)._parse_tabulated_energy_data_from_mat(
             tabulated_energy_data, returned_data
         )
+
+        # parse the energy spectrum, which belongs to the (single) energy of the file
+        spectrum = tabulated_energy_data.pop("energySpectrum", None)
+        if spectrum is not None:
+            if returned_data["energies"].size != 1:
+                raise ValueError("An energy spectrum needs a machine file with a single energy.")
+            returned_data["energy_spectra"] = {float(returned_data["energies"][0]): spectrum}
 
         # parse kernel
         # returned_data["scd"] = tabulated_energy_data.get("scd", 0.0)
@@ -165,3 +180,22 @@ class PhotonLINAC(ExternalBeamMachine):
         if self.pb_kernels is None:
             raise ValueError("No pencil beam kernels available for this machine.")
         return self.pb_kernels[energy]
+
+    def get_energy_spectrum(self, energy: float) -> Optional[PhotonEnergySpectrum]:
+        """Get the photon energy spectrum for a specific energy value.
+
+        Parameters
+        ----------
+        energy : float
+            Energy value to search for
+
+        Returns
+        -------
+        PhotonEnergySpectrum or None
+            The spectrum of the machine energy matching ``energy``, ``None`` if the machine
+            has no spectrum for it
+        """
+        for key, spectrum in (self.energy_spectra or {}).items():
+            if np.isclose(key, energy, rtol=0.0, atol=1e-6):
+                return spectrum
+        return None

@@ -7,10 +7,20 @@ dose.engines
     :toctree: generated/dose/engines/
 
     PhotonPencilBeamSVDEngine
+    PhotonCollapsedConeEngine
     ParticleHongPencilBeamEngine
     ParticleFredMCEngine
     ParticleTOPASMCEngine
     AIBeamletEngine
+
+
+Engine Settings
+---------------
+
+.. autosummary::
+    :toctree: generated/dose/engines/
+
+    CollapsedConeKernelSettings
 
 
 Base Classes
