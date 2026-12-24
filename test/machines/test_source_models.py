@@ -918,3 +918,24 @@ def test_tacke_fluence_next_to_table_plane_needs_little_memory(offset):
     assert peak < 100e6
     # The trapezoidal rule with 10 nodes per sigma is off by 1 / 1200 on the axis.
     np.testing.assert_allclose(fluence, np.interp(x, [0, 200], [1, 0]), atol=1e-3)
+
+
+@pytest.mark.parametrize("fluence_type", ["photon", "dose"])
+def test_tacke_spectrum_checks_off_axis_angle(context, fluence_type):
+    model = TackeSourceModel(
+        focal_spot_fwhm=1,
+        fluence_plane_distance=1000,
+        fluence_radius=[0, 200],
+        fluence=[1, 0],
+        fluence_type=fluence_type,
+    )
+    bound = model.bind(context)
+    for angle in (-5, np.nan, [0, 5], "central"):
+        with pytest.raises(ValueError, match="off-axis angle must be a scalar >= 0"):
+            bound.get_binned_spectrum(angle)
+    assert bound.get_binned_spectrum(5).off_axis_angle == 5
+    assert bound.get_binned_spectrum(None).off_axis_angle == 0
+    reference = bound.get_binned_spectrum("reference")
+    np.testing.assert_array_equal(
+        reference.fluence, bound.get_spectrum().get_binned_spectrum("reference").fluence
+    )

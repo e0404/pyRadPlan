@@ -7,6 +7,7 @@ from numpydantic import NDArray, Shape
 from pydantic import Field, field_validator, model_validator
 
 from ..spectra import BinnedSpectrum, FluenceSpectrum
+from ..spectra._base import check_off_axis_angle
 from .._common import as_scalar, as_vector, is_empty
 from ._base import (
     BoundSourceModel,
@@ -253,14 +254,13 @@ class BoundTackeSourceModel(BoundSourceModel):
 
         For ``fluence_type="dose"`` the reference spectrum at every angle.
         """
-        if off_axis_angle is None:
-            off_axis_angle = 0.0
+        angle = check_off_axis_angle(off_axis_angle)
         if self.model.fluence_type != "dose":
-            return super().get_binned_spectrum(off_axis_angle, energy_edges)
+            return super().get_binned_spectrum(angle, energy_edges)
         spectrum = self.get_spectrum().get_binned_spectrum("reference", energy_edges)
-        if isinstance(off_axis_angle, str):
+        if angle == "reference":
             return spectrum
-        return spectrum.model_copy(update={"off_axis_angle": float(off_axis_angle)})
+        return spectrum.model_copy(update={"off_axis_angle": angle})
 
     def get_edge_penumbra_fwhm(self, collimator_planes: Any, distance: float) -> np.ndarray:
         """

@@ -39,6 +39,20 @@ def subdivide_bins(energy_edges: np.ndarray, max_width: float) -> tuple[np.ndarr
     return np.append(piece_edges, energy_edges[-1]), piece_bin
 
 
+def check_off_axis_angle(angle: Any) -> Union[float, Literal["reference"]]:
+    """Off-axis angle [deg] as float, 0 for None, or ``"reference"``; raises if invalid."""
+    if angle is None:
+        return 0.0
+    if isinstance(angle, str):
+        if angle == "reference":
+            return "reference"
+        angle = -1.0  # any other string is rejected below
+    angle = np.asarray(angle)
+    if angle.size != 1 or not np.isfinite(angle).all() or np.any(angle < 0):
+        raise ValueError("The off-axis angle must be a scalar >= 0 [deg] or 'reference'.")
+    return float(angle.reshape(()))
+
+
 class BinnedSpectrum(PyRadPlanBaseModel):
     """
     A fluence spectrum evaluated on energy bins.
@@ -245,16 +259,9 @@ class FluenceSpectrum(MachineDataModel, ABC):
         -------
         BinnedSpectrum
         """
-        if off_axis_angle is None:
-            off_axis_angle = 0.0
-        if isinstance(off_axis_angle, str):
-            if off_axis_angle == "reference":
-                return self.get_reference_spectrum(energy_edges)
-            off_axis_angle = -1.0  # any other string is rejected below
-        angle = np.asarray(off_axis_angle)
-        if angle.size != 1 or not np.isfinite(angle).all() or np.any(angle < 0):
-            raise ValueError("The off-axis angle must be a scalar >= 0 [deg] or 'reference'.")
-        angle = float(angle.reshape(()))
+        angle = check_off_axis_angle(off_axis_angle)
+        if angle == "reference":
+            return self.get_reference_spectrum(energy_edges)
         energy_edges = self._check_energy_edges(energy_edges)
         if self._is_derived_central_axis():
             return self._derived_central_axis().get_binned_spectrum(angle, energy_edges)
