@@ -65,7 +65,7 @@ pln.prop_opt = {"solver": "scipy"}
 pln.prop_seq = {
     "run_sequencing": True,  # False if you want to skip the sequencing step
     "num_of_levels": 7,
-    "sequencer": "xia",  # currently implemented: "xia" and "siochi"
+    "sequencer": "xia",  # "xia", "siochi" or "engel"
     "mode": "reducing_levels",  # parameter for "xia" sequencer.
 }
 
@@ -102,26 +102,26 @@ result = fluence_optimization(ct, cst, stf, dij, pln)
 result_sequenced = run_sequencing(deepcopy(result), pln, stf, dij=dij)
 
 # %% [markdown]
-# Visualize the results. (There is no plotting module for the sequenced data yet) <br>
-# For plotting the individual doses, use the `plot_slice` function.
+# Visualize the results. The optimized dose stays in `physical_dose`; the dose the segments
+# deliver is `physical_dose_sequenced`.
 # %%
 
 # Choose a slice to visualize
 view_slice = int(np.round(ct.size[2] / 2))
 
-# Lets first visualize the original dose
+# Lets first visualize the delivered dose
 plot_slice(
     ct=ct,
     cst=cst,
-    overlay=result_sequenced.physical_dose.values,
+    overlay=result_sequenced.physical_dose_sequenced.values,
     view_slice=view_slice,
     plane="axial",
     overlay_unit="Gy",
 )
 # %%
-# And just out of curiosity, the difference between the original and sequenced dose
+# And just out of curiosity, the difference between the optimized and the sequenced dose
 # (as images, which keep the position of the dose grid in the CT)
-diff = result.physical_dose.values - result_sequenced.physical_dose.values
+diff = result.physical_dose.values - result_sequenced.physical_dose_sequenced.values
 plot_slice(
     ct=ct,
     cst=cst,
