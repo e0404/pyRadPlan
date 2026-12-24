@@ -528,10 +528,17 @@ class DVHCollection(PyRadPlanBaseModel):
 
         Returns
         -------
-            DVHCollection: Collection of DVH curves for all structures
+            DVHCollection: Collection of DVH curves for all structures with voxels on the grid;
+            the others are left out with a warning
         """
         cst, dose = structures_and_quantity_on_grid(cst, dose, grid)
-        dvhs = [DVH.compute(quantity=dose, mask=voi.mask, name=voi.name) for voi in cst.vois]
+        dvhs = []
+        for voi in cst.vois:
+            # Outside a cropped dose grid, or too small for its voxels
+            if not sitk.GetArrayViewFromImage(voi.mask).any():
+                logger.warning("No DVH for %s: it has no voxels on the grid.", voi.name)
+                continue
+            dvhs.append(DVH.compute(quantity=dose, mask=voi.mask, name=voi.name))
         return cls(dvhs=dvhs)
 
     def to_rows(
