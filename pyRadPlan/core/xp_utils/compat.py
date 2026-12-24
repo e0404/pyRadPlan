@@ -267,7 +267,7 @@ def _get_torch_interp1d(xp):
     return fn
 
 
-def interp1d(
+def interp1d(  # noqa: PLR0912 - dispatches on backend and input type
     xq: Array,
     x: Array,
     y: Union[Array, Sequence[Array], dict[Any, Array]],

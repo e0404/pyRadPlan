@@ -122,7 +122,9 @@ def _is_torch_sparse_tensor(arr: Any) -> bool:
     }
 
 
-def _parse_device_to_dlpack(device: Any) -> tuple[int, int] | None:
+def _parse_device_to_dlpack(  # noqa: PLR0911 - one return per device notation
+    device: Any,
+) -> tuple[int, int] | None:
     """Parse a device specification to a DLPack device tuple.
 
     None means that no explicit target device was requested.
@@ -764,7 +766,7 @@ def from_numpy(xp: ArrayNamespace, arr: np.ndarray, *, device: Any = None) -> Ar
     )
 
 
-def to_namespace(
+def to_namespace(  # noqa: PLR0912 - dispatches on source and target backend
     xp_new: Union[ArrayNamespace, str],
     arr: Array,
     *,

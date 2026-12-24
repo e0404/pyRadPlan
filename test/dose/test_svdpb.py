@@ -579,20 +579,27 @@ def test_dij_sampling_keeps_total_dose(test_data_photons):
     assert sampled.sum() == pytest.approx(full.sum(), rel=1.5e-3)
 
 
-def test_closed_field_gives_no_dose():
-    """Sequencing emits a closed segment for a beam without fluence."""
+def test_closed_field_gives_leakage_dose_only():
     from pyRadPlan import load_tg119
 
     ct, cst = load_tg119()
-    pln = PhotonPlan(machine="Generic")
-    pln.prop_stf = {
-        "gantry_angles": [0.0],
-        "couch_angles": [0.0],
-        "generator": "photonSingleBixel",
-        "beam_sequences": [BeamSequence.from_shapes([_mlc(0.0)], [0.0])],
-        "resolution": 2.0,
-        "energy": 6.0,
-    }
-    pln.prop_dose_calc["dose_grid"] = {"resolution": [10.0, 10.0, 10.0]}
-    dose = calc_dose_forward(ct, cst, generate_stf(ct, cst, pln), pln).physical_dose.values
-    assert not sitk.GetArrayFromImage(dose).any()
+
+    def dose(leakage: float) -> np.ndarray:
+        mlc = _mlc(0.0).model_copy(update={"leaf_leakage": leakage})
+        pln = PhotonPlan(machine="Generic")
+        pln.prop_stf = {
+            "gantry_angles": [0.0],
+            "couch_angles": [0.0],
+            "generator": "photonSingleBixel",
+            "beam_sequences": [BeamSequence.from_shapes([mlc], [1.0])],
+            "resolution": 2.0,
+            "energy": 6.0,
+        }
+        pln.prop_dose_calc["dose_grid"] = {"resolution": [10.0, 10.0, 10.0]}
+        result = calc_dose_forward(ct, cst, generate_stf(ct, cst, pln), pln)
+        return sitk.GetArrayFromImage(result.physical_dose.values)
+
+    assert not dose(0.0).any()
+    transmitted = dose(1.0)
+    assert transmitted.max() > 0
+    np.testing.assert_allclose(dose(0.02), 0.02 * transmitted, rtol=1e-4, atol=1e-6)

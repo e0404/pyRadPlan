@@ -213,7 +213,7 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
             return 0.0
         return float(2 * max(np.abs(grid[rows]).max(), np.abs(grid[cols]).max()))
 
-    def _init_beam(self, beam_info, ct, cst, stf, i):  # noqa: PLR0915
+    def _init_beam(self, beam_info, ct, cst, stf, i):  # noqa: PLR0912, PLR0915
         """
         Initialize a beam for pencil beam dose calculation.
 
