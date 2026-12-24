@@ -26,7 +26,7 @@ import tempfile
 import warnings
 import zipfile
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 import numpy as np
 
@@ -1901,6 +1901,20 @@ def _safe_name(name: str) -> str:
     return re.sub(r"[^\w.-]+", "_", name).strip("._") or "export"
 
 
+def unique_stems(stems: Iterable[str]) -> list[str]:
+    """Return the file name stems with repeated ones numbered (``a_2``), ignoring case."""
+    taken: set[str] = set()
+    unique = []
+    for base in stems:
+        stem, i = base, 2
+        while stem.lower() in taken:
+            stem = f"{base}_{i}"
+            i += 1
+        taken.add(stem.lower())
+        unique.append(stem)
+    return unique
+
+
 def image_keys(results: Any) -> list[str]:
     """Keys of the quantities that can be saved as images.
 
@@ -2053,8 +2067,14 @@ def matrad_field(key: str) -> str:
     return f"{field}_{_safe_name(tag)}" if tag else field
 
 
-def _result_folder(target: str, tag: str, active_name: Optional[str]) -> str:
-    return os.path.join(target, _safe_name(tag or active_name or "active"))
+def _result_folders(
+    target: str, tags: Sequence[str], active_name: Optional[str]
+) -> dict[str, str]:
+    """Return the DICOM folder of each result: *target*, or a subfolder each for several."""
+    if len(tags) == 1:
+        return {tags[0]: target}
+    stems = unique_stems(_safe_name(tag or active_name or "active") for tag in tags)
+    return {tag: os.path.join(target, stem) for tag, stem in zip(tags, stems)}
 
 
 def _write_result_dicom(  # noqa: PLR0913 - the export context
@@ -2078,12 +2098,12 @@ def _write_result_dicom(  # noqa: PLR0913 - the export context
     for key, image in images.items():
         tag, quantity = split_result_key(key)
         groups.setdefault(tag, {})[quantity] = image
+    folders = _result_folders(target, list(groups), active_name)
     for tag, doses in groups.items():
-        folder = target if len(groups) == 1 else _result_folder(target, tag, active_name)
         objects: dict[str, Any] = {"ct": ct, "result": validate_result(doses)}
         if not tag:
             objects.update(plan)
-        DicomExporter(folder, overwrite=overwrite).save(**objects)
+        DicomExporter(folders[tag], overwrite=overwrite).save(**objects)
     return [target]
 
 
@@ -2102,8 +2122,8 @@ def existing_dicom_files(
     folders = [target]
     if entry.object == "result":
         tags = list(dict.fromkeys(split_result_key(key)[0] for key in objects))
-        if len(tags) > 1:
-            folders = [_result_folder(target, tag, active_name) for tag in tags]
+        if tags:
+            folders = list(_result_folders(target, tags, active_name).values())
     return [path for folder in folders for path in find_dicom_files(folder)]
 
 
@@ -2123,12 +2143,13 @@ def _write_result(  # noqa: PLR0913 - the export context
 
         sitk = _sitk()
         result_gui = {}
-        for key, image in images.items():
+        fields = unique_stems(matrad_field(key) for key in images)
+        for field, image in zip(fields, images.values()):
             # matRad cubes carry no geometry and are read on the CT grid
             array = (
                 sitk.GetArrayFromImage(image) if ct is None else _quantity_on_ct_grid(image, ct)
             )
-            result_gui[matrad_field(key)] = np.transpose(array, (1, 2, 0))
+            result_gui[field] = np.transpose(array, (1, 2, 0))
         save_data(file_name=target, format="mat", resultGUI=result_gui)
         return [target]
     if entry.format == "dcm":
@@ -2139,11 +2160,11 @@ def _write_result(  # noqa: PLR0913 - the export context
     os.makedirs(target, exist_ok=True)
     return [
         save_data(
-            file_name=os.path.join(target, f"{_safe_name(key)}{entry.extension}"),
+            file_name=os.path.join(target, f"{stem}{entry.extension}"),
             format=entry.format,
             dose=image,
         )
-        for key, image in images.items()
+        for stem, image in zip(unique_stems(map(_safe_name, images)), images.values())
     ]
 
 

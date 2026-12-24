@@ -46,6 +46,7 @@ from ._io import (
     _zip_folder,
     module_missing,
     sitk_missing,
+    unique_stems,
 )
 from ._session import Operation, PreconditionError
 
@@ -385,17 +386,11 @@ def binary_files(
         files[os.path.join(folder, f"ct{ext}")] = data["ct"].cube_hu
     cst = data.get("cst")
     if cst is not None:
-        taken: set[str] = set()
-        for voi in cst.vois:
-            stem = base = _file_name(voi.name)
-            i = 2
-            while stem.lower() in taken:
-                stem = f"{base}_{i}"
-                i += 1
-            taken.add(stem.lower())
+        for stem, voi in zip(unique_stems(_file_name(voi.name) for voi in cst.vois), cst.vois):
             files[os.path.join(folder, BINARY_MASK_FOLDER, f"{stem}{ext}")] = voi.mask
-    for key, image in data.get("doses", {}).items():
-        files[os.path.join(folder, BINARY_DOSE_FOLDER, f"{_file_name(key)}{ext}")] = image
+    doses = data.get("doses", {})
+    for stem, image in zip(unique_stems(map(_file_name, doses)), doses.values()):
+        files[os.path.join(folder, BINARY_DOSE_FOLDER, f"{stem}{ext}")] = image
     return files
 
 
