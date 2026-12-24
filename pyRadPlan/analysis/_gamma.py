@@ -645,8 +645,10 @@ def gamma_index(  # noqa: PLR0912, PLR0913, PLR0915
         if evaluated_resolution is None
         else _grid_values("evaluated voxel resolution", evaluated_resolution, positive=True)
     )
-    ev_offset = _grid_values(
-        "evaluated grid offset", evaluated_offset or (0.0, 0.0, 0.0), positive=False
+    ev_offset = (
+        [0.0, 0.0, 0.0]
+        if evaluated_offset is None
+        else _grid_values("evaluated grid offset", evaluated_offset, positive=False)
     )
     same_grid = evaluated_resolution is None and evaluated_offset is None
     if same_grid and reference.shape != evaluated.shape:

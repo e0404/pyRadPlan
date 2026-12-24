@@ -148,6 +148,15 @@ def test_evaluated_dose_on_another_grid(ev_resolution, ev_offset):
     np.testing.assert_allclose(result.values(), 0.0, atol=1e-6)
 
 
+@pytest.mark.parametrize("offset", [(0.0, 0.0, 0.0), (0.0, 2.0, 0.0)])
+def test_offset_can_be_a_numpy_vector(gaussian, offset):
+    results = [
+        gamma_index(gaussian, gaussian, (2.0, 2.0, 2.0), evaluated_offset=o, interp_fraction=3)
+        for o in (offset, np.array(offset))
+    ]
+    np.testing.assert_array_equal(results[0].gamma, results[1].gamma)
+
+
 def test_grouped_and_pointwise_search_agree(gaussian, monkeypatch):
     ev = 1.02 * gaussian[::2, ::2, ::2]
     kwargs = {"evaluated_resolution": (4.0, 4.0, 4.0), "evaluated_offset": (0.0, 2.0, 0.0)}
