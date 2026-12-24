@@ -1979,6 +1979,15 @@ def _require(obj: Any, what: str) -> None:
         raise PreconditionError(f"No {what} to save", "no_data")
 
 
+def dicom_position_reason(ct: Any) -> Optional[str]:
+    """Why no RT plan can be exported for the patient position of *ct*, ``None`` if it can."""
+    info = getattr(ct, "dicom_info", None)
+    position = (getattr(info, "patient_position", None) or "HFS").upper()
+    if position == "HFS":
+        return None
+    return f"RT plans can only be exported for head first supine patients, not {position}"
+
+
 def _dicom_plan(ws: Any) -> dict[str, Any]:
     """Return the plan of the active result for a DICOM export: ``pln``, ``stf``, ``weights``.
 
@@ -1988,6 +1997,10 @@ def _dicom_plan(ws: Any) -> dict[str, Any]:
     plan = {"pln": ws.pln}
     stf = ws.stf
     if stf is None:
+        return plan
+    reason = dicom_position_reason(ws.ct)
+    if reason is not None:
+        warnings.warn(f"{reason}; the DICOM export leaves out the RT plan.", stacklevel=3)
         return plan
     weights = ws.result.fluence if ws.result is not None else None
     if weights is not None and np.size(weights) != stf.total_number_of_bixels:

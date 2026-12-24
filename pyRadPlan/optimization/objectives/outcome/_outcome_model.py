@@ -1,15 +1,15 @@
 """Outcome objective backed by a differentiable torch model from the model hub."""
 
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, ClassVar, Literal, Optional
 
 import array_api_compat
-from pydantic import Field, model_validator
+from pydantic import Field
 
 from pyRadPlan.core import xp_utils
 from pyRadPlan.ai.modelhub import load_model
 
-from ._outcome import OutcomeObjective
+from ._outcome import PRELOADED, OutcomeObjective
 
 
 def _torch():
@@ -37,6 +37,7 @@ class OutcomeModel(OutcomeObjective):
     """
 
     name: Literal["Outcome Model"] = "Outcome Model"
+    _loaded_field: ClassVar[Optional[str]] = "preprocessor"
 
     model: str = Field(description="Model name, local directory, or preloaded objects.")
     device: Optional[str] = Field(
@@ -50,28 +51,16 @@ class OutcomeModel(OutcomeObjective):
 
     model_config = {"arbitrary_types_allowed": True}
 
-    @model_validator(mode="before")
     @classmethod
-    def _load(cls, data: Any) -> Any:
-        """Load model and preprocessor."""
-        if not isinstance(data, dict) or data.get("preprocessor") is not None:
-            return data
-
-        spec = data.get("model")
-        if spec is None:
-            return data
-
-        data = dict(data)
+    def _load_handles(cls, data: dict) -> dict:
+        spec = data["model"]
         try:
             nn_model, preprocessor = cls._resolve_model(spec, data.get("device"))
         except (OSError, ValueError) as exc:  # pydantic reports a ValueError as invalid input
             raise ValueError(f"Cannot load outcome model {spec!r}: {exc}") from exc
         nn_model.requires_grad_(False)
-        if not isinstance(spec, str):
-            data["model"] = "<preloaded>"
-        data["nn_model"] = nn_model
-        data["preprocessor"] = preprocessor
-        return data
+        handles = {"nn_model": nn_model, "preprocessor": preprocessor}
+        return handles if isinstance(spec, str) else {"model": PRELOADED, **handles}
 
     @staticmethod
     def _resolve_model(spec: Any, device: Optional[str] = None) -> tuple[Any, Any]:

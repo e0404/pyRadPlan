@@ -243,11 +243,11 @@ class PhotonSequencer(Sequencer):
         min_stack, max_stack = stack_ray_pos.min(), stack_ray_pos.max()
 
         bixel_width = beam.bixel_width
-        dim_of_fluence_mx_travel = int((max_travel - min_travel) / bixel_width + 1)
-        dim_of_fluence_mx_stack = int((max_stack - min_stack) / bixel_width + 1)
+        dim_of_fluence_mx_travel = round((max_travel - min_travel) / bixel_width) + 1
+        dim_of_fluence_mx_stack = round((max_stack - min_stack) / bixel_width) + 1
 
-        travel_ind_pos = ((travel_ray_pos - min_travel) / bixel_width).astype(int)
-        stack_ind_pos = ((stack_ray_pos - min_stack) / bixel_width).astype(int)
+        travel_ind_pos = np.rint((travel_ray_pos - min_travel) / bixel_width).astype(int)
+        stack_ind_pos = np.rint((stack_ray_pos - min_stack) / bixel_width).astype(int)
         indices = stack_ind_pos * dim_of_fluence_mx_travel + travel_ind_pos
 
         # Bixel indices identify physical dij columns 1:1 and must stay at native

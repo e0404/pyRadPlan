@@ -19,8 +19,10 @@ from pyRadPlan.app._export import (
     selection_defaults,
 )
 from pyRadPlan.cst import validate_cst
+from pyRadPlan.ct._dicom_info import DicomInfo
 from pyRadPlan.app._io import (
     EXPORT_FORMATS,
+    _dicom_plan,
     _result_folders,
     _write_result,
     binary_folder_files,
@@ -663,3 +665,17 @@ def test_bundle_through_the_protocol(pipeline):
     assert response["result"]["filename"] == "workspace.h5"
     response = client.call("export.bundle", {"kind": "binary", "parts": []})
     assert response["error"]["code"] == "no_data"
+
+
+def test_rt_plan_is_left_out_for_other_patient_positions(pipeline, tmp_path, monkeypatch):
+    _, session = pipeline
+    ct = session.workspace.ct
+    info = (ct.dicom_info or DicomInfo()).model_copy(update={"patient_position": "HFP"})
+    monkeypatch.setitem(ct.__dict__, "dicom_info", info)
+
+    plan = next(p for p in _kind(session, "dicom")["parts"] if p["id"] == "plan")
+    assert not plan["available"] and "HFP" in plan["reason"]
+    target, _ = _export(session, tmp_path, selection_defaults(_kind(session, "dicom")))
+    assert not (target / "RTPLAN.dcm").exists()
+    with pytest.warns(UserWarning, match="leaves out the RT plan"):
+        assert "stf" not in _dicom_plan(session.workspace)

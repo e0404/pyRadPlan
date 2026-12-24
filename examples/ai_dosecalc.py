@@ -126,7 +126,7 @@ cst.vois[2].objectives = [
     SquaredOverdosing(priority=10.0, d_max=2.0),
 ]  # BODY
 
-# Optimize the fluence; the result holds the dose on the CT grid
+# Optimize the fluence; the result holds the dose on the dose grid
 result = fluence_optimization(ct, cst, stf, dij, pln)
 
 # %% [markdown]

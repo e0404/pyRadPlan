@@ -275,6 +275,7 @@ class PhotonPencilBeamSVDEngine(PencilBeamEngineAbstract):
 
         field_limit = np.ceil(field_width / (2 * self.int_conv_resolution))
         if field_based_dose_calc:
+            field_limit = max(field_limit, 1)  # a closed field still needs a grid
             field_grid = self.int_conv_resolution * np.arange(-field_limit, field_limit + 1)
         else:
             # Keeps the bixel centered on its ray for any number of pixels

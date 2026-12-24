@@ -105,7 +105,7 @@ def test_load_ai_env_reads_user_env_file(tmp_path, monkeypatch):
         ("gpt-4o", "OPENAI_API_KEY"),
         ("openai:gpt-custom", "OPENAI_API_KEY"),
         ("gemini-custom", "GEMINI_API_KEY"),
-        ("google-gla:gemini-custom", "GEMINI_API_KEY"),
+        ("google:gemini-custom", "GEMINI_API_KEY"),
     ],
 )
 def test_default_requires_its_provider_key(monkeypatch, default, missing_provider):
@@ -118,9 +118,9 @@ def test_default_requires_its_provider_key(monkeypatch, default, missing_provide
 
 
 def test_google_default_accepts_google_api_key_alias(monkeypatch):
-    monkeypatch.setattr(get_settings().ai, "agents_model", "google-gla:gemini-custom")
+    monkeypatch.setattr(get_settings().ai, "agents_model", "google:gemini-custom")
     monkeypatch.setenv("GOOGLE_API_KEY", "dummy")
-    assert available_models()[0] == "google-gla:gemini-custom"
+    assert available_models()[0] == "google:gemini-custom"
 
 
 def test_resolve_model_never_forces_a_tool_call_on_anthropic(monkeypatch):

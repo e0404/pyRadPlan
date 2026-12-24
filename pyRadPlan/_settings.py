@@ -169,7 +169,7 @@ class AiSettings(_PyRadPlanBaseSettings):
     --------
     Configure via environment variables::
 
-        export PYRADPLAN_AI_AGENTS_MODEL=gpt-4o-mini
+        export PYRADPLAN_AI_AGENTS_MODEL=openai:gpt-4o-mini
         export PYRADPLAN_AI_MODELHUB_OFFLINE=1
         export PYRADPLAN_AI_MODELHUB_TRUST_REMOTE_CODE=1
 

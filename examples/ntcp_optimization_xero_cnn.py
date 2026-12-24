@@ -119,7 +119,7 @@ cst.vois = cst.vois + [
 ]
 
 opt_info = {}
-# Optimize the fluence; the result holds the dose on the CT grid
+# Optimize the fluence; the result holds the dose on the dose grid
 result = fluence_optimization(ct, cst, stf, dij, pln, opt_info=opt_info)
 
 ntcp_history_active = opt_info["objective_info"][0]["history"]

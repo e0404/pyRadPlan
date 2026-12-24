@@ -44,6 +44,7 @@ from ._io import (
     _safe_name,
     _sitk,
     _zip_folder,
+    dicom_position_reason,
     module_missing,
     sitk_missing,
     unique_stems,
@@ -142,6 +143,9 @@ def _plan_missing(ws: Any) -> Optional[str]:
     """
     if ws.pln is None or ws.stf is None:
         return "Needs a plan with steering information (Calc. Dose Influence)"
+    position_reason = dicom_position_reason(ws.ct)
+    if position_reason is not None:
+        return position_reason
     from pyRadPlan.io.dicom._export_photon_plan import is_photon_stf  # noqa: PLC0415
 
     if is_photon_stf(ws.stf):

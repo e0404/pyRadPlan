@@ -320,7 +320,9 @@ def test_repo_subpath_rejects_traversal():
     from pyRadPlan.ai.modelhub import repo_subpath
 
     assert repo_subpath("org/repo") == Path("org") / "repo"
-    for bad in ("../evil", "org/../..", "org//repo", ""):
+    bad_ids = ["../evil", "org/../..", "org//repo", "", "org/repo/sub", "C:/repo"]
+    bad_ids += [r"..\..\x/repo", r"\\host\share/repo", "org/..", "org/repo\n"]
+    for bad in bad_ids:
         with pytest.raises(ValueError):
             repo_subpath(bad)
 
@@ -363,3 +365,16 @@ def test_runtime_mutation_is_observed():
         assert _resolve.get_settings().ai.modelhub_device == "cuda"
     finally:
         pyRadPlan.settings.ai.modelhub_device = original
+
+
+def test_subfolder_of_a_download_counts_as_downloaded(tmp_path, monkeypatch):
+    """A model inside a downloaded repository must not pass as placed by the user."""
+    repo = tmp_path / "org" / "repo"
+    _make_model_dir(repo, metadata={"repo_id": "org/repo", "revision": None})
+    _make_model_dir(repo / "sub")
+    _no_download(monkeypatch, "a folder inside a download must not be downloaded into")
+
+    assert _resolve._resolve_model(local_dir=repo / "sub").downloaded is True
+    monkeypatch.setattr(_resolve.get_settings().ai, "modelhub_local_models_dir", tmp_path)
+    with pytest.raises(ValueError, match="Invalid repository id"):
+        resolve_model_dir(repo_id="org/repo/sub")

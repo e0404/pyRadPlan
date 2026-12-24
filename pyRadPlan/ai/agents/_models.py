@@ -18,8 +18,8 @@ _PROVIDER_MODELS: dict[str, tuple[str, ...]] = {
         "anthropic:claude-haiku-4-5",
     ),
     "OPENAI_API_KEY": ("openai:gpt-4o", "openai:gpt-4o-mini"),
-    "GEMINI_API_KEY": ("google-gla:gemini-2.0-flash", "google-gla:gemini-1.5-pro"),
-    "GOOGLE_API_KEY": ("google-gla:gemini-2.0-flash", "google-gla:gemini-1.5-pro"),
+    "GEMINI_API_KEY": ("google:gemini-2.5-flash", "google:gemini-2.5-pro"),
+    "GOOGLE_API_KEY": ("google:gemini-2.5-flash", "google:gemini-2.5-pro"),
     # Local Ollama server: needs no API key, only its OpenAI-compatible base URL
     # (e.g. ``http://localhost:11434/v1``).
     "OLLAMA_BASE_URL": ("ollama:gpt-oss:20b",),
@@ -35,11 +35,11 @@ def _default_model_available(model: str) -> bool:
         elif model.startswith(("gpt", "chatgpt", "o1", "o3", "o4")):
             provider = "openai"
         elif model.startswith("gemini"):
-            provider = "google-gla"
+            provider = "google"
     keys = {
         "anthropic": ("ANTHROPIC_API_KEY",),
         "openai": ("OPENAI_API_KEY",),
-        "google-gla": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+        "google": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
         "ollama": ("OLLAMA_BASE_URL",),
     }.get(provider)
     return keys is None or any(os.environ.get(key) for key in keys)

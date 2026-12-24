@@ -7,7 +7,7 @@ import logging
 
 import array_api_compat
 import numpy as np
-from pydantic import Field, PrivateAttr
+from pydantic import Field, PrivateAttr, ValidationInfo, model_validator
 
 from pyRadPlan.core import xp_utils
 from pyRadPlan.optimization.objectives._objective import Objective
@@ -15,6 +15,9 @@ from pyRadPlan.optimization.objectives._objective import Objective
 from ._features import indices_on_device
 
 logger = logging.getLogger(__name__)
+
+#: ``model`` of an objective whose model was passed as an object.
+PRELOADED = "<preloaded>"
 
 
 class OutcomeObjective(Objective):
@@ -30,6 +33,10 @@ class OutcomeObjective(Objective):
 
     Subclasses implement :meth:`_predict` and :meth:`_predict_with_gradient` on the
     full dose grid.
+
+    Creating an objective with a model name or folder loads the model, which can run code.
+    An objective read from data (:func:`get_objective` with a dictionary, a workspace file)
+    therefore only keeps the reference until :meth:`load_model` is called.
 
     Parameters
     ----------
@@ -49,6 +56,8 @@ class OutcomeObjective(Objective):
 
     has_hessian: ClassVar[bool] = False
     selectable: ClassVar[bool] = False
+    #: Field that is set once the model is loaded, None if there is nothing to load.
+    _loaded_field: ClassVar[Optional[str]] = None
 
     monitor_only: bool = Field(default=False)
     warmup_iterations: int = Field(default=0, ge=0)
@@ -61,6 +70,54 @@ class OutcomeObjective(Objective):
     _dose_index: Any = PrivateAttr(default=None)
     _dose_index_cache: dict = PrivateAttr(default_factory=dict)
     _dose_n: Optional[int] = PrivateAttr(default=None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _load(cls, data: Any, info: ValidationInfo) -> Any:
+        """Load the model, unless it is loaded already or the data must not decide that."""
+        if cls._loaded_field is None or not isinstance(data, dict) or data.get("model") is None:
+            return data
+        # Assigning to a field validates all fields of the instance, loaded or not
+        if cls._loaded_field in data:
+            return data
+        if isinstance(data["model"], str) and (info.context or {}).get("load_model") is False:
+            return data
+        return {**data, **cls._load_handles(data)}
+
+    @classmethod
+    def _load_handles(cls, data: dict) -> dict:
+        """Load ``data["model"]`` and return the fields that hold it."""
+        raise NotImplementedError
+
+    @property
+    def is_loaded(self) -> bool:
+        """Whether the model is loaded; not after reading the objective from a file."""
+        return self._loaded_field is None or getattr(self, self._loaded_field) is not None
+
+    def load_model(self) -> None:
+        """Load the model named by ``model`` of an objective that was read from data.
+
+        This can run code from that model or folder, so check ``model`` first.
+        """
+        if self.is_loaded:
+            return
+        if self.model == PRELOADED:
+            raise ValueError(
+                f"The model of this {self.name} objective was passed as an object, which is not "
+                "saved with a workspace. Create the objective again with the model."
+            )
+        data = {name: getattr(self, name) for name in type(self).model_fields}
+        self.__dict__.update(self._load_handles(data))
+
+    def setup(self, ct, cst) -> None:
+        """Check that the model is loaded."""
+        super().setup(ct, cst)
+        if not self.is_loaded:
+            raise RuntimeError(
+                f"The model {self.model!r} of the {self.name} objective is not loaded, as the "
+                "objective was read from data and loading can run the model's code. If you "
+                "trust it, call the objective's load_model(); otherwise remove the objective."
+            )
 
     def __deepcopy__(self, memo=None):
         """Copy the data fields, but share runtime handles (models, extractors).
