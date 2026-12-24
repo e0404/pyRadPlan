@@ -218,6 +218,32 @@ def test_warmup_value_and_gradient_are_consistent():
     assert obj.history == [pytest.approx(1e-4 * N_VOXELS)] * 5
 
 
+@pytest.mark.parametrize(
+    "fields,gradients,active",
+    [
+        ({}, 0, True),
+        ({"monitor_only": True}, 3, False),
+        ({"warmup_iterations": 2}, 1, False),
+        ({"warmup_iterations": 2}, 2, False),
+        ({"warmup_iterations": 2}, 3, True),
+    ],
+)
+def test_report_tells_whether_the_objective_steered_the_plan(fields, gradients, active):
+    obj = QuadraticOutcome(priority=1.0, **fields)
+    obj.preprocess_image_reference_parameters(FakeGrid())
+    dose = np.ones(N_VOXELS)
+    for i in range(gradients):
+        obj.compute_objective(dose)
+        assert np.any(obj.compute_gradient(dose) != 0.0) == (active and i == gradients - 1)
+    start = len(obj.history)
+    obj.compute_objective(dose)
+    obj.take_final_evaluation(start)
+
+    report = obj.report_info()
+    assert report["value"] == pytest.approx(1e-4 * N_VOXELS)
+    assert report["active"] is active
+
+
 def test_total_dose_convention_sets_the_fraction_number():
     user = QuadraticOutcome(priority=1.0)
     planned = user.model_copy()

@@ -313,9 +313,14 @@ def test_outcome_values_keep_one_value_per_objective():
             {"objective": "Outcome Model", "voi": "V", "history": [0.3, 0.9], "value": 0.25},
             {"objective": "Outcome Model", "voi": "V", "history": [0.1], "value": 0.05},
             {"objective": "Outcome Model", "voi": "W", "history": [0.4]},
+            {"objective": "Outcome LR", "voi": "V", "value": 0.7, "active": False},
+            {"objective": "Outcome LR", "voi": "V", "value": 0.6, "active": True},
         ],
     }
-    assert outcome_values(opt_info) == {"V/Outcome Model": [0.25, 0.05]}
+    assert outcome_values(opt_info) == {
+        "V/Outcome Model": [0.25, 0.05],
+        "V/Outcome LR": [0.0, 0.6],
+    }
     assert outcome_values({}) == {}
 
 

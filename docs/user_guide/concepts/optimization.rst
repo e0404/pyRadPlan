@@ -450,9 +450,12 @@ The options shared by all outcome objectives:
 
 The probabilities of all evaluations are reported in ``opt_info["objective_info"]``, a list with
 one entry per objective that reports something, naming the objective and its VOI
-(``{"objective": ..., "voi": ..., "history": [...], "value": ...}`` for outcome objectives).
+(``{"objective": ..., "voi": ..., "history": [...], "value": ..., "active": ...}`` for outcome
+objectives).
 ``value`` is the probability at the returned solution (of the first scenario with a robustness
-operator); the last entry of ``history`` may belong to a rejected line-search step.
+operator); the last entry of ``history`` may belong to a rejected line-search step. ``active``
+is ``False`` if the objective did not steer the plan: with ``monitor_only``, or when the
+optimization ended during the warmup.
 Any objective can report data this way by implementing
 :meth:`~pyRadPlan.optimization.objectives.Objective.report_info`, and can prepare itself with
 the CT and the structure set in

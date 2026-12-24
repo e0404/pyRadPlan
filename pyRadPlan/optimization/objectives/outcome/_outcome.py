@@ -97,6 +97,15 @@ class OutcomeObjective(Objective):
         """Predicted probability at the solution the optimizer returned, None if unknown."""
         return self._final
 
+    @property
+    def active(self) -> bool:
+        """Whether the last gradient of this optimization steered the plan.
+
+        False when *monitor_only* or when the optimization ended during the warmup.
+        """
+        warming_up = 0 < self.warmup_iterations and self._iteration <= self.warmup_iterations
+        return not (self.monitor_only or warming_up)
+
     def take_final_evaluation(self, start: int) -> None:
         """Make the predictions recorded from *start* on the evaluation at the solution.
 
@@ -151,10 +160,14 @@ class OutcomeObjective(Objective):
         return self._from_full_grid(grad * (self.num_of_fractions or 1), dose_values, xp)
 
     def report_info(self) -> dict:
-        """Return the probability history of the last optimization and its final value."""
+        """Return the probability history of the last optimization and its final value.
+
+        The final value comes with whether the objective was :attr:`active`.
+        """
         info = {"history": list(self._history)} if self._history else {}
         if self._final is not None:
             info["value"] = self._final
+            info["active"] = self.active
         return info
 
     def _set_dose_grid(self, dose_grid) -> None:

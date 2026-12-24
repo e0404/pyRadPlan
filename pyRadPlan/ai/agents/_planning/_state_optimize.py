@@ -79,13 +79,15 @@ def _dose_is_linear(dij: Any, quantity: str) -> bool:
 def outcome_values(opt_info: dict) -> dict[str, list[float]]:
     """Each outcome model's prediction at the returned solution, keyed "<voi>/<objective>".
 
-    One value per objective, in the order of the VOI's objectives.
+    One value per objective, in the order of the VOI's objectives; 0 for one that did not
+    steer the plan (it only monitors, or the solve ended during its warmup).
     """
     values = {}
     for report in opt_info.get("objective_info", []):
         if "value" in report:
             key = f"{report['voi']}/{report['objective']}"
-            values.setdefault(key, []).append(float(report["value"]))
+            value = float(report["value"]) if report.get("active", True) else 0.0
+            values.setdefault(key, []).append(value)
     return values
 
 
@@ -401,7 +403,7 @@ class OptimizeMixin:
         """Each objective's value on the current dose and its share of the total.
 
         Outcome models, which predict from the whole dose grid, count with the value the
-        optimization reports for its solution, 0 if they only monitor.
+        optimization reports for its solution, 0 if they did not steer it.
         """
         outcomes = outcome_values(opt_info)
         dose = sitk_array(self.dose)
@@ -417,8 +419,7 @@ class OptimizeMixin:
                 f = 0.0
                 if isinstance(o, OutcomeObjective):
                     reported = outcomes.get(f"{v.name}/{o.name}")
-                    value = reported.pop(0) if reported else 0.0
-                    f = 0.0 if o.monitor_only else o.priority * value
+                    f = o.priority * reported.pop(0) if reported else 0.0
                 elif values.size:
                     # Prepared like the optimizer's copies: image references and setup-
                     # dependent objectives are evaluated on the CT grid of the dose
