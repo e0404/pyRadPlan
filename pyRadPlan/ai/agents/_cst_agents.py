@@ -181,7 +181,7 @@ def generate_voi_objectives(  # noqa: PLR0913
     additional_context : str, optional
         Additional clinical context or considerations to guide objective generation.
     model : str, optional
-        The AI model to use (e.g., "openai:gpt-4o", "google:gemini-2.5-pro").
+        The AI model to use (e.g., "openai:gpt-6.2-sol", "google:gemini-4-neon").
         If None, uses ``settings.ai.agents_model`` (``PYRADPLAN_AI_AGENTS_MODEL``).
     clear_existing : bool, optional
         Whether to clear existing objectives on the VOIs before assigning new ones.

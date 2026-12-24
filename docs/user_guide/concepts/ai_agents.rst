@@ -65,7 +65,7 @@ The module exposes two high-level helper functions, a planning agent and a setti
 Model selection
 ---------------
 
-The default model is ``claude-sonnet-4-5``.  You can override it globally via the
+The default model is ``anthropic:claude-sonnet-5-6``.  You can override it globally via the
 environment variable ``PYRADPLAN_AI_AGENTS_MODEL`` (before importing pyRadPlan) or the
 settings singleton, or per-call via the ``model=`` keyword:
 
@@ -74,13 +74,13 @@ settings singleton, or per-call via the ``model=`` keyword:
     import pyRadPlan
     from pyRadPlan.ai import agents as ai_agents
 
-    pyRadPlan.settings.ai.agents_model = "openai:gpt-4o-mini"
+    pyRadPlan.settings.ai.agents_model = "openai:gpt-6-luna"
 
     # Check effective settings
-    print(pyRadPlan.settings.ai.agents_model)   # openai:gpt-4o-mini
+    print(pyRadPlan.settings.ai.agents_model)   # openai:gpt-6-luna
 
     # Override for a single call
-    pln = ai_agents.generate_beam_angles(pln, "prostate", model="google:gemini-2.5-flash")
+    pln = ai_agents.generate_beam_angles(pln, "prostate", model="google:gemini-4-neon")
 
 pydantic-ai uses the provider prefix (``openai:``, ``anthropic:``, ``google:``, …)
 to select the backend, so a model name needs its prefix.

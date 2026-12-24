@@ -131,7 +131,7 @@ class AiSettings(_PyRadPlanBaseSettings):
     ----------
     agents_model : str
         pydantic-ai model string the planning agents query (an LLM identifier
-        such as ``"claude-sonnet-4-5"`` or ``"openai:gpt-4o-mini"``, not a
+        such as ``"anthropic:claude-sonnet-5-6"`` or ``"openai:gpt-6-luna"``, not a
         modelhub model). Overridable per call via the agents' ``model=``
         keyword.
     agents_display_usage : bool
@@ -169,7 +169,7 @@ class AiSettings(_PyRadPlanBaseSettings):
     --------
     Configure via environment variables::
 
-        export PYRADPLAN_AI_AGENTS_MODEL=openai:gpt-4o-mini
+        export PYRADPLAN_AI_AGENTS_MODEL=openai:gpt-6-luna
         export PYRADPLAN_AI_MODELHUB_OFFLINE=1
         export PYRADPLAN_AI_MODELHUB_TRUST_REMOTE_CODE=1
 
@@ -189,7 +189,7 @@ class AiSettings(_PyRadPlanBaseSettings):
     # The canonical, prefix-conforming names come first; the second entries are
     # the names these settings shipped under up to 0.4.1.
     agents_model: str = Field(
-        default="claude-sonnet-4-5",
+        default="anthropic:claude-sonnet-5-6",
         validation_alias=AliasChoices("PYRADPLAN_AI_AGENTS_MODEL", "PYRADPLAN_AI_MODEL"),
     )
     agents_display_usage: bool = Field(

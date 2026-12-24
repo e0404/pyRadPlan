@@ -129,7 +129,7 @@ def generate_beam_angles(
     additional_context : str, optional
         Additional clinical context or considerations to guide angle generation.
     model : str, optional
-        The AI model to use (e.g., "openai:gpt-4o", "google:gemini-2.5-pro").
+        The AI model to use (e.g., "openai:gpt-6.2-sol", "google:gemini-4-neon").
         If None, uses ``settings.ai.agents_model`` (``PYRADPLAN_AI_AGENTS_MODEL``).
     cst : StructureSet, optional
         Structure set whose per-VOI geometry (centers of mass, principal axes,

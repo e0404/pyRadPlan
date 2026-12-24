@@ -109,7 +109,7 @@ class AgenticPlanWidget(WorkspaceWidget):
         self._cmb_model = QComboBox()
         self._cmb_model.setEditable(True)
         self._cmb_model.addItems(models)
-        self._cmb_model.setToolTip("pydantic-ai model name, e.g. anthropic:claude-sonnet-4-6")
+        self._cmb_model.setToolTip("pydantic-ai model name, e.g. anthropic:claude-sonnet-5-6")
         grid.addWidget(QLabel("Model:"), 0, 0)
         grid.addWidget(self._cmb_model, 0, 1, 1, 7)
         self._spn_plans = self._spin(1, 5, "Number of plans the agent's results are reduced to")
