@@ -701,9 +701,11 @@ class PlanResult(PyRadPlanBaseModel):
 
     def _store_checked(self, container: str, key: str, value: Any) -> None:
         """Store *value* under *key*, rolling back if the result becomes inconsistent."""
-        entries = getattr(self, container)
+        entries, copies = getattr(self, container), getattr(self, _CT_FOR[container])
         missing = object()
         previous = entries.get(key, missing)
+        # The copy on the CT grid belongs to the replaced quantity
+        previous_copy = copies.pop(key, missing)
         entries[key] = value
         try:
             self._check_consistency()
@@ -712,9 +714,9 @@ class PlanResult(PyRadPlanBaseModel):
                 del entries[key]
             else:
                 entries[key] = previous
+            if previous_copy is not missing:
+                copies[key] = previous_copy
             raise
-        # The copy on the CT grid belonged to the replaced quantity
-        getattr(self, _CT_FOR[container]).pop(key, None)
 
     @classmethod
     def from_matrad(
