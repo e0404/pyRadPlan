@@ -33,7 +33,8 @@
                 50,
                 250
             ],
-            "trained_machine": "Generic"
+            "trained_machine": "Generic",
+            "energy_input": "spectrum_mean"
         },
         "requirements": [
             "torch",

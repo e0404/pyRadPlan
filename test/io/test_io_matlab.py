@@ -1,5 +1,7 @@
 """Tests for the MATLAB import/export backend."""
 
+import itertools
+
 import numpy as np
 import SimpleITK as sitk
 import pytest
@@ -140,6 +142,60 @@ def test_matlab_roundtrip_preserves_ct_and_cst(tmp_path):
     assert set(sets_before) == set(sets_after)
     for name, voxels in sets_before.items():
         assert voxels == sets_after[name], f"VOI '{name}' changed after roundtrip"
+
+
+def _write_v73(path, variables):
+    """Write variables as MATLAB's ``save -v7.3`` does: HDF5 behind a 512 byte MATLAB header."""
+    h5py = pytest.importorskip("h5py")
+
+    with h5py.File(path, "w", userblock_size=512) as file:
+        refs = file.create_group("#refs#")
+        ref_names = (f"r{i}" for i in itertools.count())
+
+        def write(parent, name, value):
+            if isinstance(value, dict):
+                node = parent.create_group(name)
+                node.attrs["MATLAB_class"] = np.bytes_("struct")
+                for key, item in value.items():
+                    write(node, key, item)
+            elif isinstance(value, list):  # a cell array, given as list of rows
+                cells = np.empty((len(value[0]), len(value)), dtype=h5py.ref_dtype)
+                for (col, row), _ in np.ndenumerate(cells):
+                    cells[col, row] = write(refs, next(ref_names), value[row][col]).ref
+                node = parent.create_dataset(name, data=cells, dtype=h5py.ref_dtype)
+                node.attrs["MATLAB_class"] = np.bytes_("cell")
+            elif isinstance(value, str):
+                codes = np.array([[ord(c)] for c in value], dtype=np.uint16)
+                node = parent.create_dataset(name, data=codes)
+                node.attrs["MATLAB_class"] = np.bytes_("char")
+            else:
+                node = parent.create_dataset(name, data=np.atleast_2d(np.asarray(value, float)).T)
+                node.attrs["MATLAB_class"] = np.bytes_("double")
+            return node
+
+        for name, value in variables.items():
+            write(file, name, value)
+
+    with open(path, "r+b") as file:
+        file.write(b"MATLAB 7.3 MAT-file".ljust(124) + b"\x00\x02IM")
+
+
+@pytest.mark.parametrize("num_vois", [1, 3])
+def test_matfile_reads_cst_rows_from_v73(tmp_path, num_vois):
+    """A cst saved with ``save -v7.3`` gives the same structures as any other one."""
+    ct, cst = load_tg119()
+    rows = [
+        [ix, name, voi_type, [[voxels.item()]], {"Priority": 1}, 0.0]
+        for ix, name, voi_type, voxels, *_ in cst.to_matrad(context="mat-file")[:num_vois]
+    ]
+    path = tmp_path / "cst.mat"
+    _write_v73(path, {"cst": rows})
+
+    loaded = StructureSet(vois=matfile.load(path)["cst"], ct_image=ct)
+
+    assert [voi.voi_type for voi in loaded.vois] == [row[2] for row in rows]
+    expected = _voxel_sets(cst)
+    assert _voxel_sets(loaded) == {row[1].lower(): expected[row[1].lower()] for row in rows}
 
 
 def test_matlab_roundtrip_preserves_tissue_properties(tmp_path):

@@ -9,7 +9,11 @@ from pyRadPlan._settings import get_settings
 from pyRadPlan.core import ComputeControl, StatusReport, observe_control, observe_reports
 from pyRadPlan.dij import Dij
 from pyRadPlan.optimization._fluence_optimization import fluence_optimization
-from pyRadPlan.optimization.objectives import MeanDose, get_available_objectives
+from pyRadPlan.optimization.objectives import (
+    MeanDose,
+    OutcomeObjective,
+    get_available_objectives,
+)
 from pyRadPlan.optimization.solvers import SolverBase, get_available_solvers
 from pyRadPlan.quantities._rbe_x_dose import RBExDose
 from pyRadPlan.result import PlanResult
@@ -72,6 +76,21 @@ def _dose_is_linear(dij: Any, quantity: str) -> bool:
     return RBExDose.choose_path(dij, has_effect=has_lq, strict=False) != "effect"
 
 
+def outcome_values(opt_info: dict) -> dict[str, list[float]]:
+    """Each outcome model's prediction at the returned solution, keyed "<voi>/<objective>".
+
+    One value per objective, in the order of the VOI's objectives; 0 for one that did not
+    steer the plan (it only monitors, or the solve ended during its warmup).
+    """
+    values = {}
+    for report in opt_info.get("objective_info", []):
+        if "value" in report:
+            key = f"{report['voi']}/{report['objective']}"
+            value = float(report["value"]) if report.get("active", True) else 0.0
+            values.setdefault(key, []).append(value)
+    return values
+
+
 class OptimizeMixin:
     """Objectives, optimization, the kept plans and plan versions."""
 
@@ -120,11 +139,12 @@ class OptimizeMixin:
     ) -> dict:
         """Optimize fluence and evaluate every goal (margin >= 0: passed).
 
-        Includes a soft NormalTissue goal: max of the patient beyond a margin around the
-        targets (case_overview) below the highest target dose level.
+        Includes a NormalTissue goal: max of the patient beyond a margin around the targets
+        (case_overview) below the highest target dose level; soft unless the protocol sets it.
         max_iter: ~500 to compare settings, 1000-2000 for promising plans. Stops early once
         the objective improved by less than min_improvement (relative) over 50 iterations;
-        0 disables.
+        0 disables. The host may fix the number of iterations for every run: max_iter and
+        min_improvement are then ignored, and the optimizer report gives the max_iter used.
         start_from: plan number (same beams) whose fluence the solver starts from instead of
         zero. Worth it after small changes, above all to DVH objectives (Min / Max DVH), whose
         result depends on the start: the plan changes only where the objectives ask for it
@@ -139,7 +159,10 @@ class OptimizeMixin:
             )
         if not any(v.objectives for v in self.cst.vois):
             raise PlanningError("No objectives defined. Call set_objectives first.")
-        max_iter = min(max_iter, self.max_iter)
+        if self.fixed_iterations is not None:
+            max_iter, min_improvement = self.fixed_iterations, 0.0
+        else:
+            max_iter = min(max_iter, self.max_iter)
         run = {
             "start_from": start_from,
             "max_iter": max_iter,
@@ -356,25 +379,33 @@ class OptimizeMixin:
         if len(hist) > 1 and hist[-1]:
             improvement = round((hist[int(0.8 * (len(hist) - 1))] - hist[-1]) / abs(hist[-1]), 4)
 
+        # The last evaluation may be a trial point; the solver reports the returned solution's
+        final = info.get("objective", hist[-1] if hist else None)
+
         summary = {
             "status": info.get("message", info.get("status")),
             "iterations": iterations,
             "max_iter": max_iter,
             "hit_iteration_limit": iterations is not None and iterations >= max_iter,
             "objective_start": round(hist[0], 5) if hist else None,
-            "objective_final": round(hist[-1], 5) if hist else None,
+            "objective_final": None if final is None else round(float(final), 5),
             "improvement_last_20pct": improvement,
         }
         # Called after a completed solve: a failing report must not discard the plan
         try:
-            summary["contributions"] = self._objective_contributions(apply_overlap)
+            summary["contributions"] = self._objective_contributions(apply_overlap, opt_info)
         except Exception as exc:  # noqa: BLE001
             summary["contributions"] = []
             summary["contributions_error"] = f"{type(exc).__name__}: {exc}"
         return summary
 
-    def _objective_contributions(self, apply_overlap: bool) -> list[dict]:
-        """Each objective's value on the current dose and its share of the total."""
+    def _objective_contributions(self, apply_overlap: bool, opt_info: dict) -> list[dict]:
+        """Each objective's value on the current dose and its share of the total.
+
+        Outcome models, which predict from the whole dose grid, count with the value the
+        optimization reports for its solution, 0 if they did not steer it.
+        """
+        outcomes = outcome_values(opt_info)
         dose = sitk_array(self.dose)
         cst = self.cst.apply_overlap_priorities() if apply_overlap else self.cst
         # As the solver sees them: one fraction for total-course references
@@ -386,7 +417,10 @@ class OptimizeMixin:
             index = np.flatnonzero(in_voi)
             for o in v.objectives:
                 f = 0.0
-                if values.size:
+                if isinstance(o, OutcomeObjective):
+                    reported = outcomes.get(f"{v.name}/{o.name}")
+                    f = o.priority * reported.pop(0) if reported else 0.0
+                elif values.size:
                     # Prepared like the optimizer's copies: image references and setup-
                     # dependent objectives are evaluated on the CT grid of the dose
                     solved = o.model_copy()

@@ -475,6 +475,11 @@ model author fills them in is described under :ref:`model_repository_contract`:
    * - ``metadata.dose_calc.trained_machine``
      - Name of the machine the model was trained on. Another machine in the plan logs a
        warning; the calculation runs.
+   * - ``metadata.dose_calc.energy_input``
+     - The beamlet energy the model gets: ``"spectrum_mean"`` (default), the mean of the
+       machine's energy spectrum, or the nominal energy if the machine tabulates none;
+       ``"nominal"``, the nominal energy of the steering information. A model that does not
+       declare it gets the default, and a warning is logged.
    * - ``metadata.requirements``
      - Packages the model's code needs (``torch``, ``onnxruntime``, ...). If one is not
        installed, ``AIBeamletEngine.is_available`` reports the engine
@@ -541,6 +546,12 @@ Besides the usual dose engine parameters, ``pln.prop_dose_calc`` accepts:
      - ``1e-7``
      - Predicted dose at or below which a voxel is not stored in the influence matrix, in the
        unit of the model's ``physical_dose`` output. Raising it makes the ``Dij`` sparser.
+   * - ``cutoff_compensation``
+     - ``1.0``
+     - Global factor on the predicted dose, to make up for the dose a beamlet deposits outside
+       the model's cuboid. It restores the integral dose, not where that dose lies. The
+       dose-weighted quantities are scaled along (the dose variance by the factor squared), so
+       the LET does not change. Applied before ``dose_threshold``.
 
 Scenarios
 ^^^^^^^^^

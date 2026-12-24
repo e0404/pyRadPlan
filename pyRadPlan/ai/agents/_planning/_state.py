@@ -67,6 +67,9 @@ class PlanningState(StructuresMixin, ProtocolMixin, BeamsMixin, OptimizeMixin, P
     max_beams: int = 30
     allow_couch: bool = True
     max_iter: int = 5000
+    # Every optimize runs this many iterations (fewer only if the solver converges), whatever
+    # max_iter and min_improvement it is given (e.g. to compare plans at equal solver effort)
+    fixed_iterations: Optional[int] = None
     max_optimizations: int = 8
     # Blends kept as plans (each holds a CT-grid dose); pareto_front keeps none
     max_blends: int = 20
@@ -207,7 +210,11 @@ class PlanningState(StructuresMixin, ProtocolMixin, BeamsMixin, OptimizeMixin, P
                 "optimizations_left": self.max_optimizations - self.num_optimizations,
                 "beams": f"{self.min_beams}-{self.max_beams}"
                 + ("" if self.allow_couch else ", coplanar only (couch 0)"),
-                "max_iter": self.max_iter,
+                **(
+                    {"max_iter": self.max_iter}
+                    if self.fixed_iterations is None
+                    else {"fixed_iterations": self.fixed_iterations}
+                ),
                 **self._beam_budget(),
             },
         }

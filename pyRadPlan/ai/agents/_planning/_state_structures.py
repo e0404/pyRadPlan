@@ -9,7 +9,7 @@ from pyRadPlan.cst._voi import create_voi
 from .._plan_agents import cst_geometry_summary
 from . import _geometry as geo
 from ._recipes import HelperRecipe
-from ._state_base import PlanningError, UnknownVoiError, _NO_DOSE, sitk_array
+from ._state_base import NORMAL_TISSUE, PlanningError, UnknownVoiError, _NO_DOSE, sitk_array
 
 
 class StructuresMixin:
@@ -41,7 +41,11 @@ class StructuresMixin:
             rows.append(row)
 
         unmapped = sorted(
-            {g.voi for g in self.protocol.goals if self.aliases.get(g.voi, g.voi) not in idx}
+            {
+                g.voi
+                for g in self.protocol.goals
+                if g.voi != NORMAL_TISSUE and self.aliases.get(g.voi, g.voi) not in idx
+            }
         )
         self._log("inspect_structures")
         return {"structures": rows, "aliases": self.aliases, "unmapped_protocol_names": unmapped}
@@ -56,6 +60,11 @@ class StructuresMixin:
 
         aliases: protocol name -> VOI. voi_types: VOI -> type. exclude: VOIs to drop.
         """
+        if NORMAL_TISSUE in (aliases or {}):
+            raise PlanningError(
+                f"'{NORMAL_TISSUE}' is computed (patient more than "
+                f"{self.normal_tissue_margin_mm:g} mm outside the targets); do not map it."
+            )
         for voi in (aliases or {}).values():
             if voi not in self.voi_names:
                 raise UnknownVoiError(voi, self.voi_names)

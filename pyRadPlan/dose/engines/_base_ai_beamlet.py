@@ -4,7 +4,7 @@ import importlib.util
 import logging
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, List, Optional, Tuple
+from typing import Annotated, Any, ClassVar, List, Literal, Optional, Tuple
 
 import SimpleITK as sitk
 import numpy as np
@@ -159,6 +159,11 @@ class DoseCalcModelConfig(PyRadPlanBaseModel):
     radiation_mode: Optional[str] = None
     energy_range_mev: Optional[Tuple[float, float]] = None
     trained_machine: Optional[str] = None
+    energy_input: Literal["spectrum_mean", "nominal"] = Field(
+        default="spectrum_mean",
+        description="Beamlet energy fed to the model: the mean of the machine's energy "
+        "spectrum, if tabulated, or the nominal energy of the steering information",
+    )
 
     @field_validator("quantities")
     @classmethod
@@ -199,6 +204,10 @@ class AIBeamletEngine(PencilBeamEngineAbstract):
 
     Positions are float32 on every backend; each ray's transforms are composed in float64
     on the host.
+
+    The model's cuboid cuts off the dose a beamlet deposits outside it (mostly its nuclear
+    halo), which the sum over the beamlets then misses. ``cutoff_compensation`` makes up for
+    it with one global factor: it restores the integral dose, not where that dose lies.
     """
 
     short_name = "AIBeamlet"
@@ -235,6 +244,14 @@ class AIBeamletEngine(PencilBeamEngineAbstract):
         float,
         Field(ge=0.0, description="Predicted dose at or below which a voxel is not stored"),
     ] = 1e-7
+    cutoff_compensation: Annotated[
+        float,
+        Field(
+            gt=0.0,
+            description="Factor on the predicted dose, to make up for the dose a beamlet "
+            "deposits outside the model's cuboid",
+        ),
+    ] = 1.0
     assumed_sparsity = 1e-2
 
     @classmethod
@@ -693,7 +710,9 @@ class AIBeamletEngine(PencilBeamEngineAbstract):
         vdose_sub = self._vdose_grid_mask[ix_mask]
 
         num_bixels = ray["num_of_bixels"]
-        energies_arr = xp.asarray([b["energy"] for b in ray["beamlets"]], device=self.device)
+        energies_arr = xp.asarray(
+            [self._model_energy(b["energy"]) for b in ray["beamlets"]], device=self.device
+        )
         quantities = self.model_cfg.quantities
 
         # Model inference — split into mini-batches when max_batch_size is set
@@ -716,9 +735,12 @@ class AIBeamletEngine(PencilBeamEngineAbstract):
             interp = ArrayBackendGridInterpolator(
                 axes, xp.permute_dims(cuboid_batch, (1, 2, 3, 0))
             )
-            vals_by_qty[q_name] = xp.astype(
+            values = xp.astype(
                 _interpolate_or_fill(interp, axes, pts_eval, fill_value=0.0), xp.float32
             )
+            # The other quantities are dose-weighted: scaled along, LET and RBE stay the same.
+            exponent = 2 if q_name == "physical_dose_var" else 1
+            vals_by_qty[q_name] = values * self.cutoff_compensation**exponent
 
         # Build per-bixel precomputed entries; non-zero mask is driven by physical_dose
         dose_vals = vals_by_qty["physical_dose"]
@@ -811,8 +833,16 @@ class AIBeamletEngine(PencilBeamEngineAbstract):
         return model_cfg
 
     def _check_training_data_compatibility(self, stf: SteeringInformation) -> None:
-        """Warn when the machine or the energies differ from the model's training data."""
+        """Warn when the plan differs from the model's training data, or that is not declared."""
         config = self.model_cfg
+
+        if "energy_input" not in config.model_fields_set:
+            logger.warning(
+                "Model '%s' does not declare 'metadata.dose_calc.energy_input'. Assuming it was "
+                "trained on the mean energy of the machine's energy spectrum "
+                "('spectrum_mean'); a model trained on nominal energies must declare 'nominal'.",
+                self.model,
+            )
 
         trained_machine = config.trained_machine
         if trained_machine and self._machine.name != trained_machine:
@@ -837,6 +867,34 @@ class AIBeamletEngine(PencilBeamEngineAbstract):
                     energy_range[1],
                     out_of_range,
                 )
+
+    def _model_energy(self, energy: float) -> float:
+        """Energy fed to the model, as its ``energy_input`` declares.
+
+        ``"spectrum_mean"``: the machine spectrum's mean if tabulated, else ``energy``.
+        ``"nominal"``: ``energy``.
+
+        Parameters
+        ----------
+        energy : float
+            Nominal bixel energy from the stf.
+
+        Returns
+        -------
+        float
+            The mean energy of the machine's spectrum for ``energy``, or ``energy`` itself
+            if the model takes nominal energies or the machine has no spectrum for it.
+        """
+        if self.model_cfg.energy_input == "nominal":
+            return energy
+        spectra = getattr(self._machine, "spectra", None)
+        if not spectra:
+            return energy
+        ix = self._machine.get_energy_index(energy, 4)
+        if ix is None:
+            return energy
+        spectrum = spectra.get(self._machine.energies[int(ix)])
+        return energy if spectrum is None else spectrum.mean
 
     def _init_dose_calc(self, ct: CT, cst: StructureSet, stf: SteeringInformation):
         """Prepare the CT interpolator, load the model and build its sampling grid.

@@ -222,3 +222,125 @@ def test_ipax_num_iter_counts_iterations_not_iterates():
 
     assert info["status"] == "max_iter"
     assert info["num_iter"] == 2 == seen[-1]
+
+
+def build_rosenbrock_problem(solver, values):
+    """Rosenbrock in a box; records every objective value in *values*."""
+
+    def objective(x):
+        value = float(100.0 * (x[1] - x[0] ** 2) ** 2 + (1.0 - x[0]) ** 2)
+        values.append(value)
+        return value
+
+    def gradient(x):
+        return np.asarray(
+            [-400.0 * x[0] * (x[1] - x[0] ** 2) - 2.0 * (1.0 - x[0]), 200.0 * (x[1] - x[0] ** 2)]
+        )
+
+    solver.objective = objective
+    solver.gradient = gradient
+    solver.bounds = (-5.0, 5.0)
+    solver.allow_keyboard_cancel = False
+    return np.asarray([-1.2, 1.0])
+
+
+def test_ipax_iterate_evaluations_pick_one_value_per_iteration():
+    """The evaluations at the iterates carry the objective ipax reports per iteration."""
+    solver = get_solver("ipax")
+    values = []
+    x0 = build_rosenbrock_problem(solver, values)
+    solver.max_iter = 30
+    reported = []
+    solver.status_callback = lambda message="", **data: reported.append(data["objective"]) or True
+
+    _, info = solver.solve(x0)
+
+    picked = [values[i] for i in info["iterate_evaluations"]]
+    assert len(values) > len(picked), "no rejected trials, so the test proves nothing"
+    assert picked == pytest.approx(reported, rel=1e-12)
+
+
+@pytest.mark.parametrize("start", [(-1.2, 1.0), (2.0, -2.0), (-4.0, 4.0), (0.9, 0.81)])
+def test_ipax_iterate_evaluations_are_at_the_iterates(monkeypatch, start):
+    """Each listed evaluation was made at the iterate ipax hands the callback.
+
+    The index relies on ipax evaluating the objective at the iterate (or serving it from
+    its cache) right before the callback; a change to that would break this test.
+    """
+    solver = get_solver("ipax")
+    points = []
+    values = []
+    build_rosenbrock_problem(solver, values)
+    rosenbrock = solver.objective
+
+    def objective(x):
+        points.append(np.array(x, copy=True))
+        return rosenbrock(x)
+
+    solver.objective = objective
+    solver.max_iter = 40
+    iterates = []
+    callback = solver._callback
+
+    def recording_callback(info):
+        iterates.append(np.array(info.x, copy=True))
+        return callback(info)
+
+    monkeypatch.setattr(solver, "_callback", recording_callback)
+
+    _, info = solver.solve(np.asarray(start))
+
+    evaluations = info["iterate_evaluations"]
+    assert len(evaluations) == len(iterates) > 1
+    assert len(points) > len(evaluations), "no rejected trials, so the test proves nothing"
+    for k, (i, x) in enumerate(zip(evaluations, iterates)):
+        np.testing.assert_array_equal(points[i], x, err_msg=f"iteration {k}")
+
+
+def test_ipax_return_last_iterate():
+    """At max_iter the last iterate is returned instead of the best-KKT one."""
+    solver = get_solver("ipax")
+    values = []
+    x0 = build_rosenbrock_problem(solver, values)
+    solver.max_iter = 10
+    solver.return_last_iterate = True
+    reported = []
+    solver.status_callback = lambda message="", **data: reported.append(data["objective"]) or True
+
+    x, info = solver.solve(x0)
+
+    assert info["status"] == "max_iter"
+    assert info["objective"] == pytest.approx(reported[-1], rel=1e-12)
+    assert solver.objective(x) == pytest.approx(reported[-1], rel=1e-12)
+
+
+def test_ipax_last_iterate_comes_with_its_own_kkt_error_and_message():
+    """The result info describes the returned iterate, not ipax's best one."""
+    solver = get_solver("ipax")
+    x0 = build_rosenbrock_problem(solver, [])
+    solver.max_iter = 10
+    solver.return_last_iterate = True
+    kkt_errors = []
+    solver.status_callback = lambda message="", **d: kkt_errors.append(d["kkt_error"]) or True
+
+    _, info = solver.solve(x0)
+
+    assert min(kkt_errors) < kkt_errors[-1], "last is the best iterate: the test proves nothing"
+    assert info["kkt_error"] == kkt_errors[-1]
+    assert "last iterate 10 used" in info["message"]
+
+
+def test_ipax_return_last_iterate_skips_non_finite_iterates():
+    solver = get_solver("ipax")
+    values = []
+    x0 = build_rosenbrock_problem(solver, values)
+    rosenbrock = solver.objective
+    solver.objective = lambda x: rosenbrock(x) if len(values) < 12 else float("nan")
+    solver.max_iter = 30
+    solver.return_last_iterate = True
+
+    x, info = solver.solve(x0)
+
+    assert info["status"] not in ("optimal", "acceptable")
+    assert np.isfinite(info["objective"])
+    assert rosenbrock(x) == pytest.approx(info["objective"], rel=1e-12)

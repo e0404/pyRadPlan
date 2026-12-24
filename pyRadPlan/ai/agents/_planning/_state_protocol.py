@@ -79,6 +79,9 @@ class ProtocolMixin:
         return evaluation
 
     def _implicit_goals(self) -> list[Goal]:
+        # A NormalTissue goal of the protocol replaces the implicit one
+        if any(goal.voi == NORMAL_TISSUE for goal in self.protocol.goals):
+            return []
         rx = self._fractionation()
         rx = (
             rx["prescribed_total_gy"]
@@ -373,7 +376,8 @@ class ProtocolMixin:
                 continue
             if name in t.sites[site].targets and len(targets) == 1:
                 auto[name] = targets[0]
-        unmatched = sorted({g.voi for g in goals} - set(clinical) - set(self.aliases) - set(auto))
+        known = {*clinical, *self.aliases, *auto, NORMAL_TISSUE}
+        unmatched = sorted({g.voi for g in goals} - known)
         result = {
             "table": f"{t.name} ({t.version})",
             "plan_fractionation": self._fractionation(),

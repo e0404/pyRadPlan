@@ -34,7 +34,9 @@
             "energy_range_mev": [70.0, 230.0],
             "_energy_range_mev_help": "Optional [min, max] in MeV the model was trained on. The engine warns about energies of the plan outside it.",
             "trained_machine": "Generic",
-            "_trained_machine_help": "Optional. Name of the machine the model was trained on. The engine warns if the plan uses another one."
+            "_trained_machine_help": "Optional. Name of the machine the model was trained on. The engine warns if the plan uses another one.",
+            "energy_input": "spectrum_mean",
+            "_energy_input_help": "Recommended; without it the engine assumes 'spectrum_mean' and warns. Beamlet energy the model was trained with: 'spectrum_mean' (mean of the machine's energy spectrum, the nominal energy if the machine has none) or 'nominal'."
         },
         "training": {
             "dataset": "...",

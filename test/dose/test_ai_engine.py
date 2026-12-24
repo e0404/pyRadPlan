@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import logging
 import shutil
 from pathlib import Path
 
@@ -12,6 +13,8 @@ from pyRadPlan.ai.modelhub import UntrustedModelError, _resolve, trust_model
 from pyRadPlan.core.xp_utils import to_namespace, to_numpy
 from pyRadPlan.dose import calc_dose_forward, calc_dose_influence
 from pyRadPlan.dose.engines import AIBeamletEngine, DoseEngineBase
+from pyRadPlan.dose.engines._base_ai_beamlet import DoseCalcModelConfig
+from pyRadPlan.machines import load_from_name
 from pyRadPlan.scenarios import CTPhaseUncertainty, RangeUncertainty, ScenarioSet, SetupUncertainty
 
 
@@ -34,6 +37,43 @@ def _local_ai_models_dir(monkeypatch):
     models_dir = Path(__file__).resolve().parents[1] / "data" / "ai_models"
     monkeypatch.setattr(get_settings().ai, "modelhub_local_models_dir", models_dir)
     monkeypatch.setattr(get_settings().ai, "modelhub_offline", True)
+
+
+def _model_config(**fields) -> DoseCalcModelConfig:
+    grid = {"spacing": 1.0, "lateral_range": 10.0, "depth_offset_start": 0.0, "depth_range": 10.0}
+    return DoseCalcModelConfig(grid_parameters=grid, **fields)
+
+
+def test_model_energy_is_the_spectrum_mean():
+    """By default the model gets the mean of the machine's energy spectrum."""
+    engine = AIBeamletEngine()
+    engine.model_cfg = _model_config()
+    engine._machine = load_from_name("protons", "Generic")
+    energy = float(engine._machine.energies[10])
+
+    assert engine._model_energy(energy) == engine._machine.spectra[energy].mean
+    assert engine._model_energy(energy) != energy
+    assert engine._model_energy(energy + 0.123) == energy + 0.123
+
+    engine._machine.spectra = None
+    assert engine._model_energy(energy) == energy
+
+
+def test_model_energy_is_nominal_when_the_model_declares_it():
+    """A model declaring energy_input="nominal" gets the stf energy despite a spectrum."""
+    engine = AIBeamletEngine()
+    engine.model_cfg = _model_config(energy_input="nominal")
+    engine._machine = load_from_name("protons", "Generic")
+    energy = float(engine._machine.energies[10])
+
+    assert engine._machine.spectra[energy].mean != energy
+    assert engine._model_energy(energy) == energy
+
+
+def test_model_config_refuses_an_unknown_energy_input():
+    """An energy_input other than spectrum_mean or nominal fails validation."""
+    with pytest.raises(ValueError):
+        _model_config(energy_input="mean")
 
 
 def test_AIBeamletEngine_init(test_data_protons):
@@ -258,6 +298,31 @@ def test_dose_is_the_same_on_numpy_and_torch(test_data_protons, monkeypatch):
     torch_dose = calc_dose_influence(ct, cst, stf, _ai_pln(pln, dij)).physical_dose.flat[0]
 
     assert np.allclose(reference.toarray(), torch_dose.toarray(), rtol=1e-4, atol=1e-8)
+
+
+def test_cutoff_compensation_scales_the_dose(test_data_protons, monkeypatch):
+    """The compensation scales the dose and what is weighted with it, so the LET stays the same."""
+    pln, ct, cst, stf, dij, _result = test_data_protons
+    _use_backend(monkeypatch, "numpy", None)
+    pln = _ai_pln(pln, dij)
+    pln.prop_dose_calc["dose_threshold"] = 0.0
+    reference = calc_dose_influence(ct, cst, stf, pln)
+
+    pln.prop_dose_calc["cutoff_compensation"] = 1.5
+    compensated = calc_dose_influence(ct, cst, stf, pln)
+
+    assert reference.physical_dose.flat[0].nnz > 0
+    for quantity, factor in (
+        ("physical_dose", 1.5),
+        ("let_dose", 1.5),
+        ("physical_dose_var", 2.25),
+    ):
+        _assert_sparse_close(
+            getattr(compensated, quantity).flat[0],
+            factor * getattr(reference, quantity).flat[0],
+            rtol=1e-5,
+            atol=0.0,
+        )
 
 
 # --- geometry --------------------------------------------------------------
@@ -629,6 +694,29 @@ def test_preprocessor_without_predict_is_refused(test_data_protons, model_varian
     pln.prop_dose_calc["model"] = model
     with pytest.raises(TypeError, match=r"defines no predict\(model, model_input\)"):
         AIBeamletEngine(pln).calc_dose_influence(ct, cst, stf)
+
+
+@pytest.mark.parametrize("energy_input", [None, "spectrum_mean", "nominal"])
+def test_undeclared_energy_input_is_warned_about(
+    test_data_protons, model_variant, caplog, energy_input
+):
+    """A model that does not say which energy it was trained with runs, with a warning."""
+
+    def declare(metadata):
+        metadata["dose_calc"].pop("energy_input", None)
+        if energy_input is not None:
+            metadata["dose_calc"]["energy_input"] = energy_input
+
+    pln, ct, cst, stf, dij, _result = test_data_protons
+    pln = _ai_pln(pln, dij)
+    pln.prop_dose_calc["model"], _sentinel = model_variant(declare)
+
+    with caplog.at_level(logging.WARNING):
+        engine = AIBeamletEngine(pln)
+        engine._init_dose_calc(ct, cst, stf)
+
+    assert engine.model_cfg.energy_input == (energy_input or "spectrum_mean")
+    assert ("metadata.dose_calc.energy_input" in caplog.text) == (energy_input is None)
 
 
 def _engine_ready(test_data_protons):

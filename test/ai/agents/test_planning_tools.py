@@ -305,6 +305,44 @@ def test_normal_tissue_level_follows_target_floors(state):
     assert "5 mm outside the targets" in goal.source
 
 
+def test_outcome_values_keep_one_value_per_objective():
+    from pyRadPlan.ai.agents._planning._state_optimize import outcome_values
+
+    opt_info = {
+        "objective_info": [
+            {"objective": "Outcome Model", "voi": "V", "history": [0.3, 0.9], "value": 0.25},
+            {"objective": "Outcome Model", "voi": "V", "history": [0.1], "value": 0.05},
+            {"objective": "Outcome Model", "voi": "W", "history": [0.4]},
+            {"objective": "Outcome LR", "voi": "V", "value": 0.7, "active": False},
+            {"objective": "Outcome LR", "voi": "V", "value": 0.6, "active": True},
+        ],
+    }
+    assert outcome_values(opt_info) == {
+        "V/Outcome Model": [0.25, 0.05],
+        "V/Outcome LR": [0.0, 0.6],
+    }
+    assert outcome_values({}) == {}
+
+
+def test_protocol_normal_tissue_goal_replaces_the_implicit_one(state):
+    hard = Goal(voi="NormalTissue", metric="max", op="<=", value=2.0, hard=True)
+    state.protocol = Protocol(goals=[hard])
+    assert state._implicit_goals() == []
+    assert state._full_protocol().goals == [hard]
+
+
+def test_normal_tissue_goal_cannot_be_mapped_to_a_structure(state):
+    protocol = state.protocol
+    state.protocol = Protocol(goals=[Goal(voi="NormalTissue", metric="max", op="<=", value=2.0)])
+    try:
+        assert state.inspect_structures()["unmapped_protocol_names"] == []
+        with pytest.raises(PlanningError, match="is computed"):
+            state.map_structures(aliases={"NormalTissue": state.voi_names[0]})
+        assert "NormalTissue" not in state.aliases
+    finally:
+        state.protocol = protocol
+
+
 # ---- helper structures -----------------------------------------------------------------
 
 
@@ -395,6 +433,16 @@ def test_site_constraints_apply_and_automap(hn_state):
     cord = next(g for g in hn_state.protocol.goals if g.voi == "SpinalCord")
     assert eqd2(cord.value * 35, 35, 2) == pytest.approx(50, rel=1e-3)  # EQD2, per fraction
     assert hn_state.check_feasibility()["checks"]
+
+
+def test_site_constraints_keep_a_normal_tissue_goal(hn_state, monkeypatch):
+    from pyRadPlan.ai.agents._planning import _state_protocol
+
+    goal = Goal(voi="NormalTissue", metric="max", op="<=", value=2.0)
+    monkeypatch.setattr(_state_protocol, "site_goals", lambda *a, **k: ([goal], []))
+    res = hn_state.get_site_constraints("demo", "head_neck", apply=True)
+    assert res["unmatched_structures"] == []
+    assert hn_state.protocol.goals == [goal]
 
 
 def test_locked_protocol_is_not_replaced(state):
@@ -499,6 +547,18 @@ def test_optimize_reports_normal_tissue_and_optimizer(dosed):
     shares = [c["share_pct"] for c in report["contributions"]]
     assert shares == sorted(shares, reverse=True) and sum(shares) == pytest.approx(100, abs=0.5)
     assert "NormalTissue" in dosed.analyze_qis(["NormalTissue"])
+
+
+def test_host_metrics_are_reported_with_every_evaluation(dosed):
+    doses = []
+    dosed.metrics = {"dose_max": lambda dose: doses.append(dose) or 1.23456}
+    try:
+        ev = dosed.optimize(max_iter=10)
+        assert ev["metrics"] == {"dose_max": pytest.approx(1.2346)}
+        assert doses[-1] is dosed.dose
+        assert "dose_max" in dosed.case_overview()["plan_metrics"]
+    finally:
+        dosed.metrics = {}
 
 
 def test_contributions_do_not_depend_on_the_dose_convention():
@@ -831,6 +891,35 @@ def test_optimize_stops_once_the_objective_stalls(dosed):
     assert ev["optimizer"]["converged"] and ev["optimizer"]["iterations"] < 400
     ev = dosed.optimize(max_iter=60, min_improvement=0)
     assert not ev["optimizer"]["converged"]
+
+
+def test_optimizer_report_gives_the_objective_of_the_returned_solution(dosed):
+    opt_info = {"obj_history": [5.0, 1.0, 9.0], "result_info": {"objective": 1.0}}
+    assert dosed._optimizer_summary(opt_info, 10, True)["objective_final"] == 1.0
+    del opt_info["result_info"]
+    assert dosed._optimizer_summary(opt_info, 10, True)["objective_final"] == 9.0
+
+
+def test_objective_final_is_the_solvers_with_the_default_solver(dosed):
+    dosed.optimize(max_iter=12)
+    assert dosed.solver == "scipy"
+    reported = dosed.plans[-1].result.info["objective"]
+    assert dosed.last_optimizer["objective_final"] == round(reported, 5)
+
+
+def test_overview_tells_the_fixed_iterations(state):
+    state.fixed_iterations = 70
+    budget = state.case_overview()["budget"]
+    assert budget["fixed_iterations"] == 70 and "max_iter" not in budget
+
+
+def test_fixed_iterations_override_max_iter_and_the_stall_criterion(dosed):
+    dosed.fixed_iterations = 70
+    try:
+        ev = dosed.optimize(max_iter=400, min_improvement=0.5)
+    finally:
+        dosed.fixed_iterations = None
+    assert ev["optimizer"]["max_iter"] == 70 and not ev["optimizer"]["converged"]
 
 
 def test_optimize_records_plans_with_score(dosed):

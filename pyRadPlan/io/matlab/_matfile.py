@@ -59,12 +59,42 @@ def _load_with_opaque_workaround(path2file: PathLike) -> dict[str]:
     return pymatreader.utils._parse_scipy_mat_dict(_restore_legacy_opaque(raw))
 
 
+def _restore_hdf5_cell_shapes(path2file: PathLike, data: dict[str]) -> dict[str]:
+    """Reshape top-level 2D cell arrays of a v7.3 file back into a list of rows.
+
+    pymatreader flattens cell arrays read from HDF5 (column-major), so e.g. a 13x6 matRad cst
+    would arrive as a flat list of 78 entries instead of 13 rows.
+    """
+
+    try:
+        import h5py  # noqa: PLC0415
+    except ImportError:  # e.g. in the browser, where no v7.3 file can be read at all
+        return data
+
+    if not h5py.is_hdf5(path2file):
+        return data
+
+    with h5py.File(path2file, "r") as h5file:
+        for key, value in data.items():
+            dset = h5file.get(key)
+            if not isinstance(dset, h5py.Dataset) or not isinstance(value, list):
+                continue
+            if dset.attrs.get("MATLAB_class", b"") not in (b"cell", "cell"):
+                continue
+            if dset.ndim != 2 or min(dset.shape) < 2 or len(value) != dset.size:
+                continue
+            n_cols, n_rows = dset.shape
+            data[key] = [[value[c * n_rows + r] for c in range(n_cols)] for r in range(n_rows)]
+
+    return data
+
+
 # Dunno. These wrappers are somewhat unnecessary...
 def load(path2file: PathLike) -> dict[str]:
     """Load a .mat file and return the data as a dictionary."""
 
     try:
-        matrad_patient = pymatreader.read_mat(filename=path2file)
+        matrad_patient = _restore_hdf5_cell_shapes(path2file, pymatreader.read_mat(path2file))
     except NotImplementedError:
         matrad_patient = io.loadmat(
             file_name=path2file, mat_dtype=True, squeeze_me=True, struct_as_record=True
