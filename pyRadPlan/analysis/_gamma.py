@@ -593,7 +593,7 @@ def gamma_index(  # noqa: PLR0912, PLR0913, PLR0915
     local:
         Use a local instead of a global dose difference criterion.
     max_gamma:
-        Search radius in units of *dta*; gamma values above it are upper bounds.
+        Search radius in units of *dta*, at least 1; gamma values above it are upper bounds.
     interp_fraction:
         The search step is ``dta / interp_fraction``.
     normalization_dose:
@@ -656,8 +656,11 @@ def gamma_index(  # noqa: PLR0912, PLR0913, PLR0915
             f"Dose cubes on the same grid need equal shapes, got {reference.shape} and "
             f"{evaluated.shape}; give evaluated_resolution or evaluated_offset otherwise."
         )
-    if dta <= 0 or dose_diff <= 0 or max_gamma <= 0 or interp_fraction <= 0:
-        raise ValueError("DTA, dose difference, max_gamma and interp_fraction must be positive.")
+    if dta <= 0 or dose_diff <= 0 or interp_fraction <= 0:
+        raise ValueError("DTA, dose difference and interp_fraction must be positive.")
+    if not max_gamma >= 1:
+        # A shorter search misses points that make a voxel pass
+        raise ValueError(f"max_gamma must be at least 1, got {max_gamma}.")
     if normalization_dose is not None and not (
         math.isfinite(normalization_dose) and normalization_dose > 0
     ):

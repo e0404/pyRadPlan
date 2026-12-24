@@ -325,3 +325,11 @@ def test_array_backends_match_numpy(backend, gaussian, case):
     np.testing.assert_allclose(to_numpy(result.gamma), expected.gamma, rtol=1e-12, atol=1e-12)
     assert np.array_equal(np.isnan(to_numpy(result.gamma)), np.isnan(expected.gamma))
     assert result.pass_rate() == expected.pass_rate()
+
+
+@pytest.mark.parametrize("max_gamma", [0.0, 0.5, float("nan")])
+def test_search_radius_must_reach_the_dta(max_gamma):
+    """A shorter search would count passing voxels as failures."""
+    dose = np.ones((3, 3, 3))
+    with pytest.raises(ValueError, match="max_gamma"):
+        gamma_index(dose, dose, (1.0, 1.0, 1.0), max_gamma=max_gamma)
