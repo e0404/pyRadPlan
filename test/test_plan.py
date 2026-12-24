@@ -375,7 +375,8 @@ def test_plan_round_trip_keeps_the_concrete_machine(radiation_mode, plan_cls):
     plan = create_pln(radiation_mode=radiation_mode, machine=machine)
     dumped = plan.model_dump()
     assert dumped["machine"]["radiation_mode"] == radiation_mode
-    assert "pb_kernels" in dumped["machine"]
+    kernel_field = "beam_models" if radiation_mode == "photons" else "pb_kernels"
+    assert kernel_field in dumped["machine"]
 
     restored_plans = (
         create_pln(dumped),
