@@ -97,6 +97,24 @@ class PhotonSequencer(Sequencer):
             return None
         return self.leaf_width
 
+    def _check_mlc_coverage(
+        self, row_pos: np.ndarray, leaf_width: float, tolerance: float = 0.0
+    ) -> None:
+        """Raise a ValueError if the leaf rows (centers in mm) exceed the machine's MLC."""
+        device_half = self.num_of_mlc_leaf_pairs * leaf_width / 2.0
+        rows_min = row_pos.min() - leaf_width / 2.0
+        rows_max = row_pos.max() + leaf_width / 2.0
+        limit = device_half + tolerance + 1e-9
+        if len(row_pos) > self.num_of_mlc_leaf_pairs or rows_min < -limit or rows_max > limit:
+            raise ValueError(
+                f"Beam field ({len(row_pos)} leaf rows z={rows_min:.1f}..{rows_max:.1f} mm) "
+                "does not fit within the machine's MLC coverage "
+                f"(z={-device_half:.1f}..{device_half:.1f} mm for "
+                f"{self.num_of_mlc_leaf_pairs} leaf pairs at {leaf_width:.1f} mm leaf width, "
+                "centered on isocenter). "
+                "The field does not fit within the physical collimator."
+            )
+
     def _central_leaf_pair(self, bixel_width: float) -> float:
         """1-based index of the leaf pair on isocenter (see ``MLC.is_active_leaf_pair``).
 
@@ -278,24 +296,16 @@ class PhotonSequencer(Sequencer):
                 leaf_width,
                 self.num_of_mlc_leaf_pairs,
             )
-            device_half = self.num_of_mlc_leaf_pairs * leaf_width / 2.0
-            rows_min = leaf_row_pos.min() - leaf_width / 2.0
-            rows_max = leaf_row_pos.max() + leaf_width / 2.0
-            if rows_min < -device_half - 1e-9 or rows_max > device_half + 1e-9:
-                raise ValueError(
-                    f"Beam field (leaf rows z={rows_min:.1f}..{rows_max:.1f} mm) "
-                    "does not fit within the machine's MLC coverage "
-                    f"(z={-device_half:.1f}..{device_half:.1f} mm for "
-                    f"{self.num_of_mlc_leaf_pairs} leaf pairs at {leaf_width:.1f} mm leaf width, "
-                    "centered on isocenter). "
-                    "The field does not fit within the physical collimator."
-                )
+            self._check_mlc_coverage(leaf_row_pos, leaf_width)
             ray_map = self._interp_rows(ray_map, native_row_z, leaf_row_pos)
             # > 0.0 to ensure the leaf travel limits cover every bixel the fluence can open
             ray_map = (ray_map > 0.0).astype(float)
             dim_stack = ray_map.shape[0]
             min_stack, max_stack = leaf_row_pos.min(), leaf_row_pos.max()
             row_pos = leaf_row_pos
+        elif self.leaf_width is not None and self.num_of_mlc_leaf_pairs > 0:
+            # The rows of the ray grid may lie half a leaf off the leaves of the device
+            self._check_mlc_coverage(native_row_z, bixel_width, tolerance=bixel_width / 2.0)
 
         init_param = {
             "ray_map": ray_map,
