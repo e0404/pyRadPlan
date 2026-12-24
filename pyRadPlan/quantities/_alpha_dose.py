@@ -1,4 +1,5 @@
 from ..core.xp_utils.typing import Array
+from pyRadPlan.core.sparse_mkl import sparse_matvec
 from pyRadPlan.quantities._base import FluenceDependentQuantity
 
 
@@ -20,7 +21,7 @@ class AlphaDose(FluenceDependentQuantity):
     def _compute_quantity_single_scenario(self, scenario_index: int) -> Array:
         if self._mode == "direct":
             return self.array_backend.asarray(
-                self._dij.alpha_dose.flat[scenario_index] @ self._w_cache, copy=False
+                sparse_matvec(self._dij.alpha_dose.flat[scenario_index], self._w_cache), copy=False
             )
         # Indirect path: alpha_x * physical_dose
         dose = self._deps["physical_dose"].compute(self._w_cache).flat[scenario_index]

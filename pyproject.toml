@@ -99,6 +99,9 @@ dicom-codecs = ["python-gdcm>=3.0.10,<4"]
 torch  = ["torch>=2.0,<3"]
 cupy   = ["cupy>=13.0,<15"]
 jax    = ["jax>=0.4.35,<0.13"]
+# oneMKL sparse products for fluence optimization (CPU). sparse-dot-mkl does not install
+# oneMKL itself; it uses an MKL runtime already on the system (e.g. the pip or conda mkl package).
+sparse-mkl = ["sparse-dot-mkl>=0.9.7,<0.10"]
 
 # Line-profiling harnesses in benchmark/ (see benchmark/profile_*.py)
 profiling = ["line_profiler>=4.0,<6"]
