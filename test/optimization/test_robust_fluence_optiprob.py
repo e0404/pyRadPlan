@@ -1,6 +1,7 @@
 """Robust terms in the non-linear fluence planning problem."""
 
 import logging
+from typing import Literal
 
 import array_api_compat
 import numpy as np
@@ -15,6 +16,7 @@ from pyRadPlan.optimization.objectives import (
     SquaredOverdosing,
     SquaredUnderdosing,
 )
+from pyRadPlan.optimization.objectives.outcome import OutcomeObjective
 from pyRadPlan.optimization.problems import NonLinearFluencePlanningProblem
 from pyRadPlan.optimization.robustness import (
     RobustnessOperator,
@@ -519,3 +521,56 @@ def test_term_values_keep_the_voxel_order_of_the_mask(proton_case):
     expected = np.flatnonzero(term.scenario_masks[0][0])
     np.testing.assert_array_equal(xp_utils.to_numpy(indices[0][0]), expected)
     np.testing.assert_array_equal(xp_utils.to_numpy(values[0])[0], expected)
+
+
+class _MeanDoseOutcome(OutcomeObjective):
+    """Test outcome model: the mean of the full-grid dose."""
+
+    name: Literal["Test Mean Outcome"] = "Test Mean Outcome"
+
+    def _predict(self, dose):
+        return float(array_api_compat.array_namespace(dose).mean(dose))
+
+    def _predict_with_gradient(self, dose):
+        xp = array_api_compat.array_namespace(dose)
+        return float(xp.mean(dose)), xp.ones_like(dose) / dose.shape[0]
+
+
+def _outcome_of(prob):
+    """The problem's copy of the outcome objective."""
+    (outcome,) = [
+        o for _, objs in prob._objective_list for o in objs if isinstance(o, OutcomeObjective)
+    ]
+    return outcome
+
+
+@pytest.mark.parametrize("robustness", ["none", "objective_worst_case", "composite_worst_case"])
+def test_outcome_value_is_evaluated_at_the_solution(proton_case, robustness):
+    """The final value is a fresh evaluation at the solution, kept out of the history."""
+    pln, ct, cst, stf, dij = proton_case
+    cst.vois[0].objectives = [_MeanDoseOutcome(robustness=robustness)]
+    prob = _problem(proton_case, _dij_with(dij, SCALES, _scenario_set()), cst=cst)
+    outcome = _outcome_of(prob)
+    x = _fluence(prob)
+    prob._objective_function(x)
+    history = list(outcome.history)
+
+    prob._evaluate_outcomes(x)
+
+    assert outcome.history == history
+    assert outcome.final_value == pytest.approx(history[0])
+    (report,) = [r for r in prob.collect_objective_info() if "value" in r]
+    assert report["value"] == outcome.final_value
+
+
+def test_solve_reports_the_outcome_value_at_the_returned_solution(proton_case):
+    pln, ct, cst, stf, dij = proton_case
+    cst.vois[0].objectives = [SquaredDeviation(d_ref=1.0), _MeanDoseOutcome(monitor_only=True)]
+    prob = _problem(proton_case, _dij_with(dij, (1.0,)), cst=cst)
+    outcome = _outcome_of(prob)
+
+    x, _ = prob._solve()
+    final = outcome.final_value
+
+    prob._objective_function(x)
+    assert final == pytest.approx(outcome.history[-1])

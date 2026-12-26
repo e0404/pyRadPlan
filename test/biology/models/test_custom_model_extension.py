@@ -59,8 +59,7 @@ class _LinearLETModel(BiologicalModel):
     output_quantities = ("alpha", "beta")
     possible_radiation_modes = ("protons",)
 
-    def __init__(self, slope: float = 0.02):
-        self.slope = slope
+    slope: float = 0.02
 
     def evaluator(self, machine, voxel_params) -> BioModelEvaluator:
         return _LinearLETEvaluator(self)

@@ -1,25 +1,27 @@
 /*
- * Dark scheme (Qt Fusion dark fallback palette of menus/_view.py). The variables of styles.css are
+ * Dark scheme (the documentation's surfaces and blue/cyan brand colors). The variables of styles.css are
  * redefined; the second block overrides the few colours styles.css spells out as literals, so the
  * components of the other packages keep working without changes.
  */
 :root[data-theme="dark"] {
-  --window: #353535;
-  --panel: #3a3a3a;
-  --base: #2a2a2a;
-  --text: #f0f0f0;
+  --window: #1e1e1e;
+  --panel: #1e1e1e;
+  --base: #121212;
+  --text: #eeeeee;
   --text-dim: #a0a0a0;
   --disabled: #7f7f7f;
   --border: #555555;
   --border-strong: #8a8a8a;
-  --accent: #2a82da;
-  --accent-soft: #1f4f80;
+  --accent: #0971b9;
+  --accent-text: #0acbea;
+  --accent-hover: #0acbea;
+  --accent-soft: #163c4a;
   --ok: #2ecc71;
   --stale: #e8903a;
   --missing: #9a9a9a;
   --danger: #ff6b5a;
-  --link: #56a0e8;
-  --alt-base: #424242;
+  --link: var(--accent-text);
+  --alt-base: var(--panel);
   --hover: #484848;
   --edge: #4a4a4a;
   --button: #404040;
@@ -32,15 +34,15 @@
   --input-border: #5a5a5a;
   --input-disabled: #303030;
   --track: #484848;
-  --header: #3c3c3c;
+  --header: #23343b;
   --row-line: #383838;
   --warn-text: #e8a43a;
   color-scheme: dark;
 }
 
 :root:not([data-theme="dark"]) {
-  --link: #005fb8;
-  --alt-base: #f7f7f7;
+  --link: var(--accent-text);
+  --alt-base: var(--panel);
   --hover: #e0e0e0;
   --edge: #e0e0e0;
   --button: #fdfdfd;
@@ -53,7 +55,7 @@
   --input-border: #d1d1d1;
   --input-disabled: #f6f6f6;
   --track: #e2e2e2;
-  --header: #f3f3f3;
+  --header: #e7eef4;
   --row-line: #f0f0f0;
   --warn-text: #b9770e;
 }
@@ -98,14 +100,16 @@
   border-color: var(--button-disabled-border);
 }
 
-:root[data-theme="dark"] .btn.primary {
+:root[data-theme="dark"] .btn.primary:not(:disabled) {
   background: var(--accent);
-  border-color: #1d68b3;
+  border-color: var(--accent);
   color: #fff;
 }
 
 :root[data-theme="dark"] .btn.primary:hover:not(:disabled) {
-  background: #3a92ea;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: var(--window);
 }
 
 :root[data-theme="dark"] .btn.checked {

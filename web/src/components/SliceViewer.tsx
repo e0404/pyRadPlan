@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatPick } from "../renderer/analysis";
 import { PLANES, panBy, sliceLayout, zoomAt, DEFAULT_VIEW, type Plane, type ViewState } from "../renderer/geometry";
+import { quantityMap, sampleQuantity } from "../renderer/quantityGrid";
 import { SliceRenderer, type RendererInfo } from "../renderer/sliceRenderer";
 import { keyLabel, locateKey } from "../results/resultGroups";
 import { actions, setSlice as storeSetSlice, setViewer, useApp } from "../store/appStore";
 import { displayIsocenter, requestBeamAngle, resultGroups, selectQuantity, setDraftBeams, syncViews } from "../store/revisions";
 import { Colorbar } from "./Colorbar";
-import { displayModel } from "./viewerModel";
+import { displayModel, quantityInterpolation } from "./viewerModel";
 
 /** A slice picked by the user stops the slices from following the isocenter. */
 function setSlice(plane: Plane, index: number): void {
@@ -82,7 +83,7 @@ export function SliceViewer() {
   }, [ct]);
 
   useEffect(() => {
-    rendererRef.current?.setQuantity(model.quantity ? model.quantity.data.data : null);
+    rendererRef.current?.setQuantity(model.quantity ? model.quantity.data.data : null, model.quantity ? model.quantity.grid : null);
   }, [model.quantity, ct]);
 
   useEffect(() => {
@@ -103,6 +104,7 @@ export function SliceViewer() {
       showQuantity: viewer.showQuantity,
       showContours: viewer.showCST,
       showIsolines: viewer.showIsolines,
+      quantityNearest: viewer.doseGridVoxels,
       isolineLevels: model.isolineLevels,
       isolineColorMax: model.quantityRange[1],
       visibleStructures: new Set(Object.entries(viewer.visible).filter(([, v]) => v).map(([k]) => Number(k))),
@@ -140,8 +142,11 @@ export function SliceViewer() {
         return found ? found.component.kind === "full" : true;
       })
       .map(([key, v]) => {
-        const li = (pick.index[2] * v.grid.shape[1] + pick.index[1]) * v.grid.shape[2] + pick.index[0];
-        return { label: keyLabel(groups, key), unit: v.unit, value: v.data.data[li] ?? null };
+        // The held quantities lie on their own grids; the readout is that of the CT voxel.
+        const map = quantityMap(ct.grid, v.grid);
+        const [i, j, k] = pick.index;
+        const value = map ? sampleQuantity(map, v.data.data, i, j, k, quantityInterpolation(viewer)) : null;
+        return { label: keyLabel(groups, key), unit: v.unit, value: value ?? null };
       });
     setReadout(formatPick(pick.index, pick.position, pick.ct, qty));
   };

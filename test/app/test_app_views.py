@@ -23,13 +23,86 @@ def test_volume_of_a_component_key(pipeline):
     response = client.ok("view.volume", {"name": "physical_dose_beam 1"})
     assert response["result"]["name"] == "physical_dose_beam 1"
     assert response["result"]["unit"] == "Gy"
-    expected = sitk.GetArrayFromImage(session.workspace.result.beam.physical_dose[1].values)
+    expected = sitk.GetArrayFromImage(
+        session.workspace.result.ct_quantity("physical_dose", beam=1).values
+    )
     np.testing.assert_allclose(_array(response), expected.astype(np.float32))
     assert response["result"]["range"] == [float(expected.min()), pytest.approx(expected.max())]
     response = client.call("view.volume", {"name": "physical_dose_beam 7"})
     assert response["error"]["type"] == "KeyError"
     response = client.call("view.volume", {"name": "ct", "encoding": "int8"})
     assert response["error"]["type"] == "ValueError"
+
+
+def test_volume_on_the_stored_grid(pipeline):
+    from pyRadPlan.app._views import image_grid_info
+
+    client, session = pipeline
+    stored = session.workspace.result["physical_dose"].values
+    response = client.ok("view.volume", {"name": "physical_dose", "grid": "stored"})
+    result = response["result"]
+    assert result["grid"] == image_grid_info(stored)
+    assert result["grid"]["shape"] == [54, 84, 84]
+    assert result["grid"]["spacing"] == [6.0, 6.0, 6.0]
+    assert result["grid"] != client.ok("view.volume", {"name": "ct"})["result"]["grid"]
+    values = _array(response)
+    np.testing.assert_array_equal(values, sitk.GetArrayFromImage(stored).astype(np.float32))
+    assert values.shape == tuple(result["grid"]["shape"])
+    assert result["unit"] == "Gy"
+    assert result["range"] == [float(values.min()), float(values.max())]
+
+    on_ct = client.ok("view.volume", {"name": "physical_dose"})["result"]
+    assert on_ct["grid"] == client.ok("view.volume", {"name": "ct"})["result"]["grid"]
+    assert client.ok("view.volume", {"name": "physical_dose", "grid": "ct"})["result"] == on_ct
+    assert len(client.ok("view.volume", {"name": "physical_dose"})["buffers"][0]) > 4 * len(
+        response["buffers"][0]
+    )
+
+
+def test_stored_grid_volume_of_a_component_and_of_the_ct(pipeline):
+    client, _ = pipeline
+    response = client.ok("view.volume", {"name": "physical_dose_beam 1", "grid": "stored"})
+    assert response["result"]["grid"]["shape"] == [54, 84, 84]
+    assert response["result"]["name"] == "physical_dose_beam 1"
+    assert _array(response).shape == (54, 84, 84)
+
+    ct = client.ok("view.volume", {"name": "ct"})["result"]["grid"]
+    assert client.ok("view.volume", {"name": "ct", "grid": "stored"})["result"]["grid"] == ct
+
+
+def test_unknown_volume_grid_is_rejected(pipeline):
+    client, _ = pipeline
+    response = client.call("view.volume", {"name": "physical_dose", "grid": "both"})
+    assert response["error"]["type"] == "ValueError"
+    response = client.call("view.volume", {"name": "physical_dose_beam 7", "grid": "stored"})
+    assert response["error"]["type"] == "KeyError"
+
+
+def test_stored_grid_volume_is_cached_and_not_duplicated_on_the_ct_grid(pipeline):
+    client, session = pipeline
+    views = session.views
+    client.ok("view.volume", {"name": "physical_dose", "grid": "stored"})
+    assert views.stored_array("physical_dose") is views.stored_array("physical_dose")
+    assert views.stored_array("physical_dose") is not views.volume_array("physical_dose")
+
+
+def test_stored_grid_volume_of_a_quantity_stored_on_the_ct_grid(client):
+    client.ok("data.load_phantom", {"name": "TG119"})
+    session = client.manager.get(client.session)
+    ct = session.workspace.ct.cube_hu
+    array = np.zeros(sitk.GetArrayFromImage(ct).shape)
+    array[60:80, 60:100, 60:100] = 2.0
+    image = sitk.GetImageFromArray(array)
+    image.CopyInformation(ct)
+    session.workspace.result = {"physical_dose": image}
+
+    stored = client.ok("view.volume", {"name": "physical_dose", "grid": "stored"})
+    on_ct = client.ok("view.volume", {"name": "physical_dose"})
+    assert stored["result"]["grid"] == on_ct["result"]["grid"]
+    np.testing.assert_array_equal(_array(stored), _array(on_ct))
+    assert session.views.stored_array("physical_dose") is session.views.volume_array(
+        "physical_dose"
+    )
 
 
 class _FakeCT:

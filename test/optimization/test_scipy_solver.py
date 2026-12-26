@@ -294,3 +294,8 @@ def test_scipy_evaluates_on_the_device_of_x0(monkeypatch):
     x, _ = solver.solve(x0)
 
     assert x.device == x0.device
+
+
+def test_result_info_gives_the_objective_at_the_solution():
+    x, info = _solve_probe()
+    assert info["objective"] == pytest.approx(_probe_objective(x), rel=1e-12)

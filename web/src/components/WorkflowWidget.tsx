@@ -1,9 +1,10 @@
 import { useRef } from "react";
-import { featureStatus, type StageStatus } from "../api";
+import type { StageStatus } from "../api";
 import { actions, useApp, type Progress } from "../store/appStore";
-import { chooseAndLoadDij, loadFile, snapshotResult } from "../store/ioActions";
+import { chooseAndLoadDij, chooseAndLoadFolder, chooseAndLoadPhantom, exportPatient, loadFile, snapshotResult } from "../store/ioActions";
 import { resolvePendingChanges } from "../store/pendingChanges";
-import { loadAccept } from "./io/capabilities";
+import { FOLDER_IMPORT_TIP, folderImport, LOAD_FILE_TIP, loadAccept } from "./io/capabilities";
+import { START_HINT_TIP } from "./io/menuModel";
 import { statusWithFurtherResults } from "./io/models";
 import { ProgressBar } from "./common";
 
@@ -36,13 +37,16 @@ export function busyStatusText(busy: string, progress: Progress | null): string 
   return parts.length > 1 ? parts.join(" · ") : `${progress.label}…`;
 }
 
+const LOAD_PHANTOM_TIP =
+  "Choose an example patient or phantom provided with pyRadPlan (e.g. TG119) and load it";
+
 const SNAPSHOT_TIP =
   "Keep a copy of the current result in the workspace. Use File > Save Result… to write it to disk.";
 
 /**
  * Mirror of `pyRadPlan.gui.widgets.workflow.WorkflowWidget`: status row, busy bar and the stage
- * grid with the Qt buttons in the Qt places. Phantoms are opened from File > Open Example Phantom,
- * as in Qt.
+ * grid with the Qt buttons in the Qt places. Phantoms are opened from Load Example Case… or from
+ * File > Open Example Case, as in Qt.
  */
 export function WorkflowWidget() {
   const state = useApp((s) => s.state);
@@ -53,6 +57,8 @@ export function WorkflowWidget() {
   const fileInput = useRef<HTMLInputElement>(null);
 
   const connected = state !== null;
+  /** Where to start while nothing is loaded, like File > Open Example Case. */
+  const startHint = connected && !state.has.ct;
   const idle = connected && busy === null;
   const can = (key: string) => idle && Boolean(state?.actions[key]);
   const hasMethod = (m: string) => !info?.methods || info.methods.includes(m);
@@ -64,16 +70,13 @@ export function WorkflowWidget() {
 
   const statusText = busy ? busyStatusText(busy, progress) : statusWithFurtherResults(state?.status ?? "Connecting…", state?.results?.tags);
 
-  const dicom = featureStatus(info, "dicom_import");
-  const imageIo = featureStatus(info, "image_file_io");
-  const folderReason = !dicom.available
-    ? dicom.reason
-    : !imageIo.available
-      ? imageIo.reason
-      : "Folder import is not available in the web interface.";
+  const folder = folderImport(info);
   const dijSupported = hasMethod("data.load_dij");
   const dijEnabled = idle && dijSupported && state?.actions.load_dij !== false;
   const snapshotEnabled = idle && hasMethod("workflow.snapshot") && Boolean(state?.actions.snapshot);
+  const sequencing = state?.sequencing;
+  const sequencingSupported = hasMethod("workflow.sequence") && (!connected || sequencing !== undefined);
+  const sequenceTip = !sequencingSupported ? "This backend cannot run sequencing." : sequencing?.available ? undefined : (sequencing?.reason ?? undefined);
 
   /** Qt resolves unapplied plan edits before these steps (optimize and recalc outdate the dij). */
   const guarded = (step: string, outdatesInput: boolean, run: () => unknown) => async () => {
@@ -121,7 +124,7 @@ export function WorkflowWidget() {
         </div>
         <div className="wf-head">Export / Save</div>
 
-        <button className="btn" disabled={!idle} onClick={() => fileInput.current?.click()} data-testid="btn-load-file">
+        <button className="btn" disabled={!idle} title={LOAD_FILE_TIP} onClick={() => fileInput.current?.click()} data-testid="btn-load-file">
           Load File
         </button>
         <button
@@ -152,8 +155,9 @@ export function WorkflowWidget() {
 
         <button
           className="btn"
-          disabled
-          title={`Import a folder of DICOM data, or a folder of image files (CT + binary structure masks)\n\nNot available: ${folderReason}`}
+          disabled={!idle || !folder.available}
+          title={folder.available ? FOLDER_IMPORT_TIP : `${FOLDER_IMPORT_TIP}\n\nNot available: ${folder.reason}`}
+          onClick={() => void chooseAndLoadFolder()}
           data-testid="btn-load-folder"
         >
           Load Folder
@@ -176,13 +180,41 @@ export function WorkflowWidget() {
         >
           Recalculate Dose
         </button>
-        <span />
+        <button
+          className="btn"
+          disabled={!idle || !state?.has.ct || !hasMethod("export.bundle")}
+          title="Export the patient as DICOM, as binary images or as a workspace file"
+          onClick={() => void exportPatient()}
+          data-testid="btn-export"
+        >
+          Export…
+        </button>
 
-        <button className="btn" disabled title="Not yet implemented" data-testid="btn-import-binary">
-          Import from Binary
+        <button
+          className={`btn ${startHint ? "start-hint" : ""}`}
+          disabled={!idle || !hasMethod("data.provided_phantoms")}
+          title={
+            hasMethod("data.provided_phantoms")
+              ? startHint
+                ? `${START_HINT_TIP}\n${LOAD_PHANTOM_TIP}`
+                : LOAD_PHANTOM_TIP
+              : "This backend lists no provided phantoms."
+          }
+          onClick={() => void chooseAndLoadPhantom()}
+          data-testid="btn-load-phantom"
+        >
+          Load Example Case…
         </button>
         <span />
-        <span />
+        <button
+          className="btn"
+          disabled={!idle || !sequencingSupported || !sequencing?.available}
+          title={sequenceTip}
+          onClick={() => void guarded("Run Sequencing", false, () => actions.sequence())()}
+          data-testid="btn-sequence"
+        >
+          Run Sequencing
+        </button>
         <span />
       </div>
 

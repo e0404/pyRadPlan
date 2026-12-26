@@ -122,5 +122,5 @@ def test_LinearScaling_alpha_beta(sample_parameters):
 
 
 def test_model_parameters_are_configurable():
-    assert Wedenberg(p1=0.5).p1_WED == 0.5
-    assert LinearScaling(upper_let_threshold=20.0).p_upperLETThreshold == 20.0
+    assert Wedenberg(p1=0.5).p1 == 0.5
+    assert LinearScaling(upper_let_threshold=20.0).upper_let_threshold == 20.0

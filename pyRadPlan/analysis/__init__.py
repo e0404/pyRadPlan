@@ -1,6 +1,7 @@
 """Treatment plan analysis tools and metrics."""
 
 from ._dvh import DVH, DVHCollection
+from ._gamma import GammaResult, gamma_index
 from ._qi import (
     DEFAULT_REF_VOLS,
     QI,
@@ -19,6 +20,8 @@ from ._qi import (
 __all__ = [
     "DVH",
     "DVHCollection",
+    "GammaResult",
+    "gamma_index",
     "DEFAULT_REF_VOLS",
     "QI",
     "QICollection",

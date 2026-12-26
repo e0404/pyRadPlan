@@ -28,7 +28,14 @@ from collections.abc import Collection, Mapping
 
 import annotated_types
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    create_model,
+    model_validator,
+)
 from pydantic.fields import FieldInfo
 from pydantic_core import PydanticUndefined
 
@@ -160,14 +167,42 @@ class ConfigurableAlgorithm:
             for name in cls._collect_parameter_names(hints)
         }
 
+        def _migrate(data: Any) -> Any:
+            return cls._migrate_config(dict(data)) if isinstance(data, Mapping) else data
+
         model = create_model(
             f"{cls.__name__}Config",
             __base__=AlgorithmConfig,
             __doc__=f"Configuration parameters of {cls.__name__}.",
+            __validators__={
+                "migrate_deprecated_entries": model_validator(mode="before")(_migrate)
+            },
             **field_defs,
         )
         setattr(cls, _CONFIG_MODEL_ATTR, model)
         return model
+
+    @classmethod
+    def _migrate_config(cls, values: dict[str, Any]) -> dict[str, Any]:
+        """
+        Translate deprecated entries of a configuration to the current parameters.
+
+        Applied by :meth:`apply_config` and before validation through :meth:`config_model`,
+        so configurations stored with deprecated entries (e.g. in a plan edited in a GUI form)
+        keep their meaning. Override to translate renamed or replaced parameters.
+
+        Parameters
+        ----------
+        values : dict[str, Any]
+            Configuration entries, keyed by name or camelCase alias. A copy the
+            implementation may modify.
+
+        Returns
+        -------
+        dict[str, Any]
+            The configuration with deprecated entries translated.
+        """
+        return values
 
     @classmethod
     def _collect_parameter_names(cls, hints: dict) -> list[str]:
@@ -292,6 +327,7 @@ class ConfigurableAlgorithm:
         """
         if isinstance(values, BaseModel):
             values = {name: getattr(values, name) for name in values.model_fields_set}
+        values = self._migrate_config(dict(values))
 
         model = self.config_model()
         alias_map = {info.alias: name for name, info in model.model_fields.items() if info.alias}

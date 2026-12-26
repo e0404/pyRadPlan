@@ -1,8 +1,9 @@
 import numpy as np
 import pytest
 
-from pyRadPlan.analysis import DEFAULT_REF_VOLS, DVH, QICollection
+from pyRadPlan.analysis import DEFAULT_REF_VOLS, DVH, GammaResult, QICollection, gamma_index
 from pyRadPlan.analysis._units import safe_unit
+from pyRadPlan.app._analysis import GAMMA_ALL_REGION, gamma_histogram, gamma_region_stats
 
 
 @pytest.fixture(scope="module")
@@ -160,3 +161,217 @@ def test_compare_units_of_rbe_weighted_doses_of_two_saved_results(client):
     assert dvh["label"] == "RBE-weighted Dose"
     sets = client.ok("analysis.dvh", {"keys": ["protons/effect"]})["result"]["sets"]
     assert sets[0]["name"] == "Effect (protons)"
+
+
+def _gamma_map(response):
+    descriptor = response["result"]["gamma"]["data"]
+    data = np.frombuffer(response["buffers"][descriptor["$array"]], dtype=np.float32)
+    return data.reshape(descriptor["shape"])
+
+
+def test_gamma_matches_gamma_index_on_the_ct_grid(pipeline):
+    client, session = pipeline
+    params = {
+        "reference": "physical_dose",
+        "evaluated": "physical_dose_beam 0",
+        "dta": 3.0,
+        "dose_diff": 3.0,
+        "threshold": 10.0,
+        "interp_fraction": 3,
+        "names": ["Core"],
+    }
+    response = client.ok("analysis.gamma", params)
+    result = response["result"]
+    views = session.views
+    spacing = result["gamma"]["grid"]["spacing"]
+    expected = gamma_index(
+        views.volume_array("physical_dose"),
+        views.volume_array("physical_dose_beam 0"),
+        spacing[::-1],
+        interp_fraction=3,
+    )
+    gamma = _gamma_map(response)
+    assert gamma.shape == tuple(result["gamma"]["grid"]["shape"])
+    np.testing.assert_allclose(gamma, expected.gamma.astype(np.float32), equal_nan=True)
+
+    assert result["criteria_label"] == expected.criteria_label()
+    assert result["criteria"]["normalization_dose"] == pytest.approx(
+        float(views.volume_array("physical_dose").max())
+    )
+    assert not result["criteria"]["custom_normalization"]
+    assert result["criteria"]["interp_fraction"] == 3
+    assert result["warnings"] == []
+
+    every, core = result["regions"]
+    assert every["name"] == GAMMA_ALL_REGION and every["index"] is None
+    assert every["pass_rate"] == pytest.approx(expected.pass_rate())
+    assert core["name"] == "Core" and core["color"] is not None
+    mask = views.mask_array(core["index"])
+    stats = gamma_region_stats(expected, mask)
+    for field in ("pass_rate", "mean", "max", "voxels", "capped"):
+        assert core[field] == pytest.approx(stats[field])
+    np.testing.assert_allclose(core["histogram"], gamma_histogram(expected, mask))
+    assert len(result["histogram_edges"]) == len(core["histogram"]) + 1
+    assert sum(every["histogram"]) == pytest.approx(100.0)
+
+
+def test_gamma_of_identical_doses_passes_everywhere(pipeline):
+    client, _ = pipeline
+    response = client.ok(
+        "analysis.gamma",
+        {
+            "reference": "physical_dose",
+            "evaluated": "physical_dose",
+            "local": True,
+            "normalization_dose": 2.0,
+            "interp_fraction": 2,
+        },
+    )
+    result = response["result"]
+    assert result["criteria"]["local"] and result["criteria"]["custom_normalization"]
+    assert result["criteria"]["normalization_dose"] == 2.0
+    evaluated = _gamma_map(response)
+    evaluated = evaluated[np.isfinite(evaluated)]
+    assert evaluated.size and np.all(evaluated == 0.0)
+    every = result["regions"][0]
+    assert every["pass_rate"] == 100.0 and every["max"] == 0.0
+    assert every["histogram"][0] == pytest.approx(100.0)
+
+
+def test_gamma_refuses_unknown_quantities_and_invalid_criteria(pipeline):
+    client, _ = pipeline
+    response = client.call("analysis.gamma", {"reference": "nope", "evaluated": "physical_dose"})
+    assert not response["ok"] and response["error"]["type"] == "KeyError"
+    response = client.call(
+        "analysis.gamma",
+        {"reference": "physical_dose", "evaluated": "physical_dose", "dta": 0.0},
+    )
+    assert not response["ok"] and response["error"]["type"] == "ValueError"
+
+
+def test_gamma_region_stats_cap_values_beyond_the_search():
+    gamma = np.array([[[0.5, 1.0, 1.5, 5.0, np.nan]]])
+    result = GammaResult(gamma, dta=3.0, dose_diff=3.0, threshold=10.0, max_gamma=2.0)
+    stats = gamma_region_stats(result)
+    assert stats["voxels"] == 4 and stats["pass_rate"] == 50.0
+    assert stats["capped"] and stats["max"] == 2.0
+    assert stats["mean"] == pytest.approx((0.5 + 1.0 + 1.5 + 2.0) / 4)
+    empty = gamma_region_stats(result, np.zeros_like(gamma, dtype=bool))
+    assert empty == {"pass_rate": None, "mean": None, "max": None, "capped": False, "voxels": 0}
+    histogram = gamma_histogram(result)
+    assert histogram.sum() == pytest.approx(100.0) and histogram[-1] == pytest.approx(25.0)
+
+
+def _stored_image(session, key="physical_dose"):
+    return session.workspace.result[key].values
+
+
+def test_dvh_is_on_the_ct_grid_by_default(pipeline):
+    client, session = pipeline
+    assert not session.workspace.result.is_on_ct_grid
+    result = client.ok("analysis.dvh", {"names": ["Core"]})["result"]
+    assert result["grid"] == "ct"
+    sets = client.ok("analysis.dvh", {"keys": ["physical_dose"]})["result"]["sets"]
+    assert sets[0]["grid"] == "ct"
+
+
+def test_dvh_on_the_dose_grid_uses_the_full_structures_on_that_grid(pipeline):
+    import SimpleITK as sitk
+
+    from pyRadPlan.core import grid_of_image
+
+    client, session = pipeline
+    params = {"keys": ["physical_dose"], "num_points": 500, "range": "per_structure"}
+    response = client.ok("analysis.dvh", {**params, "grid": "dose"})
+    (dvh_set,) = response["result"]["sets"]
+    assert dvh_set["grid"] == "dose"
+
+    image = _stored_image(session)
+    values = sitk.GetArrayFromImage(image).astype(np.float32)
+    cst = session.workspace.cst.on_grid(grid_of_image(image), apply_overlap=False)
+    assert values.shape == (54, 84, 84)
+    for voi, curve in zip(cst.vois, dvh_set["curves"]):
+        mask = sitk.GetArrayFromImage(voi.mask) != 0
+        expected = DVH.compute(values, mask, num_points=500)
+        dose, volume = _arrays(response, curve)
+        np.testing.assert_allclose(dose, expected.bins.astype(np.float32))
+        np.testing.assert_allclose(volume, expected.cum_volume.astype(np.float32), atol=1e-4)
+        assert curve["stats"]["max"] == pytest.approx(float(values[mask].max()))
+
+    on_ct = client.ok("analysis.dvh", {**params, "grid": "ct"})["result"]["sets"][0]
+    assert on_ct["grid"] == "ct"
+    ct_curve = on_ct["curves"][-1]["stats"]
+    dose_curve = dvh_set["curves"][-1]["stats"]
+    assert ct_curve["max"] == pytest.approx(dose_curve["max"], rel=0.05)
+
+
+def test_dose_grid_analysis_is_cached_with_the_structures(pipeline):
+    client, session = pipeline
+    views = session.views
+    client.ok("analysis.dvh", {"keys": ["physical_dose"], "grid": "dose"})
+    first = views.dose_structures("physical_dose")
+    client.ok("analysis.dvh", {"keys": ["physical_dose_beam 1"], "grid": "dose"})
+    assert views.dose_structures("physical_dose_beam 1") is first
+    assert views.stored_mask_array("physical_dose", 0) is views.stored_mask_array(
+        "physical_dose_beam 1", 0
+    )
+    assert views.stored_array("physical_dose") is views.stored_array("physical_dose")
+
+
+def test_v0_dvh_on_the_dose_grid(pipeline):
+    client, session = pipeline
+    result = client.ok("analysis.dvh", {"names": ["Core"], "grid": "dose"})["result"]
+    assert result["grid"] == "dose"
+    (curve,) = result["curves"]
+    assert curve["dose"]["shape"] == [500]
+
+
+def test_unknown_analysis_grids_are_refused(pipeline):
+    client, _ = pipeline
+    for method, params in (
+        ("analysis.dvh", {"names": ["Core"]}),
+        ("analysis.dvh", {"keys": ["physical_dose"]}),
+        ("analysis.qi", {"quantity": "physical_dose"}),
+    ):
+        response = client.call(method, {**params, "grid": "both"})
+        assert response["error"]["type"] == "ValueError", method
+
+
+def test_quality_indicators_on_the_dose_grid(pipeline):
+    from pyRadPlan.analysis import QICollection
+
+    client, session = pipeline
+    params = {"quantity": "physical_dose", "ref_vols": [50.0], "ref_doses": [20.0]}
+    assert client.ok("analysis.qi", params)["result"]["grid"] == "ct"
+
+    result = client.ok("analysis.qi", {**params, "grid": "dose"})["result"]
+
+    assert result["grid"] == "dose"
+    expected = QICollection.from_structure_set(
+        session.workspace.cst,
+        _stored_image(session),
+        ref_vols=[50.0],
+        ref_doses=[20.0],
+        grid="dose",
+    )
+    assert [row["name"] for row in result["rows"]] == list(expected.structures)
+    for row in result["rows"]:
+        for metric, value in row["values"].items():
+            assert value == pytest.approx(expected[row["name"]][metric].value), metric
+
+
+def test_dose_grid_analysis_of_a_quantity_on_the_ct_grid_runs_on_the_ct_grid(client):
+    import SimpleITK as sitk
+
+    client.ok("data.load_phantom", {"name": "TG119"})
+    session = client.manager.get(client.session)
+    array = np.zeros(sitk.GetArrayFromImage(session.workspace.ct.cube_hu).shape)
+    array[60:80, 60:100, 60:100] = 2.0
+    image = sitk.GetImageFromArray(array)
+    image.CopyInformation(session.workspace.ct.cube_hu)
+    session.workspace.result = {"physical_dose": image}
+
+    response = client.ok("analysis.dvh", {"names": ["Core"], "grid": "dose"})["result"]
+    assert response["grid"] == "ct"
+    qi = client.ok("analysis.qi", {"quantity": "physical_dose", "grid": "dose"})["result"]
+    assert qi["grid"] == "ct"

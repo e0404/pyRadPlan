@@ -15,12 +15,14 @@ in :ref:`quickstart`.
     biological_models
     biological_base_data
     patient_data
+    voxelplan
     steering
     dose_calculation
     uncertainty
     optimization
     quantities
     visualization
+    gamma_analysis
     ai_agents
     ai_modelhub
 

@@ -219,10 +219,9 @@ def test_resolution_result_holds_two_provenances_per_structure(monkeypatch):
     assert resolution.kernel_set_ids == ("lem1", "mmkm")
     assert resolution.pairs() == {"PTV": ("lem1", 0), "OAR": ("mmkm", 0)}
 
-    model = KernelBasedLQModel()
-    monkeypatch.setattr(model, "resolve", lambda *args, **kwargs: resolution)
+    monkeypatch.setattr(KernelBasedLQModel, "resolve", lambda *args, **kwargs: resolution)
     with pytest.raises(NotImplementedError, match="one kernel set per formalism"):
-        model.evaluator(None, {"tissue_class": np.asarray([LEM_A01, HSG])})
+        KernelBasedLQModel().evaluator(None, {"tissue_class": np.asarray([LEM_A01, HSG])})
 
 
 @pytest.mark.parametrize(

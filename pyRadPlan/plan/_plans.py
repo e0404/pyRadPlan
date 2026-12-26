@@ -88,7 +88,7 @@ class Plan(PyRadPlanBaseModel, ABC):
         description="Uncertainty scenario model (name, {'model': name, **parameters}, model "
         "instance or ScenarioSet). ``mult_scen`` / ``multScen`` are accepted as aliases.",
     )
-    bio_model: Optional[Any] = Field(
+    bio_model: Optional[BiologicalModel] = Field(
         default=None,
         description="Biological model: name, {'model': name, **parameters} or instance. "
         "Defaults per radiation mode.",
@@ -113,6 +113,11 @@ class Plan(PyRadPlanBaseModel, ABC):
             This method should be overridden in derived classes.
         """
         raise NotImplementedError("This method should be overridden in derived classes")
+
+    @field_validator("bio_model", mode="before")
+    @classmethod
+    def _resolve_bio_model(cls, v: Any) -> Optional[BiologicalModel]:
+        return None if v is None else create_bio_model(v)
 
     @model_validator(mode="after")
     def validate_bio_model(self) -> "Plan":

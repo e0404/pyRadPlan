@@ -10,7 +10,7 @@ import pydicom
 import pytest
 import SimpleITK as sitk
 
-from pyRadPlan.core import Grid
+from pyRadPlan.core import Grid, resample_image
 from pyRadPlan.ct import CT, DicomInfo, resample_ct, validate_ct
 from pyRadPlan.io import load_data, load_patient, save_data
 from pyRadPlan.io._helpers import roi_interpreted_type
@@ -41,6 +41,31 @@ def _export(tmp_path, ct=None, cst=None, dose=None, **kwargs):
     out = tmp_path / "out"
     DicomExporter(out, **kwargs).save(ct=ct, cst=cst, dose=dose)
     return out
+
+
+def test_unexported_ct_is_referenced_not_written(dicom_patient, tmp_path):
+    """export_ct=False keeps the CT's identifiers and references its imported series."""
+    ct, cst = dicom_patient
+    info = ct.dicom_info
+    out = _export(tmp_path, ct=ct, cst=cst, export_ct=False)
+    assert sorted(p.name for p in out.glob("*.dcm")) == ["RTSTRUCT.dcm"]
+    ref = _read(out / "RTSTRUCT.dcm").ReferencedFrameOfReferenceSequence[0]
+    assert ref.FrameOfReferenceUID == info.frame_of_reference_uid
+    series = ref.RTReferencedStudySequence[0].RTReferencedSeriesSequence[0]
+    assert series.SeriesInstanceUID == info.series_instance_uid
+    assert [i.ReferencedSOPInstanceUID for i in series.ContourImageSequence] == list(
+        info.sop_instance_uids
+    )
+
+    out = tmp_path / "seg"
+    DicomExporter(out, structure_format="seg", export_ct=False, anonymize=True).save(
+        ct=ct, cst=cst
+    )
+    seg = _read(out / "SEG.dcm")
+    assert sorted(p.name for p in out.glob("*.dcm")) == ["SEG.dcm"]
+    # Anonymized, the original CT series is not referenced.
+    assert "ReferencedSeriesSequence" not in seg
+    assert seg.FrameOfReferenceUID != info.frame_of_reference_uid
 
 
 def _dose_like(ct):
@@ -712,7 +737,8 @@ def test_result_export_values_round_trip(tmp_path):
     DicomExporter(out).save(result=result)
     back = import_dose(out / "RTDOSE_physical_dose.dcm")
     ref = sitk.GetArrayFromImage(result["physical_dose"])
-    np.testing.assert_allclose(sitk.GetArrayFromImage(back), ref, rtol=1e-6, atol=1e-6)
+    # 16-bit quantization: within one step of max / (2**16 - 1).
+    np.testing.assert_allclose(sitk.GetArrayFromImage(back), ref, rtol=0, atol=ref.max() / 65535)
 
 
 def test_result_without_dose_raises(tmp_path):
@@ -806,7 +832,7 @@ def test_save_data_result_and_pln(photon_data, photon_result, tmp_path, caplog):
     assert len(list(out.glob("RTDOSE_physical_dose_beam*.dcm"))) == n_beams
     back = DicomImporter(out).load_dose()
     ref = sitk.GetArrayFromImage(photon_result["physical_dose"].values)
-    np.testing.assert_allclose(sitk.GetArrayFromImage(back), ref, atol=ref.max() * 1e-6)
+    np.testing.assert_allclose(sitk.GetArrayFromImage(back), ref, atol=ref.max() / 65535)
 
 
 def test_other_exporters_unaffected_by_result_and_pln(photon_data, tmp_path):
@@ -937,6 +963,75 @@ def test_non_axial_dose_geometry(tmp_path, direction):
                 )
 
 
+def _dose_with_margins(direction):
+    rng = np.random.default_rng(2)
+    values = np.zeros((8, 9, 10))  # (z, y, x)
+    values[2:5, 3:7, 0:4] = rng.random((3, 4, 4)) + 0.1
+    image = sitk.GetImageFromArray(values)
+    image.SetSpacing((1.5, 2.0, 2.5))
+    image.SetDirection(direction)
+    image.SetOrigin((5.0, -3.0, 12.0))
+    return image
+
+
+@pytest.mark.parametrize("direction", _DIRECTIONS.values(), ids=_DIRECTIONS.keys())
+def test_dose_is_stored_on_the_box_with_dose(tmp_path, direction):
+    padded = _dose_with_margins(direction)
+    values = sitk.GetArrayFromImage(padded)
+    out = tmp_path / "out"
+    DicomExporter(out).save(dose=padded)
+
+    # The box of the dose plus a zero voxel around it, cut at the edge of the grid (x < 0).
+    ds = _read(out / "RTDOSE.dcm")
+    assert (ds.BitsAllocated, ds.BitsStored, ds.HighBit) == (16, 16, 15)
+    assert (ds.NumberOfFrames, ds.Rows, ds.Columns) == (5, 6, 5)
+    for i, j, k in [(0, 0, 0), (4, 5, 4)]:
+        np.testing.assert_allclose(
+            _voxel_position(ds, i, j, k),
+            padded.TransformIndexToPhysicalPoint((i, j + 2, k + 1)),
+            atol=1e-6,
+        )
+    back = sitk.Resample(
+        import_dose(out / "RTDOSE.dcm"), padded, sitk.Transform(), sitk.sitkNearestNeighbor, 0.0
+    )
+    np.testing.assert_allclose(
+        sitk.GetArrayFromImage(back), values, rtol=0, atol=values.max() / 65535
+    )
+
+
+def test_stored_box_interpolates_like_the_full_grid(tmp_path):
+    dose = _dose_with_margins((1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0))
+    reference = sitk.Image([30, 24, 20], sitk.sitkFloat32)
+    reference.SetSpacing((0.5, 0.75, 1.0))
+    reference.SetOrigin((5.3, -3.4, 12.2))
+    out = tmp_path / "out"
+    DicomExporter(out).save(dose=dose)
+
+    def on_reference(image):
+        return sitk.GetArrayFromImage(
+            resample_image(
+                image, interpolator=sitk.sitkLinear, target_image=reference, extrapolate=0
+            )
+        )
+
+    expected = on_reference(dose)
+    np.testing.assert_allclose(
+        on_reference(import_dose(out / "RTDOSE.dcm")),
+        expected,
+        rtol=0,
+        atol=1e-4 * expected.max(),
+    )
+
+
+def test_a_zero_dose_keeps_its_grid(tmp_path):
+    dose = sitk.Image([6, 5, 4], sitk.sitkFloat64)
+    out = tmp_path / "out"
+    DicomExporter(out).save(dose=dose)
+    ds = _read(out / "RTDOSE.dcm")
+    assert (ds.NumberOfFrames, ds.Rows, ds.Columns) == (4, 5, 6)
+    assert not ds.pixel_array.any()
+
+
 def test_flipped_dose_reimport(tmp_path):
     dose = _oriented_dose(_FLIP_Z)
     out = tmp_path / "out"
@@ -948,8 +1043,9 @@ def test_flipped_dose_reimport(tmp_path):
         dose.TransformIndexToPhysicalPoint((2, 1, 3)),
         atol=1e-6,
     )
+    values = sitk.GetArrayFromImage(dose)
     np.testing.assert_allclose(
-        sitk.GetArrayFromImage(back), sitk.GetArrayFromImage(dose), rtol=1e-6
+        sitk.GetArrayFromImage(back), values, rtol=0, atol=values.max() / 65535
     )
 
 
@@ -1011,8 +1107,10 @@ def test_dvh_sequence_matches_dvh_compute(dvh_export):
 
     out, cst, dose = dvh_export
     ds = _read(out / "RTDOSE.dcm")
-    stored = sitk.GetImageFromArray(ds.pixel_array.astype(np.float64) * float(ds.DoseGridScaling))
-    stored.CopyInformation(dose)
+    # The file holds the box with dose; the DVHs count the voxels outside it as zero dose.
+    stored = sitk.Resample(
+        import_dose(out / "RTDOSE.dcm"), dose, sitk.Transform(), sitk.sitkNearestNeighbor, 0.0
+    )
     spacing = stored.GetSpacing()
     voxel_volume = spacing[0] * spacing[1] * spacing[2] / 1000.0
 

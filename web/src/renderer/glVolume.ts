@@ -2,9 +2,11 @@
  * A scalar volume as a WebGL2 3-D texture, sampled with `texelFetch` (nearest voxel, like
  * the Qt viewer), so integer formats work without conversion: int16 CT stays 2 bytes per
  * voxel. Volumes exceeding `MAX_3D_TEXTURE_SIZE` (or failing to allocate) fall back to
- * uploading only the displayed slice.
+ * uploading only the displayed slice. A quantity on another grid than the display grid is
+ * sampled by the shader (`shaders.ts`) from the whole texture; in the slice fallback it is
+ * resampled onto the displayed CT slice on the CPU (`sampler`) and uploaded like a CT slice.
  */
-import { extractSlice, texelMapping, type SliceLayout, type VolumeGeometry } from "./geometry";
+import { extractSlice, texelMapping, type SliceData, type SliceLayout, type VolumeGeometry } from "./geometry";
 import type { SamplerKind } from "./shaders";
 
 export type VoxelArray =
@@ -53,12 +55,15 @@ const SLICE_MAP: TexelMap = {
   dirV: new Int32Array([0, 1, 0]),
 };
 
+/** Resamples the volume onto slice `index` of the display grid (CT layout), as `extractSlice` does for its own grid. */
+export type SliceSampler = (layout: SliceLayout, index: number) => SliceData<Float32Array>;
+
 export class GLVolume {
   readonly kind: SamplerKind;
   readonly sliceMode: boolean;
   readonly bytes: number;
   private readonly texture: WebGLTexture;
-  private readonly format: Format;
+  private format: Format;
   private uploadedSlice: string | null = null;
 
   constructor(
@@ -66,9 +71,9 @@ export class GLVolume {
     private readonly data: VoxelArray,
     private readonly geom: VolumeGeometry,
     forceSliceMode = false,
+    private readonly sampler: SliceSampler | null = null,
   ) {
     this.format = textureFormat(gl, data);
-    this.kind = this.format.kind;
     const texture = gl.createTexture();
     if (!texture) throw new Error("createTexture failed");
     this.texture = texture;
@@ -91,6 +96,9 @@ export class GLVolume {
       if (gl.getError() !== gl.NO_ERROR) sliceMode = true;
     }
     this.sliceMode = sliceMode;
+    // The slices of a resampled volume are float32 whatever the stored type.
+    if (sliceMode && sampler) this.format = textureFormat(gl, new Float32Array(0));
+    this.kind = this.format.kind;
     const elem = this.format.ctor === Float32Array ? 4 : (data.BYTES_PER_ELEMENT ?? 4);
     this.bytes = sliceMode ? 0 : nx * ny * nz * elem;
   }
@@ -99,15 +107,18 @@ export class GLVolume {
     return data instanceof Float64Array ? new Float32Array(data) : data;
   }
 
-  /** Bind to `unit` and return the texel mapping for the given slice. */
-  bind(unit: number, layout: SliceLayout, index: number, plane: string): TexelMap {
+  /**
+   * Bind to `unit` and return the texel mapping for the given slice. `variant` tells slices
+   * that differ for the same index apart (how a resampling sampler interpolates).
+   */
+  bind(unit: number, layout: SliceLayout, index: number, plane: string, variant = ""): TexelMap {
     const gl = this.gl;
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_3D, this.texture);
     if (!this.sliceMode) return texelMapping(layout, index);
-    const key = `${plane}:${index}`;
+    const key = `${plane}:${index}:${variant}`;
     if (this.uploadedSlice !== key) {
-      const slice = extractSlice(this.data, this.geom, layout, index, this.format.ctor);
+      const slice = this.sampler ? this.sampler(layout, index) : extractSlice(this.data, this.geom, layout, index, this.format.ctor);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
       gl.texImage3D(
         gl.TEXTURE_3D,

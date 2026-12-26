@@ -126,8 +126,9 @@ def import_seg(
     seg_dataset : pydicom.Dataset
         The SEG DICOM dataset (with pixel data).
     ct_datasets : list
-        The CT pydicom datasets. Unused: frames are placed through their own plane
-        position and orientation relative to the CT grid.
+        The CT pydicom datasets. Frames are placed through their own plane position and
+        orientation; only frames without a plane position take the geometry of the CT
+        slice they derive from.
     ct : CT
         The reference pyRadPlan CT object.
     reporter : ProgressReporter, optional
@@ -148,7 +149,7 @@ def import_seg(
         pixel_array = pixel_array[np.newaxis]
     segments = seg_dataset.SegmentSequence
 
-    frame_targets = _seg_frame_targets(seg_dataset, ct)
+    frame_targets = _seg_frame_targets(seg_dataset, ct, ct_datasets)
     frame_segments = [seg_num for seg_num, _ in frame_targets]
 
     reporter = reporter if reporter is not None else ProgressReporter()
@@ -372,7 +373,10 @@ def _compute_segment_mask(ct, roi_contour, interpolators=None):
     x_interp, y_interp = interpolators if interpolators is not None else _axis_interpolators(ct)
 
     segment_cube = np.zeros(ct.cube_dim, dtype=np.uint8)
-    ct_z_positions = np.asarray(ct.z, dtype=float)
+    # Not ct.z, which ignores the direction: positions decrease on a feet-first CT
+    ct_z_positions = np.array(
+        [ct.cube_hu.TransformIndexToPhysicalPoint((0, 0, k))[2] for k in range(ct.cube_dim[2])]
+    )
     z_margin = 0.5 * float(np.abs(np.diff(ct_z_positions)).max(initial=0.0) or 1.0)
 
     planes = {}
@@ -429,14 +433,15 @@ def _functional_group_value(frame_group, shared_group, sequence_name, attribute)
     return None
 
 
-def _seg_frame_targets(seg_dataset, ct):
+def _seg_frame_targets(seg_dataset, ct, ct_datasets):
     """Map every SEG frame to its segment number and a pixel-to-CT-voxel function.
 
     SEG frames are stored in image row/column order, so a pixel is placed through the
     frame's own position and orientation (per-frame or shared functional groups)
     onto the CT grid, whatever the patient position or direction of the CT. Frames
-    without a plane position fall back to the CT slice they derive from, assuming
-    the CT's in-plane orientation.
+    without a plane position take the geometry of the CT slice they derive from. Without
+    that slice's dataset they are placed by its index, assuming the CT's in-plane
+    orientation.
 
     Returns
     -------
@@ -447,7 +452,16 @@ def _seg_frame_targets(seg_dataset, ct):
     image = ct.cube_hu
     shared = _first_item(seg_dataset, "SharedFunctionalGroupsSequence")
     ct_spacing = image.GetSpacing()
-    sop_uids = list(getattr(getattr(ct, "dicom_info", None), "sop_instance_uids", None) or [])
+    dicom_info = getattr(ct, "dicom_info", None)
+    series_uid = getattr(dicom_info, "series_instance_uid", None)
+    sop_uids = list(getattr(dicom_info, "sop_instance_uids", None) or [])
+    # The slices of the CT's own series (of a 4D CT: the first phase). Not selected by
+    # sop_uids, which is unset for a series whose slices are not the CT's (e.g. sagittal)
+    sources = {
+        str(ds.SOPInstanceUID): ds
+        for ds in ct_datasets or []
+        if str(getattr(ds, "SeriesInstanceUID", "")) == series_uid
+    }
     targets = []
 
     for frame_group in getattr(seg_dataset, "PerFrameFunctionalGroupsSequence", None) or []:
@@ -466,6 +480,13 @@ def _seg_frame_targets(seg_dataset, ct):
             frame_group, shared, "PixelMeasuresSequence", "PixelSpacing"
         )
 
+        source_uid = _derivation_source_uid(frame_group)
+        source = sources.get(source_uid)
+        if position is None and getattr(source, "ImagePositionPatient", None) is not None:
+            position = source.ImagePositionPatient
+            orientation = getattr(source, "ImageOrientationPatient", orientation)
+            pixel_spacing = getattr(source, "PixelSpacing", pixel_spacing)
+
         if position is not None:
             if orientation is None:
                 orientation = _ct_orientation(image)
@@ -474,7 +495,7 @@ def _seg_frame_targets(seg_dataset, ct):
             targets.append((seg_num, _plane_to_voxel(image, position, orientation, pixel_spacing)))
             continue
 
-        slice_idx = _derivation_slice_index(frame_group, sop_uids)
+        slice_idx = sop_uids.index(source_uid) if source_uid in sop_uids else None
         targets.append((seg_num, _slice_to_voxel(slice_idx) if slice_idx is not None else None))
 
     return targets
@@ -515,14 +536,12 @@ def _plane_to_voxel(image, position, orientation, pixel_spacing):
     return to_voxel
 
 
-def _derivation_slice_index(frame_group, sop_uids):
-    """Index of the CT slice a frame derives from, via its source image reference."""
+def _derivation_source_uid(frame_group):
+    """SOP instance UID of the image a frame derives from, or None."""
     derivation = _first_item(frame_group, "DerivationImageSequence")
     source = _first_item(derivation, "SourceImageSequence") if derivation is not None else None
     uid = getattr(source, "ReferencedSOPInstanceUID", None) if source is not None else None
-    if uid is None or str(uid) not in sop_uids:
-        return None
-    return sop_uids.index(str(uid))
+    return str(uid) if uid is not None else None
 
 
 def _slice_to_voxel(slice_idx):

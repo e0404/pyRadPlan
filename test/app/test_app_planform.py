@@ -70,7 +70,8 @@ def test_plan_options_list_the_registries(web_client):
     assert options["beam_presets"] and options["beam_presets"][0]["typical"]
     fields = {f["name"]: f for f in options["fields"]}
     assert fields["num_of_fractions"]["min"] == 1 and fields["num_of_fractions"]["advanced"]
-    assert fields["run_sequencing"]["editable"] is False
+    assert fields["run_dao"]["editable"] is False
+    assert "run_sequencing" not in fields
 
     protons = web_client.ok("plan.options", {"radiation_mode": "protons"})["result"]
     assert json.loads(protons["default_bio_model"])["model"] == "constant_rbe"
@@ -354,3 +355,126 @@ def test_plan_set_rejects_a_plain_bio_model_specification():
         session.set_plan(
             {"radiation_mode": "protons", "bio_model": {"model": "constant_rbe", "rbe": 1.2}}
         )
+
+
+def test_sequencing_settings_are_a_plan_change():
+    from pyRadPlan.app._forms import FormValidationError
+    from pyRadPlan.app._planform import changes_from_form, plan_form_values
+    from pyRadPlan.plan import PhotonPlan
+
+    session = Session(auto_plan=False)
+    session.workspace.pln = PhotonPlan(prop_seq={"kept": 1})
+    off = {"run": False, "sequencer": None, "values": {}}
+    assert plan_form_values(session.workspace.pln)["sequencing"] == off
+
+    sequencing = {"run": True, "sequencer": "xia", "values": {"num_of_levels": 9}}
+    form = {**plan_form_values(session.workspace.pln), "sequencing": sequencing}
+    changes = changes_from_form(session.workspace.pln, form)
+    assert changes == {"sequencing": sequencing}
+    session.set_plan(changes)
+
+    # Entries of the plan the form does not edit are kept
+    pln = session.workspace.pln
+    assert pln.prop_seq == {
+        "kept": 1,
+        "run_sequencing": True,
+        "sequencer": "xia",
+        "num_of_levels": 9,
+    }
+    assert plan_form_values(pln)["sequencing"] == sequencing
+    assert changes_from_form(pln, form) == {}
+
+    session.set_plan({"sequencing": off})
+    assert session.workspace.pln.prop_seq == {"kept": 1}
+
+    with pytest.raises(FormValidationError, match="not available"):
+        session.set_plan({"sequencing": {"run": True, "sequencer": "nope"}})
+    with pytest.raises(FormValidationError, match="num_of_levels"):
+        session.set_plan({"sequencing": {**sequencing, "values": {"num_of_levels": "many"}}})
+    # Another radiation mode starts without the sequencing of the photon plan
+    session.set_plan({"sequencing": sequencing})
+    session.set_plan({"radiation_mode": "protons"})
+    assert not session.workspace.pln.prop_seq
+
+
+def test_form_choices_list_the_engine_suggestions(client, monkeypatch):
+    """``plan.form_choices`` serves an algorithm's ``config_choices`` apart from the form."""
+    from pyRadPlan.dose.engines import AIBeamletEngine
+
+    calls = []
+
+    def config_choices(radiation_mode=None):
+        calls.append(radiation_mode)
+        return {
+            "model": ["org/a", "org/b", "org/a"],
+            "mult_scen": ["hidden: set elsewhere"],
+            "no_such_field": ["x"],
+        }
+
+    monkeypatch.setattr(AIBeamletEngine, "config_choices", staticmethod(config_choices))
+    params = {"kind": "engine", "name": "AIBeamlet", "radiation_mode": "protons"}
+    form = client.ok("plan.form", params)["result"]
+    assert calls == []  # the form itself never looks suggestions up
+    assert next(f for f in form["fields"] if f["name"] == "model")["type"] == "str"
+
+    result = client.ok("plan.form_choices", params)["result"]
+    assert calls == ["protons"]
+    assert result == {
+        "id": "engine:AIBeamlet",
+        "choices": {
+            "model": [{"value": "org/a", "label": "org/a"}, {"value": "org/b", "label": "org/b"}]
+        },
+    }
+
+
+def test_form_choices_are_empty_without_a_lookup_or_when_it_fails(client, monkeypatch):
+    from pyRadPlan.dose.engines import AIBeamletEngine
+
+    svd = client.ok("plan.form_choices", {"kind": "engine", "name": "SVDPB"})["result"]
+    assert svd == {"id": "engine:SVDPB", "choices": {}}
+
+    def broken(radiation_mode=None):
+        raise ConnectionError("hub down")
+
+    monkeypatch.setattr(AIBeamletEngine, "config_choices", staticmethod(broken))
+    params = {"kind": "engine", "name": "AIBeamlet", "radiation_mode": "protons"}
+    assert client.ok("plan.form_choices", params)["result"]["choices"] == {}
+
+    unknown = client.call("plan.form_choices", {"kind": "solver", "name": "nope"})
+    assert not unknown["ok"]
+
+
+def test_form_choices_without_a_hub_client_offer_the_local_models_only(
+    client, monkeypatch, tmp_path
+):
+    """As in Pyodide: no ``huggingface_hub``, so nothing is fetched and nothing fails."""
+    import json
+    import shutil
+    import sys
+    from pathlib import Path
+
+    from pyRadPlan._settings import get_settings
+    from pyRadPlan.ai.modelhub import _load_model
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", None)
+    monkeypatch.setattr(get_settings().ai, "modelhub_offline", False)
+    monkeypatch.setattr(get_settings().ai, "modelhub_local_models_dir", tmp_path)
+    params = {"kind": "engine", "name": "AIBeamlet", "radiation_mode": "protons"}
+    # without a model on disk the engine cannot run here and has no form
+    assert client.ok("plan.form_choices", params)["result"]["choices"] == {}
+
+    model_id = "DKFZ-RadOpt/dummy_dosecalc_model"
+    source = Path(__file__).resolve().parents[1] / "data" / "ai_models" / model_id
+    shutil.copytree(source, tmp_path / model_id)
+    config_file = tmp_path / model_id / "model_config.json"
+    config = json.loads(config_file.read_text(encoding="utf-8"))
+    config["metadata"]["requirements"] = []
+    config_file.write_text(json.dumps(config), encoding="utf-8")
+    _load_model.list_hub_models.cache_clear()
+    _load_model.hub_config_dir.cache_clear()
+    try:
+        result = client.ok("plan.form_choices", params)["result"]
+    finally:
+        _load_model.list_hub_models.cache_clear()
+        _load_model.hub_config_dir.cache_clear()
+    assert result["choices"] == {"model": [{"value": model_id, "label": model_id}]}

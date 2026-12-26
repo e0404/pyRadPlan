@@ -49,6 +49,7 @@ from pydicom.uid import generate_uid
 
 from ._export_common import (
     RT_ION_PLAN_STORAGE,
+    RT_PLAN_FILE,
     ExportContext,
     PlanReference,
     ds_list,
@@ -437,7 +438,7 @@ def export_ion_plan(  # noqa: PLR0913 - export options
     ds.IonBeamSequence = beam_items
     ds.ApprovalStatus = "UNAPPROVED"
 
-    ds.save_as(os.path.join(directory, "RTPLAN.dcm"), enforce_file_format=True)
+    ds.save_as(os.path.join(directory, RT_PLAN_FILE), enforce_file_format=True)
 
     return PlanReference(
         sop_instance_uid=str(ds.SOPInstanceUID),

@@ -1,5 +1,6 @@
 /** Small numeric helpers around the viewer (ranges, isoline defaults, readout text). */
 import { extractSlice, sliceLayout, type Plane, type PlaneConvention, type VolumeGeometry } from "./geometry";
+import { quantityMap, resampleSlice, type QuantityInterpolation } from "./quantityGrid";
 
 export function volumeRange(data: ArrayLike<number>): [number, number] {
   let min = Infinity;
@@ -13,8 +14,10 @@ export function volumeRange(data: ArrayLike<number>): [number, number] {
 }
 
 /**
- * Min / max of one slice; `ignoreZero` skips zeros (the Qt viewer hides zero-valued
- * quantity voxels, so they do not count for the local range either).
+ * Min / max of one slice of the display grid `geom` (the CT); `ignoreZero` skips zeros (the Qt
+ * viewer hides zero-valued quantity voxels, so they do not count for the local range either).
+ * `source` is the grid `data` lies on when that is another one than `geom`: the range is that of
+ * the quantity at the voxels of the slice, as the viewer shows it.
  */
 export function sliceRange(
   data: ArrayLike<number>,
@@ -23,9 +26,11 @@ export function sliceRange(
   index: number,
   ignoreZero = false,
   convention?: PlaneConvention,
+  source?: { grid: VolumeGeometry; interpolation: QuantityInterpolation },
 ): [number, number] {
   const layout = sliceLayout(geom, plane, convention);
-  const slice = extractSlice(data, geom, layout, index, Float32Array);
+  const map = source ? quantityMap(geom, source.grid) : null;
+  const slice = map && source ? resampleSlice(map, data, layout, index, source.interpolation) : extractSlice(data, geom, layout, index, Float32Array);
   let min = Infinity;
   let max = -Infinity;
   for (const v of slice.values) {

@@ -23,16 +23,22 @@ from pyRadPlan.core import (
     observe_reports,
 )
 
+from ._export_records import DicomExportRecords
 from ._plan import DEFAULT_PLAN, build_plan, plan_summary
 from ._profiles import running_in_pyodide
+from ._sequence_view import has_sequence, sequence_view
 from ._session_editors import SessionEditorsMixin
 from ._stages import (
+    ADOPT_DOSE_GRID_KEY,
+    LOAD_NOTES_KEY,
     StageTracker,
     available_actions,
     merge_loaded_data,
     nested_fraction,
+    only_sequencing_changed,
     progress_detail,
     recalculation_angles_match,
+    sequencing_blocker,
     stage_status,
     status_text,
 )
@@ -281,7 +287,11 @@ class Session(SessionEditorsMixin):
         self._tracker = StageTracker().update([], self.workspace.present(), self.workspace.cst)
         #: Active result the staleness refers to; changes of other results keep it.
         self._active_result = self.workspace.result
+        #: Plan the staleness refers to; a change of its sequencing settings keeps it.
+        self._tracked_pln = self.workspace.pln
         self.views = ViewCache(self.workspace.get)
+        #: DICOM instances this session exported, for later exports to reference.
+        self.dicom_records = DicomExportRecords()
         self._busy: Optional[Operation] = None
         self._idle_callbacks: list[Callable[[], Any]] = []
         self._logged: set[tuple[str, str]] = set()
@@ -364,6 +374,9 @@ class Session(SessionEditorsMixin):
         # replaced active result is a fresh one.
         tracked = [k for k in changed_keys if k != "result" or result is not self._active_result]
         self._active_result = result
+        if "pln" in tracked and only_sequencing_changed(self._tracked_pln, ws.pln):
+            tracked.remove("pln")
+        self._tracked_pln = ws.pln
         self._tracker = self._tracker.update(tracked, ws.present(), ws.cst)
         self.views.invalidate()
         self._editors_workspace_changed(changed_keys)
@@ -493,6 +506,13 @@ class Session(SessionEditorsMixin):
             "structures": _derived(structures, []),
             "status": self._busy.label if self._busy else status_text(present, self._tracker),
             "busy": self._busy.label if self._busy else None,
+        }
+        blocker = self._busy.label + " is still running" if self._busy else None
+        blocker = blocker or _derived(self.sequencing_blocker, "Sequencing is not available.")
+        state["sequencing"] = {
+            "available": blocker is None,
+            "reason": blocker,
+            "sequenced": _derived(lambda: has_sequence(ws.result), False),
         }
         return self._editors_state(state)
 
@@ -640,8 +660,9 @@ class Session(SessionEditorsMixin):
     def _commit_loaded(self, data: Mapping[str, Any]) -> list[str]:
         ws = self.workspace
         payload, warnings = merge_loaded_data(
-            data, ws.has("ct"), WORKSPACE_KEYS, ws.results, ws.active_result
+            data, ws.has("ct"), WORKSPACE_KEYS, ws.results, ws.active_result, ws.ct
         )
+        warnings = [*(data.get(LOAD_NOTES_KEY) or ()), *warnings]
         for message in warnings:
             self._warn(message)
         after = {**ws.snapshot(), **payload}
@@ -657,17 +678,52 @@ class Session(SessionEditorsMixin):
                 message = f"Default plan not applied: {type(exc).__name__}: {exc}"
                 self._warn(message)
                 warnings.append(message)
+        if data.get(ADOPT_DOSE_GRID_KEY) is not None:
+            for message in self._adopt_dose_grid(data[ADOPT_DOSE_GRID_KEY], payload):
+                self._warn(message)
+                warnings.append(message)
         if payload:
             ws.set_many(**payload)
         return warnings
+
+    def _adopt_dose_grid(self, choice: Any, payload: dict[str, Any]) -> list[str]:
+        """Give the plan of a load the dose grid of an imported dose (``payload["pln"]``).
+
+        The plan is the one the load brings, else the plan of the workspace (a load with a CT
+        starts a new patient and leaves none). The dose influence matrix of the workspace
+        belongs to the grid of the plan it was computed with, so it is outdated by the change
+        like by any other change of the plan; a matrix the load brings is on another grid (the CT
+        grid, for Voxelplan) and keeps the plan as it is. Returns what the user should know.
+        """
+        from pyRadPlan.plan import set_plan_dose_grid  # noqa: PLC0415
+
+        ws = self.workspace
+        pln = payload["pln"] if "pln" in payload else ws.pln
+        if pln is None:
+            return ["The dose grid of the plan was not set to that of the dose: there is no plan."]
+        if payload.get("dij") is not None:
+            return [
+                "The dose grid of the plan was not set to that of the dose: the dose influence "
+                "matrix imported with it is on the CT grid."
+            ]
+        messages = list(choice.notes)
+        payload["pln"] = set_plan_dose_grid(pln, choice)
+        if "dij" not in payload and ws.dij is not None:
+            messages.append(
+                "The dose influence matrix is outdated: it was calculated on the previous dose "
+                "grid of the plan. Calculate it again."
+            )
+        return messages
 
     def merge_loaded(self, data: Mapping[str, Any]) -> list[str]:
         """Merge objects a host loaded itself into the workspace, as a load does.
 
         A CT starts a new patient and replaces all results; without one, a loaded plan
         result replaces the active result and other loaded results are added (see
-        :func:`merge_loaded_data`). Returns the user-facing warnings, which are also
-        reported as ``log`` events.
+        :func:`merge_loaded_data`). A :class:`~pyRadPlan.plan.PlanDoseGrid` under the key
+        ``ADOPT_DOSE_GRID_KEY`` makes the plan of the workspace take the dose grid of an
+        imported dose, which outdates the dose influence matrix. Returns the user-facing
+        warnings, which are also reported as ``log`` events.
         """
         self._require_idle()
         return self._commit_loaded(data)
@@ -698,6 +754,11 @@ class Session(SessionEditorsMixin):
 
         return prepare_save_path(self, **params)
 
+    def _prepare_export_path(self, **params: Any) -> Operation:
+        from ._export import prepare_export_path  # noqa: PLC0415
+
+        return prepare_export_path(self, **params)
+
     def _prepare_import_image(self, **params: Any) -> Operation:
         from ._io import prepare_import_image  # noqa: PLC0415
 
@@ -717,6 +778,16 @@ class Session(SessionEditorsMixin):
         from ._io import prepare_import_dicom  # noqa: PLC0415
 
         return prepare_import_dicom(self, **params)
+
+    def _prepare_scan_voxelplan(self, **params: Any) -> Operation:
+        from ._io import prepare_scan_voxelplan  # noqa: PLC0415
+
+        return prepare_scan_voxelplan(self, **params)
+
+    def _prepare_import_voxelplan(self, **params: Any) -> Operation:
+        from ._io import prepare_import_voxelplan  # noqa: PLC0415
+
+        return prepare_import_voxelplan(self, **params)
 
     def _prepare_load_phantom(self, name: str) -> Operation:
         from pyRadPlan.io import phantom_path  # noqa: PLC0415
@@ -1013,6 +1084,39 @@ class Session(SessionEditorsMixin):
 
         return Operation("recalc", "Recalculating dose", compute, commit, warnings=warnings)
 
+    def sequencing_blocker(self) -> Optional[str]:
+        """Why the active result cannot be sequenced now (``None`` if it can)."""
+        ws = self.workspace
+        return sequencing_blocker(ws.present(), self._tracker, ws.pln)
+
+    def _prepare_sequence(self) -> Operation:
+        if self._busy is not None:
+            raise PreconditionError(f"{self._busy.label} is still running", "busy")
+        blocker = self.sequencing_blocker()
+        if blocker is not None:
+            raise PreconditionError(blocker)
+        ws = self.workspace
+        result, pln, stf, dij = ws.result, ws.pln, ws.stf, ws.dij
+
+        def compute() -> Any:
+            from pyRadPlan import run_sequencing  # noqa: PLC0415
+
+            # Sequenced on a copy: the result in the workspace stays as it is until the
+            # commit, also when the run fails or is stopped.
+            return run_sequencing(deepcopy(result), pln, stf, dij=dij)
+
+        def commit(value: Any) -> None:
+            ws.result = value
+
+        return Operation("sequence", "Sequencing", compute, commit)
+
+    def sequence(self) -> None:
+        """Sequence the active result with the plan's sequencer (``prop_seq``).
+
+        The sequenced result replaces the active result; other results are kept.
+        """
+        self.execute(self.prepare("sequence"))
+
     def generate_stf(self) -> None:
         """Generate the steering information (beam geometry) for the plan."""
         self.execute(self.prepare("generate_stf"))
@@ -1061,9 +1165,12 @@ class Session(SessionEditorsMixin):
     # Views
     # ------------------------------------------------------------------
 
-    def volume(self, name: str, phase: int = 0) -> dict[str, Any]:
-        """``"ct"`` or a result quantity as a ``Volume`` on the CT grid, ``(z, y, x)``."""
-        return self.views.volume(name, phase)
+    def volume(self, name: str, phase: int = 0, grid: str = "ct") -> dict[str, Any]:
+        """``"ct"`` or a result quantity as a ``Volume``, ``(z, y, x)``.
+
+        On the CT grid, or with ``grid="stored"`` on the grid the quantity is stored on.
+        """
+        return self.views.volume(name, phase, grid=grid)
 
     def structure_masks(self, names: Optional[Sequence[str]] = None) -> dict[str, Any]:
         """uint8 masks of the structures on the CT grid, ``(z, y, x)``."""
@@ -1077,6 +1184,13 @@ class Session(SessionEditorsMixin):
     ) -> dict[str, Any]:
         """Cumulative DVHs of the structures for a result quantity."""
         return self.views.dvh(quantity, names, num_points)
+
+    def sequence_view(self) -> dict[str, Any]:
+        """Return the delivery sequence of the active result, as a sequence viewer draws it."""
+        ws = self.workspace
+        if not has_sequence(ws.result):
+            raise PreconditionError("The active result has no delivery sequence.", "no_sequence")
+        return sequence_view(ws.result, ws.stf, ws.ct, ws.cst)
 
     # ------------------------------------------------------------------
 

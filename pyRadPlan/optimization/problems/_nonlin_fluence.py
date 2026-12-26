@@ -10,6 +10,7 @@ from ...core.xp_utils.typing import Array
 
 from ...plan import Plan
 from ._optiprob import NonLinearPlanningProblem
+from ..objectives.outcome import OutcomeObjective
 from ..solvers import NonLinearOptimizer
 from ..robustness import RobustnessOptions, RobustTerm
 from ..robustness._utils import scenario_value
@@ -312,7 +313,7 @@ class NonLinearFluencePlanningProblem(NonLinearPlanningProblem):
 
         xp = self._array_backend
 
-        x0 = xp.zeros((self._dij.total_num_of_bixels,), dtype=xp.float64, device=self._device)
+        x0 = self._initial_point(xp, device=self._device)
         t_start = xp_utils.record_event(xp)
         result = self.solver.solve(x0)
         t_end = xp_utils.record_event(xp)
@@ -333,4 +334,24 @@ class NonLinearFluencePlanningProblem(NonLinearPlanningProblem):
         )
         logger.info("Solver time: %g s", self._solve_time)
 
+        self._evaluate_outcomes(result[0])
         return result
+
+    def _evaluate_outcomes(self, x: Array) -> None:
+        """Evaluate the outcome models once at the solution *x* (see ``final_value``).
+
+        The history does not tell which of its entries belong to the returned solution:
+        line-search trials and robust scenarios are recorded too.
+        """
+        outcomes = [
+            obj
+            for _, objectives in self._objective_list
+            for obj in objectives
+            if isinstance(obj, OutcomeObjective)
+        ]
+        if not outcomes:
+            return
+        starts = [len(obj.history) for obj in outcomes]
+        self._objective_functions(x)
+        for obj, start in zip(outcomes, starts):
+            obj.take_final_evaluation(start)

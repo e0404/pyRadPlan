@@ -28,7 +28,8 @@ from pyRadPlan import (
     plot_slice,
 )
 
-from pyRadPlan.gui import launch_viewer, GUI_AVAILABLE
+from pyRadPlan.analysis import gamma_index
+from pyRadPlan.gui import launch_viewer, analysis_viewer, GUI_AVAILABLE
 from pyRadPlan.optimization.objectives import SquaredDeviation, SquaredOverdosing, MeanDose
 
 logging.basicConfig(level=logging.INFO)
@@ -109,6 +110,46 @@ else:
     # Choose a slice to visualize
     view_slice = int(np.round(ct.size[2] / 2))
     plot_slice(ct, cst, result_opt.physical_dose, view_slice)
+
+# %% [markdown]
+# ## Compare FRED with the pencil-beam engine
+#
+# Recalculate the optimized fluence with the analytical pencil-beam engine (HongPB) and
+# compare it with FRED in a gamma analysis, with HongPB as the reference.
+# %%
+pln_pb = IonPlan(radiation_mode="protons", machine="Generic")
+pln_pb.prop_stf = pln.prop_stf
+pln_pb.prop_dose_calc = {"engine": "HongPB"}
+result_pb = calc_dose_forward(ct, cst, stf, pln_pb, result_opt.fluence)
+
+dose_fred = result_opt.physical_dose.values
+dose_pb = result_pb.physical_dose.values
+gamma = gamma_index(
+    dose_pb,  # SimpleITK images carry their voxel size and position
+    dose_fred,
+    dta=3.0,  # mm
+    dose_diff=3.0,  # % of the maximum pencil-beam dose
+    threshold=10.0,  # % of the maximum pencil-beam dose
+    cst=cst,  # also report the gamma index per structure
+)
+print(f"Gamma pass rate {gamma.pass_rate():.1f} % for {gamma.criteria_label()}")
+for name, rate in gamma.voi_pass_rates().items():
+    print(f"  {name}: {rate:.1f} %")
+
+# %% [markdown]
+# The analysis window opens on its gamma tab with this result: the gamma map over the CT
+# with the structure contours, the histogram and the pass rate per structure. Its
+# criteria can be changed there and recomputed. The DVH / QI tab compares both doses.
+# Keys of the form "<result>/<quantity>" mark the doses as physical doses of two results,
+# so the viewer shows them as "dose (FRED)" and "dose (pencil beam)" in Gy.
+# %%
+if GUI_AVAILABLE:
+    analysis_viewer(
+        cst,
+        {"FRED/physical_dose": dose_fred, "pencil beam/physical_dose": dose_pb},
+        gamma=gamma,
+        gamma_quantities=("pencil beam/physical_dose", "FRED/physical_dose"),
+    )
 
 # %% [markdown]
 # You can also run calc_dose_forward (direct dose calculation) without optimization.

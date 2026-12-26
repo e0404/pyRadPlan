@@ -1,5 +1,11 @@
 """Basic Model for all pyRadPlan Datastructures."""
 
+from datetime import date, time, timedelta
+from enum import Enum
+import hashlib
+import math
+from pathlib import PurePath
+import sys
 from typing import Any, Union
 import numpy as np
 from pydantic import (
@@ -59,12 +65,45 @@ def decode_input(data: Any) -> Any:
     return decode_tree(data) if _has_array_tag(data) else data
 
 
-def _images_equal(a: sitk.Image, b: sitk.Image) -> bool:
-    """Whether two images share geometry, pixel type and voxel values."""
+def _inexact(xp: Any, arr: Any) -> bool:
+    return bool(xp.isdtype(arr.dtype, ("real floating", "complex floating")))
+
+
+def _arrays_equal(a: Any, b: Any) -> bool:
+    """Whether two arrays of one namespace have the same shape and values (NaN equal)."""
     if (
-        a.GetDimension() != b.GetDimension()
-        or a.GetSize() != b.GetSize()
+        isinstance(a, np.ndarray)
+        and isinstance(b, np.ndarray)
+        and (a.dtype.kind == "O" or b.dtype.kind == "O")
+    ):
+        return (
+            a.dtype == b.dtype
+            and a.shape == b.shape
+            and all(_values_equal(x, y) for x, y in zip(a.flat, b.flat))
+        )
+    try:
+        xp = array_api_compat.array_namespace(a, b)
+    except (TypeError, ValueError):
+        return False
+    if tuple(a.shape) != tuple(b.shape):
+        return False
+    try:
+        equal = a == b
+        if bool(xp.all(equal)):
+            return True
+        if _inexact(xp, a) and _inexact(xp, b):
+            return bool(xp.all(equal | (xp.isnan(a) & xp.isnan(b))))
+    except (TypeError, ValueError, RuntimeError):
+        pass
+    return False
+
+
+def _images_equal(a: sitk.Image, b: sitk.Image) -> bool:
+    """Whether two images share geometry, pixel type and voxel values (NaN equal)."""
+    if (
+        a.GetSize() != b.GetSize()
         or a.GetPixelID() != b.GetPixelID()
+        or a.GetNumberOfComponentsPerPixel() != b.GetNumberOfComponentsPerPixel()
     ):
         return False
     if not (
@@ -73,7 +112,263 @@ def _images_equal(a: sitk.Image, b: sitk.Image) -> bool:
         and np.allclose(a.GetDirection(), b.GetDirection())
     ):
         return False
-    return bool(np.array_equal(sitk.GetArrayViewFromImage(a), sitk.GetArrayViewFromImage(b)))
+    return _arrays_equal(sitk.GetArrayViewFromImage(a), sitk.GetArrayViewFromImage(b))
+
+
+def _canonical_csr(matrix: Any) -> Any:
+    """Canonical CSR form (sorted, no duplicates, no stored zeros) without touching the input."""
+    csr = matrix.tocsr()
+    if not csr.has_canonical_format:
+        csr = csr.copy() if csr is matrix else csr
+        csr.sum_duplicates()
+    if not np.all(csr.data != 0):
+        csr = csr.copy() if csr is matrix else csr
+        csr.eliminate_zeros()
+    return csr
+
+
+def _sparse_equal(a: Any, b: Any) -> bool:
+    if a.shape != b.shape:
+        return False
+    a, b = _canonical_csr(a), _canonical_csr(b)
+    return (
+        a.nnz == b.nnz
+        and np.array_equal(a.indptr, b.indptr)
+        and np.array_equal(a.indices, b.indices)
+        and _arrays_equal(a.data, b.data)
+    )
+
+
+def _is_array(value: Any) -> bool:
+    return array_api_compat.is_array_api_obj(value) and not isinstance(value, np.generic)
+
+
+def _is_float(value: Any) -> bool:
+    return isinstance(value, (float, np.floating))
+
+
+def _fields_of(model: BaseModel) -> dict[str, Any]:
+    values = {
+        name: model.__dict__[name] for name in type(model).model_fields if name in model.__dict__
+    }
+    if model.__pydantic_extra__:
+        values.update(model.__pydantic_extra__)
+    return values
+
+
+def _values_equal(a: Any, b: Any) -> bool:
+    """Compare two values recursively, NaN equal.
+
+    Models, dicts, lists, tuples, images, sparse matrices and arrays of every array namespace
+    are compared by content; scalars and other objects with ``==``.
+    """
+    if a is b:
+        return True
+    if isinstance(a, PyRadPlanBaseModel):
+        return a == b
+    if isinstance(a, BaseModel):
+        if type(a) is not type(b):
+            return False
+        if type(a).__eq__ is not BaseModel.__eq__:
+            return _fallback_equal(a, b)
+        return _values_equal(_fields_of(a), _fields_of(b))
+    if isinstance(a, dict):
+        return (
+            isinstance(b, dict)
+            and a.keys() == b.keys()
+            and all(_values_equal(value, b[key]) for key, value in a.items())
+        )
+    if isinstance(a, (list, tuple)):
+        return (
+            type(a) is type(b)
+            and len(a) == len(b)
+            and all(_values_equal(x, y) for x, y in zip(a, b))
+        )
+    if isinstance(a, sitk.Image) or isinstance(b, sitk.Image):
+        return isinstance(a, sitk.Image) and isinstance(b, sitk.Image) and _images_equal(a, b)
+    if sp.issparse(a) or sp.issparse(b):
+        return sp.issparse(a) and sp.issparse(b) and _sparse_equal(a, b)
+    if _is_float(a) and _is_float(b):
+        return bool(a == b or (math.isnan(a) and math.isnan(b)))
+    a_is_array, b_is_array = _is_array(a), _is_array(b)
+    if a_is_array or b_is_array:
+        return a_is_array and b_is_array and _arrays_equal(a, b)
+    return _fallback_equal(a, b)
+
+
+def _fallback_equal(a: Any, b: Any) -> bool:
+    try:
+        result = a == b
+        return bool(result) if isinstance(result, (bool, np.bool_)) else bool(np.all(result))
+    except Exception:
+        return False
+
+
+def _feed(hasher: Any, tag: bytes, payload: bytes = b"") -> None:
+    hasher.update(tag)
+    hasher.update(len(payload).to_bytes(8, "little"))
+    hasher.update(payload)
+
+
+def _feed_type(hasher: Any, cls: type) -> None:
+    _feed(hasher, b"c", f"{cls.__module__}.{cls.__qualname__}".encode())
+
+
+def _feed_float(hasher: Any, tag: bytes, value: float) -> None:
+    _feed(hasher, tag, b"nan" if math.isnan(value) else repr(float(value)).encode())
+
+
+def _feed_buffer(hasher: Any, arr: np.ndarray) -> None:
+    # ascontiguousarray turns a 0-d array into shape (1,), so the shape is taken first.
+    _feed(hasher, b"a", f"{arr.dtype}|{arr.shape}".encode())
+    arr = np.ascontiguousarray(arr)
+    if arr.dtype.kind in "fc" and arr.size and np.isnan(arr).any():
+        arr = np.where(np.isnan(arr), np.nan, arr).astype(arr.dtype, copy=False)
+    if arr.size:
+        hasher.update(arr.reshape(-1).view(np.uint8))
+
+
+def _feed_image(hasher: Any, image: sitk.Image) -> None:
+    geometry = (
+        image.GetSize(),
+        image.GetSpacing(),
+        image.GetOrigin(),
+        image.GetDirection(),
+        image.GetPixelID(),
+        image.GetNumberOfComponentsPerPixel(),
+    )
+    _feed(hasher, b"i", repr(geometry).encode())
+    _feed_buffer(hasher, sitk.GetArrayViewFromImage(image))
+
+
+def _feed_sparse(hasher: Any, matrix: Any) -> None:
+    csr = _canonical_csr(matrix)
+    _feed(hasher, b"z", f"csr|{csr.shape}".encode())
+    for part in (csr.data, csr.indices, csr.indptr):
+        _feed_buffer(hasher, part)
+
+
+def _feed_scalar(hasher: Any, value: Any) -> bool:
+    """Feed a scalar-like value; return ``False`` for any other type."""
+    if value is None:
+        _feed(hasher, b"N")
+    elif isinstance(value, Enum):
+        _feed_type(hasher, type(value))
+        _feed_value(hasher, value.value)
+    elif isinstance(value, (bool, np.bool_)):
+        _feed(hasher, b"B", b"1" if value else b"0")
+    elif isinstance(value, (int, np.integer)):
+        _feed(hasher, b"I", str(int(value)).encode())
+    elif isinstance(value, (float, np.floating)):
+        _feed_float(hasher, b"F", value)
+    elif isinstance(value, (complex, np.complexfloating)):
+        _feed_float(hasher, b"X", value.real)
+        _feed_float(hasher, b"Y", value.imag)
+    elif isinstance(value, str):
+        _feed(hasher, b"S", value.encode())
+    elif isinstance(value, (bytes, bytearray)):
+        _feed(hasher, b"b", bytes(value))
+    elif isinstance(value, PurePath):
+        _feed(hasher, b"P", value.as_posix().encode())
+    elif isinstance(value, (date, time)):
+        _feed(hasher, b"t", f"{type(value).__name__}|{value.isoformat()}".encode())
+    elif isinstance(value, timedelta):
+        _feed(hasher, b"d", repr(value).encode())
+    elif _is_pint_unit(value):
+        _feed(hasher, b"u", str(value).encode())
+    else:
+        return False
+    return True
+
+
+def _is_pint_unit(value: Any) -> bool:
+    # pint is imported only by the modules that use units, not with every model.
+    pint = sys.modules.get("pint")
+    return pint is not None and isinstance(value, pint.Unit)
+
+
+def _feed_container(hasher: Any, value: Any) -> bool:
+    """Feed a model, dictionary, list, tuple or set; return ``False`` for any other type."""
+    if isinstance(value, BaseModel):
+        _feed_type(hasher, type(value))
+        fields = _fields_of(value)
+        _feed(hasher, b"M", str(len(fields)).encode())
+        # Sorted, so that extras set in another order hash alike.
+        for name in sorted(fields):
+            _feed(hasher, b"k", name.encode())
+            _feed_value(hasher, fields[name])
+    elif isinstance(value, dict):
+        _feed(hasher, b"D", str(len(value)).encode())
+        for key in sorted(value, key=repr):
+            _feed_value(hasher, key)
+            _feed_value(hasher, value[key])
+    elif isinstance(value, (list, tuple)):
+        _feed(hasher, b"L" if isinstance(value, list) else b"T", str(len(value)).encode())
+        for item in value:
+            _feed_value(hasher, item)
+    elif isinstance(value, (set, frozenset)):
+        digests = []
+        for item in value:
+            item_hasher = hashlib.blake2b(digest_size=16)
+            _feed_value(item_hasher, item)
+            digests.append(item_hasher.digest())
+        _feed(hasher, b"Q", b"".join(sorted(digests)))
+    else:
+        return False
+    return True
+
+
+def _feed_value(hasher: Any, value: Any) -> None:
+    """Feed a value into ``hasher`` with the type dispatch of :func:`_values_equal`."""
+    if _feed_scalar(hasher, value) or _feed_container(hasher, value):
+        return
+    if isinstance(value, sitk.Image):
+        _feed_image(hasher, value)
+    elif sp.issparse(value):
+        _feed_sparse(hasher, value)
+    elif isinstance(value, np.ndarray) and value.dtype.kind == "O":
+        _feed(hasher, b"O", str(value.shape).encode())
+        for item in value.flat:
+            _feed_value(hasher, item)
+    elif array_api_compat.is_array_api_obj(value):
+        from .xp_utils import to_numpy  # noqa: PLC0415 - circular import via settings
+
+        _feed_buffer(hasher, to_numpy(value))
+    elif callable(getattr(value, "_fingerprint_content", None)):
+        _feed_type(hasher, type(value))
+        _feed_value(hasher, value._fingerprint_content())
+    else:
+        raise TypeError(
+            f"Cannot fingerprint a value of type {type(value).__module__}.{type(value).__qualname__}"
+        )
+
+
+def fingerprint_values(*values: Any) -> str:
+    """
+    Content hash of values, with the hashing of :meth:`PyRadPlanBaseModel.fingerprint`.
+
+    Parameters
+    ----------
+    *values
+        Any values :meth:`PyRadPlanBaseModel.fingerprint` can hash: ``None``, booleans, numbers,
+        strings, bytes, enums, paths, dates and times, units, models, dictionaries, lists,
+        tuples, sets, images, sparse matrices, arrays and objects defining
+        ``_fingerprint_content()``. The values are hashed as a tuple, so their order and number
+        matter.
+
+    Returns
+    -------
+    str
+        Hexadecimal digest (128 bit).
+
+    Raises
+    ------
+    TypeError
+        If a value cannot be hashed by content.
+    """
+    hasher = hashlib.blake2b(digest_size=16)
+    _feed_value(hasher, values)
+    return hasher.hexdigest()
 
 
 class PyRadPlanBaseModel(BaseModel):
@@ -139,109 +434,81 @@ class PyRadPlanBaseModel(BaseModel):
         """
         return json.dumps(self.model_dump(mode="json", **kwargs), indent=indent, allow_nan=False)
 
+    def __setstate__(self, state: dict[Any, Any]) -> None:
+        """Restore a pickled model, with the defaults of fields its pickle does not have."""
+        super().__setstate__(state)
+        # Unpickling validates nothing, so the pickle of an earlier version lacks newer fields
+        for name, field in type(self).model_fields.items():
+            if name not in self.__dict__ and not field.is_required():
+                self.__dict__[name] = field.get_default(
+                    call_default_factory=True, validated_data=self.__dict__
+                )
+
     def __eq__(self, other: Any) -> bool:
         """
-        Specialized __eq__ method to compare two pyRadPlanBaseModel instances.
+        Compare two models by content.
 
-        It first tries to compare the instances using the super().__eq__ method.
-        If this fails, it compares the dictionaries. This is due to some issues
-        comparing numpy arrays within the models.
+        Models are equal if they are of the same class and all their fields are equal.
+        Fields are compared recursively: nested models, dictionaries, lists and tuples
+        elementwise, images by geometry, pixel type and voxel values, sparse matrices and
+        arrays by shape and values. NaN equals NaN at the same position, integer and float
+        arrays with the same values are equal, and arrays of different array namespaces
+        (e.g. NumPy and torch) or an array and a list are not. Private attributes are
+        ignored. Models are mutable and therefore not hashable; :meth:`fingerprint` identifies
+        their content.
         """
-        # SimpleITK's image comparison returns an image (always truthy) or raises for
-        # different dimensions, so models holding images are compared entry by entry.
-        if any(isinstance(v, sitk.Image) for v in self.__dict__.values()):
-            return self._eq_dicts(other)
-        try:
-            return super().__eq__(other)
-        except (ValueError, TypeError, RuntimeError):
-            return self._eq_dicts(other)
+        if self is other:
+            return True
+        if type(other) is not type(self):
+            return False
+        return _values_equal(_fields_of(self), _fields_of(other))
 
-    def _eq_dicts(self, other: Any) -> bool:
-        """Compare the field dictionaries entry by entry (arrays, images and nested dicts)."""
-        if not isinstance(other, PyRadPlanBaseModel):
-            return False
-        if self.__dict__.keys() != other.__dict__.keys():
-            return False
-        stack = [(self.__dict__, other.__dict__)]
-        while stack:
-            dict_a, dict_b = stack.pop()
-            if dict_a.keys() != dict_b.keys():
-                return False
-            for key in dict_a:
-                if isinstance(dict_a[key], dict) and isinstance(dict_b[key], dict):
-                    stack.append((dict_a[key], dict_b[key]))
-                elif not self._eq_dict_entry(dict_a, dict_b, key):
-                    return False
-        return True
+    __hash__ = None
 
     def __ne__(self, other: Any) -> bool:
+        """Negation of :meth:`__eq__`."""
+        result = self.__eq__(other)
+        return result if result is NotImplemented else not result
+
+    def fingerprint(self) -> str:
         """
-        Specialized __ne__ method to compare two PyRadPlanBaseModel instances.
+        Content hash of the model.
 
-        This method returns the negation of the __eq__ method.
+        Hashes the class and all fields recursively (arrays, images and sparse matrices by
+        their dtype, shape and values) with BLAKE2b, to tell later whether data derived from
+        the model, e.g. structures resampled onto a dose grid, still belongs to its current
+        state.
+
+        Returns
+        -------
+        str
+            Hexadecimal digest (128 bit).
+
+        Raises
+        ------
+        TypeError
+            If a field holds an object that cannot be hashed by content. Supported are
+            ``None``, booleans, numbers, strings, bytes, enums, paths, dates and times, units,
+            models, dictionaries, lists, tuples, sets, images, sparse matrices, arrays of any
+            array namespace and objects defining ``_fingerprint_content()``, which returns
+            their content as a value of these types.
+
+        Notes
+        -----
+        Equal fingerprints mean equal content: the same classes, fields, dtypes, shapes and
+        values. Arrays are hashed by value whatever their array namespace or device, so a
+        model holding a torch array has the fingerprint of its NumPy counterpart, although
+        ``==`` tells them apart; models that compare equal across dtypes (e.g. an integer and
+        a float array with the same values) have different fingerprints. All NaN values hash
+        alike. Private attributes do not take part.
+
+        The fingerprint is computed on demand and not cached, as models are mutable. It is
+        stable across processes and sessions for the same pyRadPlan version. Hashing reads
+        every voxel once, but does not copy images or contiguous arrays.
         """
-        if isinstance(other, self.__class__):
-            return not self.__eq__(other)
-        else:
-            return True
-
-    def _eq_dict_entry(self, dict_a: dict, dict_b: dict, key: Any) -> bool:
-        """Compare two dictionary entries for equality."""
-
-        if isinstance(dict_a[key], sitk.Image) or isinstance(dict_b[key], sitk.Image):
-            return (
-                isinstance(dict_a[key], sitk.Image)
-                and isinstance(dict_b[key], sitk.Image)
-                and _images_equal(dict_a[key], dict_b[key])
-            )
-        if (
-            isinstance(dict_a[key], np.ndarray)
-            and isinstance(dict_b[key], np.ndarray)
-            and dict_a[key].dtype == object
-            and dict_b[key].dtype == object
-        ):
-            return self._eq_object_arrays(dict_a[key], dict_b[key])
-        elif array_api_compat.is_array_api_obj(dict_a[key]) and array_api_compat.is_array_api_obj(
-            dict_b[key]
-        ):
-            try:
-                xp = array_api_compat.array_namespace(dict_a[key], dict_b[key])
-            except (ValueError, TypeError):
-                return False
-            if dict_a[key].shape != dict_b[key].shape or not xp.all(dict_a[key] == dict_b[key]):
-                return False
-        elif dict_a[key] != dict_b[key]:
-            return False
-
-        return True
-
-    def _eq_object_arrays(self, obj_array_a: np.ndarray, obj_array_b: np.ndarray) -> bool:
-        """Compare two object arrays for equality."""
-        assert obj_array_a.dtype == object and obj_array_b.dtype == object
-
-        if obj_array_a.shape != obj_array_b.shape:
-            return False
-
-        for a, b in zip(obj_array_a.flat, obj_array_b.flat):
-            if a is None and b is None:
-                continue
-            elif sp.issparse(a) and sp.issparse(b):
-                if a.shape != b.shape or a.dtype != b.dtype or (a != b).nnz != 0:
-                    return False
-            elif isinstance(a, np.ndarray) and isinstance(b, np.ndarray):
-                if a.shape != b.shape or a.dtype != b.dtype or not np.all(a == b):
-                    return False
-            elif array_api_compat.is_array_api_obj(a) and array_api_compat.is_array_api_obj(b):
-                try:
-                    xp = array_api_compat.array_namespace(a, b)
-                except (ValueError, TypeError):
-                    return False
-                if not xp.all(a == b):
-                    return False
-            elif any(a != b):
-                return False
-
-        return True
+        hasher = hashlib.blake2b(digest_size=16)
+        _feed_value(hasher, self)
+        return hasher.hexdigest()
 
     def to_matrad(self, context: Union[str, dict] = "mat-file") -> Any:
         """

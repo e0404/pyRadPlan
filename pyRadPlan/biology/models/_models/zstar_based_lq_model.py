@@ -3,6 +3,8 @@
 from abc import abstractmethod
 from typing import Any, ClassVar, Optional
 
+from pydantic import field_validator
+
 from pyRadPlan.biology.models._evaluator import BioModelEvaluator, DerivedAlphaBetaEvaluator
 from pyRadPlan.biology.tissues import MKMTissueProperties, TissueProperties
 from .kernel_based_lq_model import resolved_lookup
@@ -39,21 +41,19 @@ class ZStarBasedLQModel(LQModel):
 
     required_quantities = ("physical_dose", "zs")
     possible_radiation_modes = ("protons", "helium", "carbon", "oxygen")
-    kernel_quantities = ("zs",)
+    kernel_quantities: ClassVar[tuple[str, ...]] = ("zs",)
     kernel_set_kind = "zs"
-    additional_fields = []
+    additional_fields: ClassVar[list[str]] = []
 
-    def __init__(
-        self,
-        tissue_lookup: str = "exact",
-        data_model: Optional[str] = None,
-        kernel_set: Optional[str] = None,
-        quantity_variants: Optional[dict[str, str]] = None,
-    ):
-        self.tissue_lookup = tissue_lookup
-        self.data_model = data_model
-        self.kernel_set = kernel_set
-        self.quantity_variants = dict(quantity_variants) if quantity_variants else None
+    tissue_lookup: str = "exact"
+    data_model: Optional[str] = None
+    kernel_set: Optional[str] = None
+    quantity_variants: Optional[dict[str, str]] = None
+
+    @field_validator("quantity_variants")
+    @classmethod
+    def _empty_variants_are_none(cls, value: Optional[dict[str, str]]) -> Optional[dict[str, str]]:
+        return value or None
 
     def evaluator(self, machine: Any, voxel_params: dict[str, Any]) -> BioModelEvaluator:
         """Create the evaluator gathering the z* kernel rows of each voxel's tissue class."""
@@ -94,17 +94,8 @@ class MKM(ZStarBasedLQModel):
     possible_radiation_modes = ("protons", "helium", "carbon", "oxygen")
     matrad_name = "MKM"
     required_tissue_parameters = ("alpha_0", "beta_0")
+    additional_fields: ClassVar[list[str]] = list(required_tissue_parameters)
     _legacy_tissue_type: ClassVar[type[TissueProperties]] = MKMTissueProperties
-
-    def __init__(
-        self,
-        tissue_lookup: str = "exact",
-        data_model: Optional[str] = None,
-        kernel_set: Optional[str] = None,
-        quantity_variants: Optional[dict[str, str]] = None,
-    ):
-        super().__init__(tissue_lookup, data_model, kernel_set, quantity_variants)
-        self.additional_fields = list(self.required_tissue_parameters)
 
     def alpha_beta(self, rows: dict[str, Any]) -> tuple[Any, Any]:
         """Return ``alpha = alpha_0 + beta_0 * zs`` and ``beta = beta_0``."""

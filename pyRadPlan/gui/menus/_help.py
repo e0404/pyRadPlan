@@ -12,7 +12,7 @@ from __future__ import annotations
 import platform
 from typing import Optional
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFontDatabase
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
@@ -263,6 +263,9 @@ class HelpMenu(QMenu):
         Optional Qt parent widget.
     """
 
+    #: Emitted when the user asks to check for a newer pyRadPlan release.
+    update_check_requested = Signal()
+
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__("&Help", parent)
         self._act_quickstart = self.addAction("Quickstart")
@@ -273,6 +276,10 @@ class HelpMenu(QMenu):
         self._act_source = self.addAction("Source Code")
         self._act_source.triggered.connect(lambda checked=False: self._open_url(SOURCE_URL))
         self.addSeparator()
+        self._act_updates = self.addAction("Check for Updates…")
+        self._act_updates.triggered.connect(
+            lambda checked=False: self.update_check_requested.emit()
+        )
         self._act_licenses = self.addAction("Third-party Licenses…")
         self._act_licenses.triggered.connect(lambda checked=False: self._show_licenses())
         self._act_about = self.addAction("About pyRadPlan…")

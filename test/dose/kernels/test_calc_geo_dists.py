@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from pyRadPlan.core.xp_utils import cupy_available, pytorch_gpu_available
+from pyRadPlan.dose.engines.kernels import _calc_geo_dists_kernel
 
 
 def _reference_calc_geo_dists(coords, rot_mat, source_point, lateral_cutoff_sq_over_sad_sq):
@@ -693,3 +694,30 @@ class TestCalcGeoDistsCrossValidation:
             cp.asnumpy(cp_rad_dist_sq), torch_rad_dist_sq.cpu().numpy(), rtol=1e-10, atol=1e-10
         )
         np.testing.assert_array_equal(cp.asnumpy(cp_mask), torch_mask.cpu().numpy())
+
+
+def test_torch_kernel_on_cpu_without_torchscript(monkeypatch, sample_data):
+    """The torch kernel runs eagerly where torch has no ``torch.jit.script`` (2.16+)."""
+    torch = pytest.importorskip("torch")
+
+    # the kernel is normally only built with a torch GPU; its math is device-agnostic
+    monkeypatch.setattr(_calc_geo_dists_kernel, "pytorch_gpu_available", lambda: True)
+    monkeypatch.delattr(torch.jit, "script", raising=False)
+    kernel = _calc_geo_dists_kernel._build_torch_kernel()
+
+    results = kernel(
+        torch.as_tensor(sample_data["coords"]),
+        torch.as_tensor(sample_data["rot_mat"]),
+        torch.as_tensor(sample_data["source_point"]),
+        sample_data["lateral_cutoff_sq_over_sad_sq"],
+    )
+    references = _reference_calc_geo_dists(
+        sample_data["coords"],
+        sample_data["rot_mat"],
+        sample_data["source_point"],
+        sample_data["lateral_cutoff_sq_over_sad_sq"],
+    )
+
+    for result, reference in zip(results[:3], references[:3]):
+        np.testing.assert_allclose(result.numpy(), reference, rtol=1e-10, atol=1e-10)
+    np.testing.assert_array_equal(results[3].numpy(), references[3])

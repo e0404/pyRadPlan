@@ -42,6 +42,7 @@ Version: `vX.Y.Z`
 - [ ] Documentation builds without errors.
 - [ ] The desktop installers build: the "Desktop installers" workflow (all three platforms) is green.
 - [ ] No outstanding deprecations are due to be removed in this version (or they have been removed).
+- [ ] The default LLM (`agents_model` in `pyRadPlan/_settings.py`) and the suggested ones (`pyRadPlan/ai/agents/_models.py`) are still offered by their providers and not about to be retired.
 - [ ] The pre-commit hook has been run and all files are formatted (`ruff`).
 - [ ] Executed example notebooks up to date on `rc/X.Y.Z` once the review is addressed and CI is green (examples are never executed in CI or on Read the Docs). They stay tracked in `docs/tutorials/examples/` from the last release: for every example whose script or results changed, `python docs/execute_examples.py --release <name>` executes it without errors and stages it (`git add -f`, the folder is git-ignored; without a name it runs all runnable examples); commit them on `rc/X.Y.Z`. A local docs build shows their outputs and no "older than its script" warning.
 - [ ] The release summary above is final and covers the user-facing changes of `CHANGELOG.md`.

@@ -24,3 +24,13 @@ Quality indicator statistics
    Min
    DX
    VX
+
+
+Gamma index analysis
+--------------------
+
+.. autosummary::
+   :toctree: generated/analysis/
+
+   gamma_index
+   GammaResult

@@ -69,7 +69,8 @@ class SessionEditorsMixin:
         import SimpleITK as sitk  # noqa: PLC0415
 
         try:
-            count = int(np.count_nonzero(sitk.GetArrayViewFromImage(voi._nominal_mask_3d())))
+            # A copy: the 3D mask of a 4D one is a temporary image, whose view would dangle
+            count = int(np.count_nonzero(sitk.GetArrayFromImage(voi._nominal_mask_3d())))
         except Exception:  # noqa: BLE001 - a mask that cannot be read counts as empty
             count = 0
         self._voxel_counts[index] = (voi.mask, count)
@@ -172,6 +173,14 @@ class SessionEditorsMixin:
     def plan_form(self, kind: str, name: str, **params: Any) -> dict[str, Any]:
         """``plan.form``."""
         return _planform.plan_form(self.workspace.pln, kind, name, **params)
+
+    def plan_form_choices(
+        self, kind: str, name: str, radiation_mode: Optional[str] = None
+    ) -> dict[str, Any]:
+        """``plan.form_choices``: suggested values of an algorithm form's fields."""
+        pln = self.workspace.pln
+        mode = radiation_mode or (pln.radiation_mode if pln is not None else None)
+        return _planform.form_choices(kind, name, mode)
 
     def plan_tissue_check(self, draft: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
         """``plan.tissue_check``."""

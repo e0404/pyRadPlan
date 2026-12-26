@@ -10,6 +10,7 @@ protocol and ``docs/development/app_layer.md`` for the design.
 Nothing here imports Qt or starts threads.
 """
 
+from ._agentic import AgenticRun
 from ._codec import decode, encode
 from ._dispatch import (
     SessionManager,
@@ -28,6 +29,7 @@ from ._workspace import WORKSPACE_KEYS, Workspace
 
 __all__ = [
     "ACTIONS",
+    "AgenticRun",
     "DEFAULT_PLAN",
     "STAGES",
     "WORKSPACE_KEYS",

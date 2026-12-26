@@ -3,7 +3,9 @@
 import os
 import warnings
 import logging
-from typing import Any, Optional, Union
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, Optional, Union
 
 import SimpleITK as sitk
 
@@ -12,7 +14,7 @@ from pyRadPlan.ct import CT
 from pyRadPlan.cst import StructureSet
 from pyRadPlan.result import PlanResult, validate_result
 
-from .base import ANY_OBJECT
+from .base import ANY_OBJECT, BaseExporter
 from .matlab import validate_matrad_patient
 from ._bundle import ExportBundle
 from ._factory import (
@@ -64,9 +66,77 @@ def available_phantoms() -> list[str]:
     return [os.path.splitext(entry.name)[0] for entry in list_phantoms()]
 
 
+@dataclass(frozen=True)
+class ProvidedPhantom:
+    """A curated phantom (see :func:`provided_phantoms`).
+
+    Attributes
+    ----------
+    name : str
+        Name of the phantom, its file name without the ending.
+    path : Traversable or Path
+        Location of the file.
+    source : {"bundled", "provided"}
+        Whether it ships with pyRadPlan or is in a folder of
+        ``pyRadPlan.settings.provided_phantoms_path``.
+    location : {"local", "download"}
+        Whether the file is on this computer or must be downloaded first (none yet).
+    """
+
+    name: str
+    path: Any
+    source: Literal["bundled", "provided"]
+    location: Literal["local", "download"] = "local"
+
+
+def provided_phantoms_dirs() -> list[Path]:
+    """Folders listed in ``pyRadPlan.settings.provided_phantoms_path``."""
+    from pyRadPlan._settings import get_settings  # noqa: PLC0415
+
+    entries = get_settings().provided_phantoms_path.split(os.pathsep)
+    return [Path(entry.strip()).expanduser() for entry in entries if entry.strip()]
+
+
+def provided_phantoms() -> list[ProvidedPhantom]:
+    """Return the curated phantoms: those shipped with pyRadPlan, then the provided ones.
+
+    The provided phantoms are the ``.mat`` and ``.npz`` files directly in the folders of
+    ``pyRadPlan.settings.provided_phantoms_path`` (``PYRADPLAN_PROVIDED_PHANTOMS_PATH``), each
+    folder sorted by name, e.g. the datasets of a standalone installation for teaching. Unlike
+    :func:`list_phantoms`, the user's and the shared phantom folders are not included. A file
+    named like one listed before it is skipped, whatever its ending.
+    """
+    endings = get_base_data_kind("phantoms").endings
+    phantoms: list[ProvidedPhantom] = []
+    seen: set[str] = set()
+
+    def add(name: str, path: Any, source: Literal["bundled", "provided"]) -> None:
+        stem = os.path.splitext(name)[0]
+        if stem.casefold() not in seen:
+            seen.add(stem.casefold())
+            phantoms.append(ProvidedPhantom(stem, path, source))
+
+    for entry in list_base_data("phantoms", source="bundled"):
+        add(entry.name, entry.path, "bundled")
+    for folder in provided_phantoms_dirs():
+        if not folder.is_dir():
+            logger.warning("Provided phantom folder %s does not exist", folder)
+            continue
+        files = sorted(
+            (f for f in folder.iterdir() if f.is_file() and f.suffix.lower() in endings),
+            key=lambda f: (f.name.casefold(), f.name),
+        )
+        for file in files:
+            add(file.name, file, "provided")
+    return phantoms
+
+
 def phantom_path(name: str) -> Any:
     """
-    Resolve a phantom by name (see :func:`list_phantoms`).
+    Resolve a phantom by name (see :func:`provided_phantoms` and :func:`list_phantoms`).
+
+    The phantoms shipped with pyRadPlan come first, then the provided ones, then those of the
+    user's and the shared phantom folders.
 
     Parameters
     ----------
@@ -88,11 +158,12 @@ def phantom_path(name: str) -> Any:
     stem, ending = os.path.splitext(name)
     if ending.lower() not in get_base_data_kind("phantoms").endings:
         stem = name
-    phantoms = list_phantoms()
-    for entry in phantoms:
-        if os.path.splitext(entry.name)[0].casefold() == stem.casefold():
-            return entry.path
-    names = ", ".join(os.path.splitext(entry.name)[0] for entry in phantoms)
+    candidates = [(p.name, p.path) for p in provided_phantoms()]
+    candidates += [(os.path.splitext(e.name)[0], e.path) for e in list_phantoms()]
+    for candidate, path in candidates:
+        if candidate.casefold() == stem.casefold():
+            return path
+    names = ", ".join(dict.fromkeys(candidate for candidate, _ in candidates))
     raise FileNotFoundError(f"No phantom named {name!r}; available: {names}")
 
 
@@ -212,10 +283,11 @@ def _collect_objects(  # noqa: PLR0913 - mirrors save_data's convenience argumen
     return objects
 
 
-def _split_supported(objects: dict, fmt: str) -> dict:
+def _split_supported(objects: dict, fmt: str, grid: str = "dose") -> dict:
     """Keep the objects the exporter of ``fmt`` stores and warn once about the others.
 
-    A format that stores a dose but no result writes the physical dose of the result.
+    A format that stores a dose but no result writes the physical dose of the result, on the
+    grid it is stored on (``grid="dose"``) or on the CT grid (``"ct"``).
     """
     supports = get_exporter(fmt).supports
     if ANY_OBJECT in supports:
@@ -225,7 +297,7 @@ def _split_supported(objects: dict, fmt: str) -> dict:
         result = validate_result(result)
         if objects.get("dose") is None and "physical_dose" in result:
             objects = {k: v for k, v in objects.items() if k != "result"}
-            objects["dose"] = result["physical_dose"].values
+            objects["dose"] = BaseExporter.resolve_dose(None, result, grid)
     kept = {k: v for k, v in objects.items() if k in supports}
     dropped = [k for k in objects if k not in supports]
     if dropped:
@@ -293,15 +365,20 @@ def save_data(  # noqa: PLR0913 - convenience keyword arguments are intentional
         back to its physical dose; DICOM writes its dose quantities as RTDOSE files.
     exporter_options : dict, optional
         Keyword arguments forwarded to the exporter's constructor, e.g.
-        ``{"structure_format": "seg", "anonymize": True}`` for DICOM. DICOM refuses to
-        write into a directory that already contains DICOM files unless
+        ``{"structure_format": "seg", "anonymize": True}`` for DICOM. ``{"grid": "ct"}`` writes
+        the doses of a ``result`` on the CT grid instead of the grid they are stored on (the
+        dose grid of a plan result) in DICOM, NIfTI, NRRD, MetaImage and NumPy files. DICOM refuses to
+        replace DICOM files of the directory (all of them for an export of the CT or the
+        structures, only those of the same names for plan and doses) unless
         ``{"overwrite": True}`` is given. The ``"topas"`` and ``"fred"`` formats write
         Monte Carlo simulation inputs of ``ct``, ``pln``, ``stf`` and spot weights into a
         directory (e.g. ``{"num_histories": 1e6}``).
     **extra
         Further named objects passed through to the exporter. The DICOM exporter
         consumes ``pln`` (selects the Dose Summation Type from its ``dose_convention``),
-        ``stf`` and ``weights`` (RT (Ion) Plan; the weights default to ``result.fluence``).
+        ``stf`` and ``weights`` (RT (Ion) Plan; the weights default to ``result.fluence``)
+        and ``results``, a mapping of names to further results whose doses are written as
+        ``RTDOSE_<name>_<quantity>.dcm`` into the same directory.
 
     Returns
     -------
@@ -317,11 +394,11 @@ def save_data(  # noqa: PLR0913 - convenience keyword arguments are intentional
     """
     objects = _collect_objects(data, ct, cst, dose, result, extra)
     fmt = _resolve_format(file_name, format)
-    objects = _split_supported(objects, fmt)
+    options = dict(exporter_options or {})
+    objects = _split_supported(objects, fmt, options.get("grid", "dose"))
 
     ext = default_extension(fmt)
     exporter_cls = get_exporter(fmt)
-    options = dict(exporter_options or {})
 
     # DICOM is directory-based and always writes the full multi-file set together.
     if not is_container_format(fmt):

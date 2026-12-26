@@ -1,8 +1,8 @@
-"""Window for DVH and QI analysis."""
+"""Window for DVH, QI and gamma analysis."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 import weakref
 
 import numpy as np
@@ -10,7 +10,7 @@ import SimpleITK as sitk
 
 from PySide6.QtWidgets import QMainWindow, QWidget
 
-from pyRadPlan.gui.widgets._analysis_widget import AnalysisWidget
+from pyRadPlan.gui.widgets._analysis_widget import AnalysisWidget, GridArrays
 
 #: Open analysis windows, kept alive because they are deliberately top-level
 #: (see :class:`AnalysisWindow`) and therefore have no Qt parent to own them.
@@ -18,7 +18,7 @@ _OPEN_WINDOWS: set[AnalysisWindow] = set()
 
 
 class AnalysisWindow(QMainWindow):
-    """Main window for displaying DVH plots and QI tables.
+    """Plan analysis window: DVH plots, QI tables and the gamma analysis.
 
     The window is deliberately created **without** a Qt parent. On Windows a
     parented window gets a native owner and is then never given its own taskbar
@@ -31,11 +31,12 @@ class AnalysisWindow(QMainWindow):
     that owner when closing, so unrelated analyses remain open.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         quantities: dict[str, np.ndarray],
         masks: dict[str, np.ndarray],
         parent: QWidget | None = None,
+        *,
         voi_colors: dict[str, tuple[int, int, int]] | None = None,
         overlay_units: dict[str, str] | None = None,
         overlay_labels: dict[str, str] | None = None,
@@ -43,11 +44,15 @@ class AnalysisWindow(QMainWindow):
         initial_vois: list[str] | None = None,
         voi_types: dict[str, str] | None = None,
         scenario_labels: list[str] | dict[str, list[str]] | None = None,
+        axes: str = "zyx",
+        ct: np.ndarray | None = None,
+        ct_geometry: dict[str, Any] | None = None,
+        dose_grid: Callable[[str], GridArrays | None] | None = None,
     ) -> None:
         # Keep ownership separate from Qt parenting to preserve the taskbar entry.
         super().__init__()
         self._owner_ref = weakref.ref(parent) if parent is not None else None
-        self.setWindowTitle("DVH / QI Analysis")
+        self.setWindowTitle("Plan Analysis")
         self.resize(1000, 750)
 
         self.widget = AnalysisWidget(self)
@@ -63,12 +68,17 @@ class AnalysisWindow(QMainWindow):
             initial_vois=initial_vois,
             voi_types=voi_types,
             scenario_labels=scenario_labels,
+            axes=axes,
+            ct=ct,
+            ct_geometry=ct_geometry,
+            dose_grid=dose_grid,
         )
 
         _OPEN_WINDOWS.add(self)
 
     def closeEvent(self, event) -> None:  # noqa: N802  (Qt override)
-        """Drop the self-reference so the closed window can be collected."""
+        """Stop a running gamma computation and drop the self-reference."""
+        self.widget.shutdown()
         _OPEN_WINDOWS.discard(self)
         super().closeEvent(event)
 
@@ -86,10 +96,11 @@ def close_all_analysis_windows() -> None:
         window.close()
 
 
-def show_analysis(
+def show_analysis(  # noqa: PLR0913
     quantities: dict[str, np.ndarray],
     masks: dict[str, np.ndarray],
     parent: Any = None,
+    *,
     overlay: dict | None = None,
     overlay_units: dict[str, str] | None = None,
     overlay_labels: dict[str, str] | None = None,
@@ -97,6 +108,10 @@ def show_analysis(
     initial_vois: list[str] | None = None,
     voi_types: dict[str, str] | None = None,
     scenario_labels: list[str] | dict[str, list[str]] | None = None,
+    axes: str = "zyx",
+    ct: np.ndarray | None = None,
+    ct_geometry: dict[str, Any] | None = None,
+    dose_grid: Callable[[str], GridArrays | None] | None = None,
 ) -> Any:
     """Create and show an :class:`AnalysisWindow` for the given data.
 
@@ -130,6 +145,18 @@ def show_analysis(
     scenario_labels:
         Labels of the uncertainty scenarios by flat index, shown for the
         ``"<quantity>_scenario <i>"`` entries.
+    axes:
+        Patient axis of each array axis, ``"zyx"`` for SimpleITK arrays.
+    ct:
+        Optional CT on the quantity grid, shown underneath the gamma map.
+    ct_geometry:
+        ``origin``, ``spacing`` and ``direction`` of the grid in SimpleITK's
+        (x, y, z) convention; the gamma analysis needs the spacing.
+    dose_grid:
+        Optional provider of the quantities on the grid they are stored on, which offers the
+        "Dose grid" option of the DVH / QI tab: called with the key of a quantity, it returns
+        a :class:`~pyRadPlan.gui.widgets._analysis_widget.GridArrays` (the quantity and the
+        structure masks on its grid), or ``None`` for a quantity that is on the CT grid.
 
     Returns
     -------
@@ -188,6 +215,10 @@ def show_analysis(
         initial_vois=initial_vois,
         voi_types=voi_types,
         scenario_labels=scenario_labels,
+        axes=axes,
+        ct=ct,
+        ct_geometry=ct_geometry,
+        dose_grid=dose_grid,
     )
     window.show()
     return window

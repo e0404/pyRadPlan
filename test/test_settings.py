@@ -107,6 +107,33 @@ def test_gui_env_override(monkeypatch):
     assert settings.gui.ui_mode == "educational"
 
 
+def test_result_grid_defaults_to_the_dose_grid():
+    assert PyRadPlanSettings(_env_file=None).result_grid == "dose_grid"
+
+
+@pytest.mark.parametrize("mode", ["dose_grid", "both", "ct_grid"])
+def test_result_grid_env_override(monkeypatch, mode):
+    monkeypatch.setenv("PYRADPLAN_RESULT_GRID", mode)
+    assert PyRadPlanSettings(_env_file=None).result_grid == mode
+
+
+def test_result_grid_rejects_unknown_modes(monkeypatch):
+    monkeypatch.setenv("PYRADPLAN_RESULT_GRID", "ct")
+    with pytest.raises(ValueError):
+        PyRadPlanSettings(_env_file=None)
+    monkeypatch.delenv("PYRADPLAN_RESULT_GRID")
+    settings = PyRadPlanSettings(_env_file=None)
+    with pytest.raises(ValueError):
+        settings.result_grid = "dose"
+
+
+def test_result_grid_is_read_from_the_env_file(env_dirs, monkeypatch):
+    monkeypatch.delenv("PYRADPLAN_RESULT_GRID", raising=False)
+    _, data = env_dirs
+    (data / ".env").write_text("PYRADPLAN_RESULT_GRID=both\n", encoding="utf-8")
+    assert PyRadPlanSettings().result_grid == "both"
+
+
 def test_base_data_path_env_override(monkeypatch, env_dirs):
     cwd, data = env_dirs
     assert PyRadPlanSettings(_env_file=None).base_data_path == ""

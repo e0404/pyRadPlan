@@ -13,6 +13,7 @@ import os
 from typing import Optional
 
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pyRadPlan.app._io import ADOPT_DOSE_GRID_HINT, OWN_GRID_HINT
 from pyRadPlan.app._io import dicom_catalog as scan_folder
 
 
@@ -88,10 +90,27 @@ class DicomImportDialog(QDialog):
             self._dose_combo.setCurrentIndex(1)  # default to Auto
         form.addRow("Dose:", self._dose_combo)
 
+        self._own_grid = QCheckBox("Keep dose on its own grid")
+        self._own_grid.setChecked(True)
+        self._own_grid.setToolTip(OWN_GRID_HINT)
+        form.addRow(self._own_grid)
+
+        self._adopt_grid = QCheckBox("Use the grid of the dose for the dose calculation")
+        self._adopt_grid.setToolTip(ADOPT_DOSE_GRID_HINT)
+        form.addRow(self._adopt_grid)
+        self._dose_combo.currentIndexChanged.connect(lambda _: self._update_enabled())
+        self._own_grid.toggled.connect(lambda _: self._update_enabled())
+        self._update_enabled()
+
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
+
+    def _update_enabled(self) -> None:
+        has_dose = self._dose_combo.currentData() != _NO_DOSE
+        self._own_grid.setEnabled(has_dose)
+        self._adopt_grid.setEnabled(has_dose and self._own_grid.isChecked())
 
     def selection(self) -> dict:
         """Return the chosen selectors.
@@ -101,8 +120,10 @@ class DicomImportDialog(QDialog):
         dict
             ``series_uid`` (``None`` lets the importer choose), ``struct_file``
             (``None`` skips structures), ``load_dose`` (whether to load a dose at
-            all) and ``dose_file`` (an explicit path, or ``None`` to let
-            :meth:`DicomImporter.load_dose` auto-select the plan physical dose).
+            all), ``dose_file`` (an explicit path, or ``None`` to let
+            :meth:`DicomImporter.load_dose` auto-select the plan physical dose),
+            ``own_grid`` (keep the dose on its own grid instead of resampling it onto the CT)
+            and ``adopt_dose_grid`` (the plan takes the grid of the dose as its dose grid).
         """
         dose_data = self._dose_combo.currentData()
         load_dose = dose_data != _NO_DOSE
@@ -113,6 +134,10 @@ class DicomImportDialog(QDialog):
             "struct_file": self._struct_combo.currentData(),
             "load_dose": load_dose,
             "dose_file": dose_file,
+            "own_grid": self._own_grid.isChecked(),
+            "adopt_dose_grid": load_dose
+            and self._own_grid.isChecked()
+            and self._adopt_grid.isChecked(),
         }
 
 

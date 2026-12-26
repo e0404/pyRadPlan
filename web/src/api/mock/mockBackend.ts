@@ -49,6 +49,8 @@ export interface MockContext {
   touch(s: MockSession, key: StageKey): void;
   stage(s: MockSession, key: StageKey): "missing" | "done" | "stale";
   isBusy(): boolean;
+  /** Replace the session's patient by a mock phantom (as a load does). */
+  loadPhantom(s: MockSession, name: string): void;
   /** Result of the next handler for this method (finally the v0 implementation). */
   fallback(): Promise<unknown>;
 }
@@ -257,6 +259,7 @@ export class MockBackend extends BaseBackend {
       touch: (s, key) => this.touch(s, key),
       stage: (s, key) => this.stage(s, key),
       isBusy: () => this.busy,
+      loadPhantom: (s, name) => this.loadPhantom(s, makePhantom(name)),
       fallback: () => this.dispatch(request, next),
     };
   }

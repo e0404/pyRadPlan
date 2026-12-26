@@ -1,3 +1,4 @@
+import ctypes
 import importlib.util
 import platform
 import numpy as np
@@ -16,6 +17,8 @@ from pyRadPlan.dose.engines._fredmc import read_sparse_dij_bin_v21
 from pyRadPlan import settings
 
 settings.xp.preferred_gpu_array_backend = "array_api_strict"
+# Hermetic by default: tests that exercise the hub mock it and switch this off themselves.
+settings.ai.modelhub_offline = True
 
 
 collect_ignore_glob = [] if importlib.util.find_spec("PySide6") is not None else ["gui/**/*.py"]
@@ -30,21 +33,23 @@ def pytest_sessionfinish(session, exitstatus):
 # reports (junit, coverage) are written by now, so skip the teardown, as pyqtgraph.exit()
 # recommends.
 #
-# On Windows, os._exit still runs the DLLs' detach handlers (ExitProcess); with the
-# QApplication alive, PySide6's then faults (access violation in pyside6.abi3.dll) after the
-# summary, ending with exit code 0 or a crash code. Deleting the application first avoids it.
+# On Windows, os._exit still runs the DLLs' detach handlers (ExitProcess), in which PySide6
+# faults with the QApplication alive; deleting the application first occasionally hangs instead.
+# TerminateProcess runs neither.
 @pytest.hookimpl(trylast=True)
 def pytest_unconfigure(config):
     qt_widgets = sys.modules.get("PySide6.QtWidgets")
-    app = None if qt_widgets is None else qt_widgets.QApplication.instance()
-    if app is None:
+    if qt_widgets is None or qt_widgets.QApplication.instance() is None:
         return
     sys.stdout.flush()
     sys.stderr.flush()
+    status = getattr(config, "_pyradplan_exitstatus", 0)
     if sys.platform == "win32":
-        app.processEvents()
-        app.shutdown()
-    os._exit(getattr(config, "_pyradplan_exitstatus", 0))
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.TerminateProcess.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+        kernel32.TerminateProcess(kernel32.GetCurrentProcess(), status)
+    os._exit(status)
 
 
 def _assert_resampled_like_sitk(actual, expected, source, target, indices, *, rtol, atol):
@@ -73,6 +78,18 @@ def _assert_resampled_like_sitk(actual, expected, source, target, indices, *, rt
 
 
 @pytest.fixture
+def set_result_grid():
+    """Switch the ``result_grid`` setting for the test, restoring it afterwards."""
+    saved = settings.result_grid
+
+    def switch(mode):
+        settings.result_grid = mode
+
+    yield switch
+    settings.result_grid = saved
+
+
+@pytest.fixture
 def assert_resampled_like_sitk():
     """Compare backend and SimpleITK resampling, tolerating platform-dependent boundaries."""
     return _assert_resampled_like_sitk
@@ -88,6 +105,27 @@ def tg119_raw():
 @pytest.fixture
 def test_data_photons_raw():
     path = "test/data/photons_testData.mat"
+    tmp = pymatreader.read_mat(path)
+    return tmp
+
+
+@pytest.fixture
+def test_data_engel_seq_raw():
+    path = "test/data/engel_seq_testData.mat"
+    tmp = pymatreader.read_mat(path)
+    return tmp
+
+
+@pytest.fixture
+def test_data_xia_seq_raw():
+    path = "test/data/xia_seq_testData.mat"
+    tmp = pymatreader.read_mat(path)
+    return tmp
+
+
+@pytest.fixture
+def test_data_siochi_seq_raw():
+    path = "test/data/siochi_seq_testData.mat"
     tmp = pymatreader.read_mat(path)
     return tmp
 

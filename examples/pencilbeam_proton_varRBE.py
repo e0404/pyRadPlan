@@ -48,7 +48,8 @@ fluence = result.fluence
 
 profile = {}
 bio_models = ["none", "constant_rbe", "WED", "MCN", "CAR", "LSM"]
-profile["none"] = sitk.GetArrayFromImage(result.physical_dose.values)[
+# The profiles are taken at CT indices, so the dose is needed on the CT grid
+profile["none"] = sitk.GetArrayFromImage(result.ct_quantity("physical_dose").values)[
     int(ct.size[0] / 2), :, int(ct.size[2] / 2)
 ]
 

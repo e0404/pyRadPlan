@@ -7,10 +7,10 @@ Privacy policy
 **************
 
 This policy explains which personal data are processed when you visit the pyRadPlan
-documentation or use the browser version of pyRadPlan, as required by Articles 13 and 14 of the
-EU General Data Protection Regulation (GDPR).
+documentation, use the browser version of pyRadPlan or let the desktop GUI check for updates, as
+required by Articles 13 and 14 of the EU General Data Protection Regulation (GDPR).
 
-*Last updated: 24 November 2026*
+*Last updated: 17 December 2026*
 
 Controller
 ==========
@@ -122,6 +122,17 @@ Further information
 - GitHub privacy statement:
   https://docs.github.com/en/site-policy/privacy-policies/github-privacy-statement
 - jsDelivr privacy policy: https://www.jsdelivr.com/terms/privacy-policy-jsdelivr-net
+
+Update check of the desktop GUI
+===============================
+
+The desktop GUI (the installed application, and the GUI started from the Python package) can ask
+GitHub whether a newer version of pyRadPlan has been released. This happens only if you switch on
+"Check for updates" in the settings (off by default; at most once a day, when the GUI starts) or
+when you choose **Help > Check for Updates**. The request goes from your computer to
+api.github.com. GitHub receives your IP address and the usual request data; no information about
+you, your data or your pyRadPlan installation is sent. We do not receive anything. See the GitHub
+privacy statement linked above.
 
 Purposes and legal basis
 ========================

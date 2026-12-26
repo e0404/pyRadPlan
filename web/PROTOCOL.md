@@ -95,7 +95,7 @@ after it was computed (same rule as the Qt `WorkflowWidget`).
 | `workflow.calc_dose_influence` | – | `SessionState` |
 | `workflow.optimize` | `{solver?, max_iter?}` | `SessionState` |
 | `workflow.run_all` | – | `SessionState` |
-| `view.volume` | `{name}` with `name = "ct"` or a quantity from `quantities` | `Volume` |
+| `view.volume` | `{name, grid?}` with `name = "ct"` or a quantity from `quantities` | `Volume` |
 | `view.structure_masks` | `{names?}` | `{grid, masks: [{name, color, data: {$array uint8}}]}` |
 | `analysis.dvh` | `{quantity?}` | `{quantity, unit, curves: [{name, color, dose: {$array}, volume: {$array}}]}` |
 
@@ -115,8 +115,11 @@ bixel_width, iso_center: [x,y,z] | null, dose_grid_resolution: [x,y,z] | null, e
 ```
 
 Array axis order is `(z, y, x)` (the order of `sitk.GetArrayFromImage`); `spacing` / `origin` are
-`(x, y, z)` in mm, LPS. Result quantities are delivered resampled on the CT grid so every volume of
-a session shares one grid; the frontend never resamples.
+`(x, y, z)` in mm, LPS. By default (`grid: "ct"`) result quantities are delivered resampled on the
+CT grid, so every volume of a session shares one grid. With `grid: "stored"` (amendment 38) a
+quantity is delivered on the grid it is stored on, and `grid` says which: the frontend maps the
+volumes of different grids onto each other (the viewer, nearest neighbor or trilinear, see
+`web/docs/renderer.md`), it never resamples a cube.
 
 ## Amendments
 
@@ -418,8 +421,9 @@ default is `"total"` (`parity.md`, ambiguity 1); the web profile adopts it once 
 | Method | Cost | Params | Result |
 |---|---|---|---|
 | `data.load_file` (extended) | long | `{filename, data, kind?: "auto", name?}` | `SessionState`. Accepts `.mat`, `.npz`, `.h5`, `.hdf5` (amendment 27), `.pkl`, `.pickle` (pickles not in the browser: `PreconditionError(code="not_available")`). A file with a CT replaces all results (a workspace pickle restores all of its results and the active name; older files with `saved_result_tags` are migrated); without a CT a loaded plan result replaces only the active result and a loaded dose is added as a further result (amendment 26). The `kind`s `"ct_new"`, `"ct_replace"`, `"structures"`, `"dose"` are reserved for image files and fail with `PreconditionError(code="not_available")` without image IO; `name?` names the result of a `"dose"` import (default: the file stem) |
+| `data.provided_phantoms` | read | `{}` | `{phantoms: [{name, source: "bundled" \| "provided", location: "local" \| "download", path}]}`: the curated phantoms of Load Example Case… (`pyRadPlan.io.provided_phantoms`), shipped ones first, then those of `settings.provided_phantoms_path`; each `name` is loaded with `data.load_phantom` (amendment 40). No session |
 | `data.load_dij` | long | `{filename, data}` | `SessionState`; merges `stf` + `dij` from the file (`.pkl` not in the browser); `PreconditionError(code="no_dij")` when it holds none |
-| `export.save` | long | `{object, format, quantities?: string[], structure_format?: "rtstruct" \| "seg" \| "layers", basename?}` | `FileResult`. `quantities` (component keys of any result) for `object: "result"`, default the full quantities of all results. Workspace files (HDF5, pickle) store all results and the active name |
+| `export.save` | long | `{object, format, quantities?: string[], structure_format?: "rtstruct" \| "seg" \| "layers", dose_grid?: boolean = true, basename?}` | `FileResult`. `quantities` (component keys of any result) for `object: "result"`, default the full quantities of all results; `dose_grid` (amendment 39, `object: "result"` only) writes them on the grid they are stored on (true) or resampled onto the CT grid (false). Workspace files (HDF5, pickle) store all results and the active name |
 
 Pending plan-form edits are resolved by the frontend before calling `export.save` (Qt asks for
 Save Plan and Save Workspace).
@@ -438,7 +442,8 @@ Save Plan and Save Workspace).
 |---|---|---|---|
 | `plan.get` (extended) | read | `{detail?: boolean}` | without `detail`: v0 `PlanSummary`; with: `PlanDetail` |
 | `plan.options` | read, may load base data | `{radiation_mode?, machine?, engine?, current_bio?}` (default: the plan's, else the default plan's; `current_bio`: amendment 22) | `PlanOptions` (+ `bio_selection`, amendment 22) |
-| `plan.form` | read | `{kind: "engine" \| "bio_model" \| "scenario" \| "problem" \| "solver", name, radiation_mode?, values?}` | `FormSchema`; `values` default to the plan's (engine: `prop_dose_calc` minus `engine` / `dose_grid`; problem: `prop_opt` minus `problem` / `solver`; `max_iter` / `display` are forwarded into the solver form as the Qt dialog does) |
+| `plan.form` | read | `{kind: "engine" \| "bio_model" \| "scenario" \| "problem" \| "solver" \| "sequencer" (amendment 29), name, radiation_mode?, values?}` | `FormSchema`; `values` default to the plan's (engine: `prop_dose_calc` minus `engine` / `dose_grid`; problem: `prop_opt` minus `problem` / `solver`; `max_iter` / `display` are forwarded into the solver form as the Qt dialog does) |
+| `plan.form_choices` | read | `{kind, name, radiation_mode?}` (as `plan.form`) | `{id, choices: Record<string, Choice[]>}`: suggested values per field (amendment 28); `choices: {}` when the algorithm suggests none or its lookup fails |
 | `plan.set` (extended) | write | partial `PlanSummary` plus the v1 fields below | `SessionState` |
 | `plan.tissue_check` | read, may load base data | `{draft?: {radiation_mode, machine, engine, bio_model}}` (the unapplied form; default: the plan) | `{marker: "error" \| "warning" \| "", issues: Issue[]}` (the ⚠ / ℹ marker) |
 
@@ -475,7 +480,8 @@ type PlanOptions = {
 `engine_config: {values}` (replaces the engine-specific entries of `prop_dose_calc`);
 `bio_model: string | {model, option?, values?}` (the v0 string is still accepted; `option`
 selects the base-data option, `values` the model parameters); `scenarios: {model, values}`;
-`problem: {name, values}`; `solver: string | {name, values}`. Semantics follow
+`problem: {name, values}`; `solver: string | {name, values}`;
+`sequencing: {run, sequencer, values}` (amendment 29). Semantics follow
 `PlanWidget._build_plan` (see `parity.md`): `prop_opt` is rebuilt from problem + solver,
 `prop_seq` and the other `prop_stf` keys survive only within the same radiation mode, an unchanged
 scenario model keeps the plan's instance.
@@ -484,8 +490,9 @@ scenario model keeps the plan's instance.
 advanced), `dose_convention` (choice, advanced), `bixel_width` (0.1..100 mm),
 `dose_grid_resolution` (`number_list` length 3, 0.1..50 mm, `editable` per profile),
 `gantry_angles` and `couch_angles` (`number_list`), `iso_center` (`number_list` length 3,
-`nullable` = Auto), and the disabled Qt fields `optimized_quantity` and the four sequencing fields
-(`editable: false`, `reason: "not yet implemented"`).
+`nullable` = Auto), and the disabled Qt fields `optimized_quantity`, `run_dao` and `conformal`
+(`editable: false`, `reason: "not yet implemented"`). Sequencing is set with `sequencing`
+(amendment 29), not with a field.
 
 ### Structures, tissues and objectives
 
@@ -496,10 +503,10 @@ advanced), `dose_convention` (choice, advanced), `bixel_width` (0.1..100 mm),
 | `tissue.schema` | read, may load base data | `{bio_model?, machine?, engine?}` (default: the plan's) | `{models: [{label: "Generic" \| "LEM" \| "MKM" \| "mMKM", fields: FieldDescriptor[]}], reference_radiations: Choice[], picks: [{id, kind: "base_data" \| "preset", label, group, exact: boolean, model, values, description}], option_label}` |
 | `tissue.evaluate` | read, may load base data | `{rows: [{structure, tissue: TissueDraft}], op?: "none" \| "derive" \| "match" \| "relabel" \| "apply_pick", pick?: string, targets?: string[], edited?: {structure, field}}` | `{rows: [{structure, tissue: TissueDraft, issues: Issue[], comparison: {closest_class, matched, provenance_fix, parameters: [{name, declared, value, matches}]} \| null, pick: string \| null, sources: Record<string, "explicit" \| "published" \| "estimated" \| "base_data" \| "default" \| "derived">}], notes: string[], can_match: boolean, can_relabel: string[], can_derive: boolean}`; nothing is written; `edited` triggers the live re-derivation of α_x / β_x for MKM rows ; `pick` is the id of the `tissue.schema` pick the row's tissue corresponds to (null if none), see amendment 24 |
 | `tissue.apply` | write | `{rows: [{structure: string \| number, tissue}], apply_anyway?: boolean}` | `{state}`; same error gate as `cst.update_structure` |
-| `objectives.catalog` | read | – | `{objectives: [{name, scenario_aware, parameters: FieldDescriptor[], robustness: Choice[]}], quantities: Choice[], robustness: Choice[], default_by_type: {TARGET: "Squared Deviation", "*": "Squared Overdosing"}, reference_images: Choice[]}`; parameter descriptors carry bounds, `unit` ("%" for relative volumes) or `unit_from: "quantity"` for dose references, `f_diff` as a choice, `d_ref` of Squared Mimicking as `image_ref`; `reference_images` are the full quantities of all results by their component keys |
+| `objectives.catalog` | read | – | `{objectives: [{name, scenario_aware, parameters: FieldDescriptor[], robustness: Choice[]}], quantities: Choice[], robustness: Choice[], default_by_type: {TARGET: "Squared Deviation", "*": "Squared Overdosing"}, reference_images: Choice[]}`; parameter descriptors carry bounds, `unit` ("%" for relative volumes) or `unit_from: "quantity"` for dose references, `f_diff` as a choice, `d_ref` of Squared Mimicking as `image_ref`; `reference_images` are the full quantities of all results by their component keys; objectives that are created in code (`Objective.selectable` false, e.g. the outcome objectives) are not listed, and a frontend shows such an objective of a structure with its type locked |
 | `objectives.add` | write | `{structure: string \| number}` | `{state, structure: StructureDetail}`; default type by VOI type, quantity shared by the existing objectives if they agree |
 | `objectives.update` | write | `{structure: string \| number, index, changes: {priority?, quantity?, robustness?, parameters?: Record<string, unknown>}}` | `{state, structure}` |
-| `objectives.change_type` | write | `{structure: string \| number, index, name}` | `{state, structure}`; keeps priority and an allowed robustness, resets quantity and parameters (Qt rule) |
+| `objectives.change_type` | write | `{structure: string \| number, index, name}` | `{state, structure}`; keeps priority and an allowed robustness, resets quantity and parameters (Qt rule); a `ValidationError` on `name` if the objective or the new type is created in code |
 | `objectives.remove` | write | `{structure: string \| number, index}` | `{state, structure}` |
 | `objectives.set_quantity_all` | write | `{quantity}` | `{state}` |
 
@@ -530,14 +537,16 @@ type StructureDetail = {
 
 Optimize and Recalculate replace only the active result; every other result (snapshots, imported
 doses) is kept. A recalculation keeps nothing of the previous doses of the active result.
+`workflow.sequence` (amendment 29) adds the sequence and the delivered doses to the active result.
 
 ### Views
 
 | Method | Cost | Params | Result |
 |---|---|---|---|
-| `view.volume` (extended) | read | `{name, phase?, encoding?: "float32" \| "auto"}` | v0 `Volume`; `name` may be any component key; `"auto"` sends the CT as int16 when all values are integral and within int16 (else float32); default `"float32"` (v0) |
+| `view.volume` (extended) | read | `{name, phase?, encoding?: "float32" \| "auto", grid?: "ct" \| "stored"}` | v0 `Volume`; `name` may be any component key; `"auto"` sends the CT as int16 when all values are integral and within int16 (else float32); default `"float32"` (v0). `grid` (amendment 38) `"ct"` (default, v0) resamples a result quantity onto the CT grid; `"stored"` sends it on the grid it is stored on, with that grid in `grid` (the CT, and a quantity stored on the CT grid, always have the CT grid); any other value is a `ValueError` |
 | `view.structure_masks` (extended) | read | `{names?: (string \| number)[], encoding?: "uint8" \| "bits" \| "crops"}` | every mask entry carries `index` (the structure's position). `"uint8"`: v0 plus `index`. `"bits"`: `{grid, encoding: "bits", planes: ArrayRef[], masks: [{name, index, color, plane, bit, num_voxels, bbox}]}`, each plane a `(z, y, x)` uint8 / uint16 / uint32 volume holding up to 32 structures, bit `bit` of plane `plane` set inside the structure. `"crops"`: `{grid, encoding: "crops", masks: [{name, index, color, num_voxels, bbox: [z0, y0, x0, z1, y1, x1] \| null, data: ArrayRef \| null}]}`, the uint8 crop of shape `(z1-z0, y1-y0, x1-x0)` (ends exclusive) |
 | `view.beams` | read | `{draft?: {gantry_angles, couch_angles, iso_center?}}` | `{source: "stf" \| "plan" \| null, iso_centers: Vec3[], beams: [{index, name, label, gantry, couch, iso_center, source_direction, orbit_u?, orbit_w?, orbit_axis?, pending}]}` |
+| `view.sequence` (amendment 30) | read | `{}` | `SequenceView` (below); `PreconditionError(code="no_sequence")` while `sequencing.sequenced` is false |
 
 `view.beams` mirrors `gui/widgets/_result_widget.py:_beam_geometry` in LPS millimetres instead of
 viewer voxels: `source_direction` is the unit vector isocenter → source; `orbit_u` / `orbit_w` are
@@ -552,14 +561,15 @@ renderer maps LPS to voxels with the CT direction matrix.
 
 | Method | Cost | Params | Result |
 |---|---|---|---|
-| `analysis.dvh` (extended) | read | v0 params (`names` may hold positions) + `{keys?: string[], range?: "shared" \| "per_structure"}` | without `keys`: v0 shape + `label`, `unit_info: {symbol, dimensionless}`. With `keys`: `{sets: [{key, label, unit, unit_info, curves: DvhCurve[]}]}` (one set per key; empty structures omitted); every curve carries `index`, the structure's position. `range: "per_structure"` bins each structure from 0 to 1.05 × its own maximum (`DVH.compute`, Qt); default `"shared"` (v0). The analysis window sends `num_points: 1000, range: "per_structure"`; "All scenarios" sends every scenario key of the primary group |
-| `analysis.qi` | read | `{quantity, names?: (string \| number)[], ref_vols?: number[], ref_doses?: number[]}` | `{quantity, label, unit, unit_symbol, ref_vols, ref_doses, metrics: [{id, label, kind: "mean" \| "std" \| "max" \| "min" \| "dx" \| "vx", parameter?, unit}], rows: [{name, index, color, values: Record<string, number \| null>}]}`. Defaults: `DEFAULT_REF_VOLS` (2, 5, 50, 95, 98); `ref_doses` from `QICollection.default_ref_doses` over the full quantity; invalid lists fall back to the defaults (Qt); metric labels from `format_metric_label` ("D98 [Gy]") |
+| `analysis.dvh` (extended) | read | v0 params (`names` may hold positions) + `{keys?: string[], range?: "shared" \| "per_structure", grid?: "ct" \| "dose"}` | without `keys`: v0 shape + `label`, `unit_info: {symbol, dimensionless}`. With `keys`: `{sets: [{key, label, unit, unit_info, curves: DvhCurve[]}]}` (one set per key; empty structures omitted); every curve carries `index`, the structure's position. `range: "per_structure"` bins each structure from 0 to 1.05 × its own maximum (`DVH.compute`, Qt); default `"shared"` (v0). The analysis window sends `num_points: 1000, range: "per_structure"`; "All scenarios" sends every scenario key of the primary group. `grid` (amendment 37) is the grid the DVHs are computed on; the response (v0 shape, and every set) carries the `grid` used |
+| `analysis.qi` | read | `{quantity, names?: (string \| number)[], ref_vols?: number[], ref_doses?: number[], grid?: "ct" \| "dose"}` | `{quantity, grid, label, unit, unit_symbol, ref_vols, ref_doses, metrics: [{id, label, kind: "mean" \| "std" \| "max" \| "min" \| "dx" \| "vx", parameter?, unit}], rows: [{name, index, color, values: Record<string, number \| null>}]}`. Defaults: `DEFAULT_REF_VOLS` (2, 5, 50, 95, 98); `ref_doses` from `QICollection.default_ref_doses` over the full quantity; invalid lists fall back to the defaults (Qt); metric labels from `format_metric_label` ("D98 [Gy]") |
 | `analysis.compare_units` | read | `{a, b}` (component keys) | `{shareable: boolean, scale: number \| null}` (`pyRadPlan/analysis/_units.compare_units`): shareable units share one axis scaled by `scale`, else a second x axis |
+| `analysis.gamma` (amendment 31) | read (seconds) | `GammaParams` (below) | `GammaAnalysis` (below): gamma index of two component keys on the CT grid (`pyRadPlan.analysis.gamma_index`), per region pass rate, mean / max gamma and histogram; `ValueError` for invalid criteria, `KeyError` for an unknown key |
 
 ## Not in v1 (stubs; see `web/docs/parity.md`)
 
-Image file import (Import Image, Import Binary Patient), label-map and image exports, DICOM folder
-import, Monte Carlo engines, GPU / backend settings, IPOPT, AI features, pause / resume under
+Image file import (Import Image, Import Binary Patient), label-map and image exports, image
+folders (DICOM folders: amendment 32), Monte Carlo engines, GPU / backend settings, IPOPT, AI features, pause / resume under
 Pyodide, opening host folders. Their entries stay visible and disabled with the reason from
 `app.info.capabilities`.
 
@@ -786,3 +796,311 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
       there is no steering information or it does not fit the fluence). Doses of several
       results go into one folder per result name. Other quantities are skipped; selecting none of
       the two doses fails with `PreconditionError(code="no_data")`.
+28. 2026-11-26 (plan form, suggested values): **added** `plan.form_choices {kind, name,
+    radiation_mode?}` → `{id, choices}`, the values an algorithm suggests for fields of its
+    `plan.form` (Qt fills its editable combo boxes from the same `config_choices(radiation_mode)`
+    classmethod; any algorithm class may define one, today the AI engine lists the dose models it
+    could run). `id` is the form's `FormSchema.id`; `choices` maps field names to `Choice`s
+    (`value` = `label` = the suggested text), duplicates removed, fields the form does not show
+    left out. A class without `config_choices`, or a lookup that fails, gives `choices: {}`; an
+    unknown form fails as `plan.form` does. It is a separate request because the lookup may go
+    online (natively the AI engine asks the HuggingFace hub): a frontend opens the form from
+    `plan.form` and adds the suggestions when they arrive, without touching what was typed
+    meanwhile. They only suggest: the field keeps its descriptor (the AI engine's `model` stays
+    `type: "str"`) and accepts any text. In the browser there is no hub client, so only models on
+    the (virtual) disk could be listed; the lookup is local and returns at once.
+29. 2026-11-20 (sequencing): **added** photon leaf sequencing on the session layer, as the Qt GUI
+    runs it.
+    - `plan.set {sequencing: {run: boolean, sequencer: string | null, values?: object}}` writes
+      the plan's `prop_seq` (`run_sequencing`, `sequencer` and the sequencer's settings);
+      `run: false` removes them. Other `prop_seq` entries are kept. An unknown sequencer or
+      invalid settings fail with `FormValidationError` (`field: "sequencing"` /
+      `"sequencer.<name>"`). `plan.get {detail}` returns `sequencing` in the same shape.
+    - `plan.options` adds `sequencers: Choice[]` (empty for radiation modes without sequencing);
+      `plan.form` accepts `kind: "sequencer"`.
+    - New method `workflow.sequence` `{}` -> `SessionState` (cost: compute). It sequences the
+      fluence of the active result with the plan's sequencer and replaces only the active result:
+      the result gains its `sequence` and, recomputed from the sequenced fluence in the plan's
+      dose convention, the quantities `"<identifier>_sequenced"` (full and per beam) next to the
+      optimized ones. Quantities of an earlier sequencing are replaced. It fails with
+      `PreconditionError` while `sequencing.available` is false.
+    - `SessionState` adds `sequencing: {available: boolean, reason: string | null}`: sequencing
+      needs a photon plan with `sequencing.run`, steering information, a dose influence matrix
+      and a result that is not outdated; `reason` says what is missing. It is not part of
+      `actions`.
+    - A `plan.set` that changes only `sequencing` outdates no stage.
+    - `"<identifier>_sequenced"` groups in `results.groups` carry the `meta_label` and `unit` of
+      their quantity, and the label `"<name> (sequenced)"`.
+30. 2026-11-21 (sequence view): **added** the data of the sequence viewer (Qt: Show Sequence).
+    - `SessionState.sequencing` adds `sequenced: boolean`: the active result carries a delivery
+      sequence.
+    - New method `view.sequence` `{}` -> `SequenceView` (cost: read):
+
+      ```ts
+      SequenceView = {
+        sequencer: string | null;        // short name of the sequencer, e.g. "xia"
+        num_of_levels: number | null;
+        beams: [{
+          index: number;
+          label: string;                 // "Beam 0 (45°)"
+          orientation: "X" | "Y" | null; // travel direction of the leaves in the beam's eye view
+          window: [number, number, number, number] | null; // travel min/max, stack min/max
+          weights: number[];             // one per shape
+          shapes: [{
+            leaf_width: number;
+            boundaries: number[];        // lower edge of every leaf row, ascending
+            leaf_positions: [number, number][]; // left and right leaf of every row
+          }];
+          fluence: {
+            window: [number, number, number, number];
+            bixel_width: number | null;
+            optimized: Float32Array | null; // (stack, travel), NaN where the beam has no ray
+            delivered: Float32Array | null;
+          } | null;
+          target: {
+            origin: [number, number];    // (travel, stack) of the center of the first bin
+            spacing: [number, number];
+            mask: Uint8Array;            // (stack, travel), 1 where the projected target lies
+          } | null;
+        }];
+      }
+      ```
+
+      All positions are in mm in the beam's eye view: the horizontal axis is the travel
+      direction of the leaves, the vertical axis the direction the leaf rows are stacked in
+      (for `orientation: "X"` the BEV x and z of the ray matrix). Arrays are row-major with
+      the stack axis first. `fluence` needs the steering information, `target` also the CT and
+      a target structure; they are `null` otherwise. The difference map of the Qt viewer is
+      `delivered - optimized`.
+31. 2026-12-01 (gamma analysis): **added** the gamma tab of the analysis window (Qt: Plan
+    Analysis > Gamma Analysis).
+    - New method `analysis.gamma` (cost: read, but it takes seconds: the search runs over every
+      reference voxel above the threshold on the CT grid; the web frontend starts with the search
+      step `dta / 3` for that reason, the library and the Qt GUI default to `dta / 10`, about ten
+      times slower):
+
+      ```ts
+      GammaParams = {
+        reference: string;               // component keys, as view.volume
+        evaluated: string;
+        dta?: number;                    // mm, default 3
+        dose_diff?: number;              // %, default 3
+        threshold?: number;              // % of the normalization dose, default 10
+        local?: boolean;                 // default false (global)
+        normalization_dose?: number | null; // default: the reference maximum
+        interp_fraction?: number;        // search step dta / interp_fraction, default 10
+        names?: (number | string)[];     // structures reported, default all
+      }
+      GammaAnalysis = {
+        reference: string;
+        evaluated: string;
+        unit: string;                    // of the reference
+        criteria: {dta, dose_diff, threshold, local, max_gamma, interp_fraction,
+                   normalization_dose: number | null, custom_normalization: boolean};
+        criteria_label: string;          // "3 % / 3 mm (global, 10 % threshold)"
+        gamma: Volume;                   // float32 on the CT grid, NaN where not evaluated
+        histogram_edges: number[];       // 0 to max(max_gamma, 2) in steps of 0.05
+        regions: [{
+          index: number | null;          // null: all evaluated voxels, else the structure's position
+          name: string;
+          color: Vec3 | null;
+          pass_rate: number | null;      // % of evaluated voxels with gamma <= 1
+          mean: number | null;           // of the values capped at max_gamma
+          max: number | null;
+          capped: boolean;               // a value was above max_gamma (an upper bound)
+          voxels: number;
+          histogram: number[];           // % per bin; the last bin holds everything above
+        }];
+        warnings: string[];              // e.g. different units of the two quantities
+      }
+      ```
+
+      The numbers come from `pyRadPlan.app._analysis.gamma_region_stats` and
+      `gamma_histogram`, which the Qt gamma tab uses as well. The dose difference view needs no
+      method: the frontend computes `evaluated - reference` from `view.volume`.
+32. 2026-12-10 (DICOM folder upload): **added** the browser's Load Folder for DICOM data, the
+    Qt Import DICOM flow over uploaded files (`prepare_scan_dicom_upload` /
+    `prepare_import_dicom_upload` in `pyRadPlan.app._io`, on `prepare_scan_dicom` /
+    `prepare_import_dicom`, which Qt runs on a folder path).
+
+    | Method | Cost | Params | Result |
+    |---|---|---|---|
+    | `data.scan_dicom` | long | `{files: [{name, data}]}` (`name` may carry a relative path; files are stored flat, a clashing name gets a numeric suffix) | `{series: [{series_uid, description, num_slices}], structs: [{file, modality, label, structure_names}], doses: [{file, summation, description}]}`; the upload stays on the session until `data.import_dicom`, `data.discard_dicom`, the next scan or `session.close`. `PreconditionError(code="no_dicom")` when the files hold no CT series, structure set or dose; `code="not_available"` without DICOM import (`capabilities.features.dicom_import`) |
+    | `data.import_dicom` | long | `{series_uid?: string \| null, struct_file?: string \| null, load_dose?: boolean = true, dose_file?: string \| null, own_grid?: boolean = true, adopt_dose_grid?: boolean = false}` (`file` names from the scan; `struct_file: null` skips structures, `dose_file: null` lets the importer pick the plan's physical dose; `own_grid` and `adopt_dose_grid`: amendment 39) | `SessionState`, merged as a load is (a dose becomes the result `imported`). Deletes the upload, also when it fails. `PreconditionError(code="no_dicom_upload")` without a scan; `code="dicom_decoder_missing"` for compressed pixel data no installed decoder reads (the message names the transfer syntax and the way out; the GUIs show it as a warning) |
+    | `data.discard_dicom` | write | `{}` | `{}` |
+
+    The DICOM import reads everything with pydicom (pixel data included,
+    `pyRadPlan/io/dicom/_pixels.py`), so `capabilities.features.dicom_import` is available in
+    the browser too; compressed pixel data needs a pydicom plugin, which the browser lacks
+    (uncompressed and RLE work).
+33. 2026-12-11 (export): **added** the Export dialogs of both GUIs (workflow Export…, File >
+    Export DICOM… / Export Binary…), on `pyRadPlan.app._export`; Qt writes with the session
+    action `export_path`.
+
+    | Method | Cost | Params | Result |
+    |---|---|---|---|
+    | `export.options` | read | `{}` | `{kinds: [{kind: "dicom" \| "binary" \| "workspace", label, description, available, reason, parts: [{id, label, available, reason, default, locked}], doses: [{key, label, result}], options: [{id, label, type: "bool", value, tooltip?} \| {id, label, type: "choice", value, choices: [{value, label, available, reason}]}]}]}` from the session's state. Parts: DICOM `ct`, `cst`, `plan` (RT plan of the active result), `doses` (physical and RBE-weighted doses of all results); binary `ct`, `cst` (one mask per structure), `doses`; workspace `ct` (locked), `cst`, `pln`, `dij` (steering information and dose influence), `results`. Options: DICOM `structure_format` (`rtstruct` \| `seg`), `dose_grid` (amendment 39), `dvh`, `anonymize`; binary `format` (`nifti` \| `nrrd` \| `meta`), `dose_grid`; workspace `format` (`hdf5` \| `pickle`) |
+    | `export.bundle` | long | `{kind, parts: string[], doses?: string[] (default: all offered), options?: {...}, basename?}` | `FileResult`: a zip (DICOM, binary) or the workspace file. The DICOM zip holds one folder level: the doses of all results (`RTDOSE_<quantity>.dcm` for the active result, `RTDOSE_<result>_<quantity>.dcm` for the others, see amendment 36). `PreconditionError(code="not_available")` for an unavailable kind, part or choice, `code="no_data"` without a part to export; `ValueError` for unknown parts, doses or options |
+
+    In the browser the binary kind is unavailable (no SimpleITK `WriteImage`); DICOM and
+    workspace exports work.
+
+34. 2026-12-11 (Voxelplan browser prototype): added local-folder methods using the shared
+    importer and allocation policy in `pyRadPlan.app._voxelplan_browser`.
+
+    | Method | Params | Result |
+    |---|---|---|
+    | `data.voxelplan_files` | `{files: [{name, size}]}` (metadata only; at most 10,000 files, else `ValueError`) | `{files: [{index, name, size, kind, patient, default, blocked}], ignored, large_bytes, nested_voxelplan}` (amendment 35) |
+    | `data.scan_voxelplan` | `{directory}` (worker-local mount) | Shared Voxelplan catalog (`voxelplan_catalog`, amendment 35); keeps the importer on the session |
+    | `data.voxelplan_memory` | `{memory_context?}` | `{budget_bytes, basis: "allocator" / "heap" / "fallback", used_bytes, capacity_bytes, reserve_bytes}`; displays estimated additional import headroom |
+    | `data.import_voxelplan` | `{selection, memory_context?}` (selection: patient, series, plan, structures, constraints, load_plan, load_dij, doses, isocenter, keep_ct, own_grid, adopt_dose_grid (the last two: amendment 39); `doses` are paths of the catalog's `doses`) | Updated session state; checks catalog selections and estimated memory before loading; `PreconditionError(code="grid_mismatch")` for structures or a plan onto a CT of another grid; `ValueError` for `keep_ct` without a CT in the workspace |
+    | `data.discard_voxelplan` | `{}` | `{}`; drops session references |
+
+    Pyodide's optional `Backend.mountFiles` / `unmountFiles` use worker-local `browser.mount`
+    and `browser.unmount` requests. File objects travel by structured clone, outside the
+    JSON/NDArray codec, and WORKERFS exposes them read-only. These are transport operations,
+    not Python protocol methods. The frontend owns the mount for the scan/dialog/import
+    lifetime and unmounts in `finally`, including cancellation and failures.
+
+    `memory_context` carries browser hints `probe_bytes` and `device_bytes` (nullable).
+    Immediately before memory checks or import, the worker overwrites `heap_used_bytes`,
+    `heap_limit_bytes` and `allocator_measured` with fresh runtime counters. The Python policy
+    reserves 15% of estimated capacity (at least 256 MiB) and avoids charging existing session
+    arrays twice. Capacity hints are not measurements of free physical RAM; runtime counters
+    unavailable to a non-browser caller trigger a conservative 1 GiB fallback.
+35. 2026-12-17 (Voxelplan doses and Current CT, Load Folder routing): **changed** the doses of a
+    plan (a list of kinds, now `has_dose`) and of the selection (kinds, now paths), otherwise
+    additive; the shapes below follow the desktop import dialog (`voxelplan_catalog`,
+    `prepare_import_voxelplan` in `pyRadPlan.app._io`).
+
+    - `data.voxelplan_files`: `files[].patient` is `""` for a `.hed` / `.dos` of any other name
+      (a hand-named dose and its header; every patient may use it). `nested_voxelplan` lists up
+      to 5 directories below the picked folder (`"sub"`, `"sub/deeper"`, relative to it) that hold
+      files named like a patient's. They are never read (`ignored` counts them), and the frontend
+      names them when the folder holds nothing else. A file `name` is its relative path
+      (`webkitRelativePath`: `<picked folder>/<sub>/<file>`) or a plain file name.
+    - `data.scan_voxelplan` result: `{patient, patients: [{patient, series, plans, structures,
+      constraints, doses}]}`. A series is `{series, has_cst, has_vdx, size, matches_ct}` and is
+      listed only if its `.hed` and `.ctx` are present; `matches_ct` is true if its CT grid (from
+      the header, to 1e-3 mm) is that of the workspace CT, always false without one. A plan is
+      `{plan, has_pln, stf, bwf, has_steering, dij, has_dij, dij_mb, machines, has_dose, has_dvh,
+      has_cst, has_voi, complete}`; `has_dose` replaces its former list of dose kinds. `doses` are
+      all doses of the patient, `{path, label, kind: "dc" \| "bc_dc" \| "wc_dc" \| "dos", plan,
+      name, primary}`, including the `.dos` files of no patient; `name` names the result.
+    - `selection.doses` are the `path`s of the catalog's doses to import, each as a result of its
+      own, independent of the plan (`ValueError` for any other path). `selection.keep_ct`
+      imports onto the workspace CT: the doses always; structures (`null`: keep those of the
+      workspace), plan, weights and matrix with the first `series` whose `matches_ct` is true.
+      Without a matching series only doses can be imported (`series`, `plan`, `structures`
+      `null`), else the call fails with `PreconditionError(code="grid_mismatch")`. The weights
+      become a result named after the plan and the active one; the matrix of the workspace is
+      removed with a new plan.
+    - Load Folder (frontend routing, no protocol change): the Voxelplan files are classified by
+      name first with `data.voxelplan_files`, DICOM by `.dcm` name or preamble. A folder with
+      both asks which to import (DICOM is the default, as in Qt); with neither it
+      explains why (backend without `data.voxelplan_files` or `mountFiles`, Voxelplan files only
+      in subfolders (`nested_voxelplan`), or nothing recognized) instead of the DICOM warning.
+      Load File of a `.pln`, `.hed` or `.dos` tells the user to use Load Folder.
+36. 2026-12-17 (export, one folder and session identifiers): **changed** the DICOM zip of
+    `export.bundle` (and the folder of the desktop export): the doses of all selected results
+    are in one folder level with the CT, structures and plan, no subfolder per result. The doses
+    of the active result keep their names (`RTDOSE_<quantity>.dcm`) and reference `RTPLAN.dcm`;
+    those of the other results are `RTDOSE_<result>_<quantity>.dcm` and reference no plan. The
+    study and frame of reference UIDs of the CT are kept on its `dicom_info` (filled where
+    missing after an export that is not anonymized), and the session remembers the CT series and
+    RTSTRUCT it wrote, so that a later bundle of the session without the CT or the structures
+    references them. No method or parameter changes. The desktop `export_path` additionally raises
+    `PreconditionError(code="foreign_folder")` (`data.files`) for an export without the CT into a
+    folder holding DICOM files of another study, and its `exists` files are those the export
+    replaces or removes.
+37. 2026-12-21 (results on the dose grid): **changed** where the quantities of a result lie.
+    Plan results (forward dose, optimization, sequencing) keep their quantities on the dose grid
+    of the calculation instead of the CT grid, which makes a result of 27 scenarios of 7
+    quantities on a 512 x 512 x 116 CT about 15 times smaller; the global setting `result_grid`
+    (`"dose_grid"` default, `"both"`, `"ct_grid"` for the former behavior; `PYRADPLAN_RESULT_GRID`)
+    is a field of the `general` section of `app.settings` and is saved to the per-user `.env`
+    file like the update check. Nothing changes for the frontends: `view.volume` and every
+    other volume method still deliver CT-grid arrays (the session resamples a result onto the CT
+    grid when a volume is first asked for), exports write each quantity on its own grid except
+    for matRad, whose cubes are resampled onto the CT grid, and the objectives' image references
+    keep pointing at the stored images. **added** `grid?: "ct" | "dose"` (default `"ct"`) to
+    `analysis.dvh` (both shapes) and `analysis.qi`: `"dose"` computes on the grid the quantity is
+    stored on, with the full structures (not the overlap-cut ones of the optimization)
+    resampled onto it with nearest neighbor, so the dose is not interpolated onto the CT grid. A
+    quantity stored on the CT grid is analysed there whatever is asked for. The responses of
+    `analysis.qi` and `analysis.dvh` (without `keys`) and every set of `analysis.dvh {keys}`
+    carry `grid: "ct" | "dose"`, the grid actually used. `analysis.gamma` stays on the CT grid.
+38. 2026-12-21 (volumes on their stored grid): **added** `grid?: "ct" | "stored"` (default
+    `"ct"`, the behavior until now) to `view.volume`. With `"stored"` a result quantity is sent
+    on the grid it is stored on (the dose grid of a plan result, see amendment 37), not resampled
+    onto the CT grid: for a 512 x 512 x 116 CT and a 3 mm dose grid a cube of about 13 MB instead
+    of 120 MB. The response is the v0 `Volume` whose `grid` is the geometry of that array (shape
+    `(nz, ny, nx)`, `spacing` / `origin` `(x, y, z)`, `direction`); `range` is that of the sent
+    values. The CT, and a quantity that is stored on the CT grid (`result_grid: "ct_grid"`,
+    imported results), always have the CT grid in `grid`, so a frontend compares `grid` with the
+    CT grid instead of assuming one. The grid of a computed result is aligned with the CT (same
+    direction); a frontend that cannot map a stored grid (another direction) asks again with
+    `grid: "ct"`. An unknown `grid` is a `ValueError`. The viewer interpolates like the session
+    does when it resamples: linear, a CT voxel within half a stored voxel beyond the outermost
+    voxel centres takes the nearest value, further out it is 0 (`web/docs/renderer.md`).
+    **changed** `app.settings`: a form of a section may carry `notes` (as every `FormSchema`);
+    the `general` section explains `result_grid` there, and a persisted setting that cannot be
+    changed (an environment variable or a `.env` next to the working directory takes precedence)
+    adds "<label> cannot be changed here: <reason>." Frontends show the notes below the form, as
+    the Qt Preferences dialog shows the explanation and the lock reason of the field. The web
+    frontend fetches only the shown quantity (on its stored grid) and the others when they are
+    selected; `analysis.gamma` and the difference map ask for `grid: "ct"`.
+39. 2026-12-21 (doses on the dose grid: import, plan and export options): **added**, all
+    optional, on `pyRadPlan.app._io` and `_export`; both GUIs offer them.
+    - `export.save {object: "result"}`: `dose_grid?: boolean` (default `true`). True writes each
+      quantity on the grid it is stored on (the dose grid of a plan result, amendment 37, or the
+      grid of an imported dose), false resamples it onto the CT grid (linear, 0 outside, the
+      `ct_quantity` of the result). A quantity stored on the CT grid is written there either
+      way, and `mat` (matRad `resultGUI`) always has CT-grid cubes. For a result stored with
+      `result_grid: "both"` the copy of the chosen grid is written. The parameter is ignored
+      for other objects; the workspace formats store what is stored.
+    - `export.options` / `export.bundle`: the `dicom` and `binary` kinds have the bool option
+      `dose_grid` ("Export doses on the dose grid", `value: true`) after their first option
+      (`structure_format`, `format`); `export.bundle {options: {dose_grid}}` takes it for the
+      selected doses (RTDOSE files, or the images of `doses/`) with the meaning of
+      `export.save`. The DICOM RT DVH module stays on the grid of the exported dose. A frontend
+      disables the option while the `doses` part is unchecked. The session state has no grid
+      per result, so the web Save Result dialog always offers its checkbox (Qt disables it when
+      every result is on the CT grid).
+    - `data.import_dicom` and `data.import_voxelplan` (`selection`): `own_grid?: boolean`
+      (default `true`) keeps an imported dose on the grid of its file instead of resampling it
+      onto the CT grid. A dose whose axes are not those of the CT (up to the flip of an axis) is
+      resampled onto the CT grid in any case, with a log message. The dose is a result of its
+      own (`imported`, or named by its Voxelplan file) that carries the CT grid (`ct_grid`),
+      so `view.volume {grid: "stored"}` (amendment 38) sends it on its own, usually cropped,
+      grid and `grid: "ct"` resamples it linearly (0 outside); the viewer's "Dose grid"
+      switch and `analysis.* {grid: "dose"}` work on it as on a calculated dose.
+    - `adopt_dose_grid?: boolean` (default `false`; both imports): the plan takes the grid of the
+      imported dose (Voxelplan: the first one that is not on the CT grid) as its dose grid, so that a
+      recalculation lands on exactly the same voxels (`prop_dose_calc.dose_grid` is then the
+      full grid, not a resolution). The plan is the
+      imported one (DICOM: the default plan of the new patient; Voxelplan with a plan: the
+      imported plan, else the plan of the workspace). It needs `own_grid` and a dose that is not
+      on the CT grid, and it is not done with `load_dij` (the matrix of the import is on the CT
+      grid); a warning says so. The grid is taken whole only if all its voxel centers lie inside
+      the CT and every structure with objectives lies inside it (the grid of an RTDOSE is often
+      cropped to the dose region); otherwise only its voxel size is taken (`dose_grid:
+      {resolution}` relative to the CT grid) and a warning names the structures it does not
+      cover. The plan summary's `dose_grid_resolution` shows the voxel size of the dose either
+      way. A grid taken from a dose stays through plan edits (`plan.set`) as long as
+      `dose_grid_resolution` is not edited; an edit replaces it by that resolution. Like any
+      change of the plan it makes the dose influence matrix outdated (`stages.dij` stale), and a
+      warning says that it has to be calculated again.
+    - Defaults of the dialogs: DICOM `own_grid` ticked, `adopt_dose_grid` unticked (the import
+      brings no plan); Voxelplan `own_grid` ticked and `adopt_dose_grid` ticked at first while a
+      plan is imported together with a dose, until the user clicks it. The adopt checkbox is
+      disabled without a dose, without `own_grid` and (Voxelplan) with `load_dij`; the
+      frontends send `adopt_dose_grid: true` only if it is enabled and ticked.
+    - A backend that predates this amendment ignores the new params and keeps resampling
+      imported doses onto the CT grid. The mock backend keeps an imported DICOM dose on the
+      mock's dose grid (`own_grid`) and takes its voxel size for the plan (`adopt_dose_grid`);
+      it refuses a non-boolean new param with a `ValueError`.
+40. 2026-12-21 (Load Example Case…): **added** `data.provided_phantoms` (no session): the curated
+    phantoms, those shipped with pyRadPlan and those of the folders of the new General setting
+    `provided_phantoms_path` (locked in the browser like `base_data_path`). `data.load_phantom`
+    finds them by name, after the shipped phantoms and before the user's and the shared ones.

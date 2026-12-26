@@ -15,7 +15,7 @@ beam angles and optimization objectives based on the treatment site.
    - Google:     `GOOGLE_API_KEY`
    - Mistral:    `MISTRAL_API_KEY`
    If a .env file is present, the environment will be populated with python-dotenv
-3. Optionally, set the model via `PYRADPLAN_AI_AGENTS_MODEL` (default: `claude-sonnet-4-5`).
+3. Optionally, set the model via `PYRADPLAN_AI_AGENTS_MODEL` (default: `anthropic:claude-sonnet-5-6`).
 
 ## Setup
 """
@@ -60,7 +60,7 @@ explicitly to each call. Your provider API key must be set in the environment
 
 # %%
 # Set the model to use at runtime
-# settings.ai.agents_model = "openai:gpt-5-mini"
+# settings.ai.agents_model = "openai:gpt-6-luna"
 
 # Inspect effective settings
 print(f"Using model: {settings.ai.agents_model}")

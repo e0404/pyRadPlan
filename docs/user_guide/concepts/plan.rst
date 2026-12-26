@@ -159,9 +159,10 @@ complete extension contract and a registered external model example.
      - protons, helium, carbon, oxygen
      - α = α₀ + β₀·z\* from the machine's z\* kernels, α₀/β₀ from the tissue.
 
-Models are lightweight parameter objects: ``pln.bio_model.parameters`` and
-``pln.bio_model.to_dict()`` give the constructor arguments, so a plan with a model serialises
-and round-trips like any other field. matRad names (``constRBE``, ``LEM``) are understood on
+Models are lightweight pydantic parameter objects, validated when they are created and
+compared by content, so ``ConstantRBEModel() == ConstantRBEModel(rbe=1.1)``.
+``pln.bio_model.parameters`` and ``pln.bio_model.to_dict()`` give the parameters set
+explicitly, so a plan with a model serialises and round-trips like any other field. matRad names (``constRBE``, ``LEM``) are understood on
 import and written by :meth:`~pyRadPlan.plan.Plan.to_matrad`. The former identifiers in
 parentheses keep loading plans and workspaces.
 

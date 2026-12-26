@@ -1,7 +1,7 @@
 import { devDependencies } from "../../../package.json";
-import { BaseBackend, type BootStatus } from "../backend";
-import type { WireRequest, WireResponse } from "../protocol";
-import type { MainToWorker, WorkerConfig, WorkerMemory, WorkerToMain } from "./messages";
+import { BaseBackend, BackendError, type BootStatus } from "../backend";
+import type { WireResponse } from "../protocol";
+import type { MainToWorker, WorkerConfig, WorkerMemory, WorkerToMain, LocalFileRequest } from "./messages";
 import {
   MAX_BOOT_ATTEMPTS,
   OOM_FAILED_MESSAGE,
@@ -55,6 +55,18 @@ export class PyodideBackend extends BaseBackend {
   /** The boot finished: an out-of-memory crash from now on loses the session and is not retried. */
   private isReady = false;
   private inFlight = 0;
+  private nextFileRequest = -1;
+
+  async mountFiles(files: File[]): Promise<string> {
+    const response = await this.transmit({ id: this.nextFileRequest--, method: "browser.mount", params: {}, localFiles: files }, []);
+    if (!response.ok) throw new BackendError("browser.mount", response.error);
+    return response.result as string;
+  }
+
+  async unmountFiles(directory: string): Promise<void> {
+    const response = await this.transmit({ id: this.nextFileRequest--, method: "browser.unmount", params: { directory } }, []);
+    if (!response.ok) throw new BackendError("browser.unmount", response.error);
+  }
   /** Last stderr output of the worker: the technical details of a failed boot. */
   private lastStderr = "";
 
@@ -136,7 +148,7 @@ export class PyodideBackend extends BaseBackend {
         this.emit(msg.event);
         break;
       case "memory":
-        for (const resolve of this.memoryWaiters.splice(0)) resolve({ wasmBytes: msg.wasmBytes, libraries: msg.libraries });
+        for (const resolve of this.memoryWaiters.splice(0)) resolve({ wasmBytes: msg.wasmBytes, libraries: msg.libraries, heapUsedBytes: msg.heapUsedBytes, heapLimitBytes: msg.heapLimitBytes, allocatorMeasured: msg.allocatorMeasured });
         break;
       case "stdio":
         if (msg.stream === "stderr") this.logStderr(msg.text);
@@ -192,7 +204,7 @@ export class PyodideBackend extends BaseBackend {
     return true;
   }
 
-  protected transmit(request: WireRequest, _transfer: ArrayBuffer[]): Promise<WireResponse> {
+  protected transmit(request: LocalFileRequest, _transfer: ArrayBuffer[]): Promise<WireResponse> {
     return new Promise((resolve) => {
       if (this.lost !== null) {
         resolve(this.failure(request.id, this.lost));

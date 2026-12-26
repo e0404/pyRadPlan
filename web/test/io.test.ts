@@ -4,12 +4,18 @@ import { MockBackend } from "../src/api/mock/mockBackend";
 import { BackendError } from "../src/api/backend";
 import { ndarray } from "../src/api/codec";
 import type { AppInfo, FileResult, SessionState } from "../src/api/protocol";
-import type { LicenseDetail, LicenseRow, SettingsResult } from "../src/api/protocol/io";
+import type { LicenseDetail, LicenseRow, SettingsResult, VoxelplanFiles } from "../src/api/protocol/io";
 import { mockCapabilities } from "../src/api/mock/io";
 import { crc32, zip } from "../src/api/mock/zip";
-import { exportBlockedReason, feature, loadAccept, structureFormatOf, unavailableImport } from "../src/components/io/capabilities";
+import { exportBlockedReason, feature, folderImport, loadAccept, structureFormatOf, unavailableImport } from "../src/components/io/capabilities";
+import { defaultDicomSelection, seriesLabel } from "../src/components/io/DicomImportDialog";
+import { defaultExportSelection, exportSelectionProblem } from "../src/components/io/ExportDialogs";
+import { askFolderKind, folderHasDicom, folderRoute, hasVoxelplanData, isDicomBytes, noFolderDataMessage, supportsVoxelplanFolders, VOXELPLAN_MAX_FILES, loadFile, type VoxelplanProbe } from "../src/store/ioActions";
+import { useDialogs } from "../src/store/dialogStore";
+import type { ReactElement } from "react";
 import { describeDownload, downloadFile, safeFilename, type DownloadEnv } from "../src/components/io/download";
 import { buildMenus, canSave, findEntry, type MenuInput } from "../src/components/io/menuModel";
+import { phantomLabel, phantomTooltip } from "../src/components/io/PhantomDialog";
 import { baseNameOf, formatLogLine, sanitizeTag, splashPhase, statusWithFurtherResults, visibleLogs } from "../src/components/io/models";
 import { orderSections } from "../src/components/settings/model";
 import { lockedByUiMode } from "../src/store/uiMode";
@@ -116,7 +122,7 @@ function menuInput(overrides: Partial<MenuInput> = {}): MenuInput {
 const fileMenu = (input: MenuInput) => buildMenus(input).find((m) => m.id === "file")!;
 
 describe("start hint", () => {
-  it("highlights File > Open Example Phantom > TG119 only while no CT is loaded", () => {
+  it("highlights File > Open Example Case > TG119 only while no CT is loaded", () => {
     const input = menuInput();
     const empty = { ...input, state: { ...input.state!, has: { ...input.state!.has, ct: false } } };
     const loaded = { ...input, state: { ...input.state!, has: { ...input.state!.has, ct: true } } };
@@ -171,19 +177,27 @@ describe("menu model", () => {
     expect(enabled(menuInput({ state: null }), "phantoms")).toBe(false);
   });
 
+  it("enables Load Folder for DICOM when the backend imports it, with the reason otherwise", () => {
+    expect(enabled(menuInput(), "load_folder")).toBe(true);
+    expect(enabled(menuInput({ busy: "Optimization" }), "load_folder")).toBe(false);
+    const noDicom = structuredClone(web);
+    noDicom.features.dicom_import = { available: false, reason: "no ITK-Wasm reader" };
+    const blocked = findEntry(fileMenu(menuInput({ info: info(noDicom) })).entries, "load_folder");
+    expect(blocked?.kind === "item" && blocked.enabled).toBe(false);
+    expect(blocked?.kind === "item" && blocked.tooltip).toContain("no ITK-Wasm reader");
+    const oldBackend = info(web, { methods: ["data.load_file"] });
+    expect(folderImport(oldBackend)).toEqual({ available: false, reason: "This backend cannot import folders." });
+    expect(folderImport(info(web, { methods: ["data.scan_dicom", "data.import_dicom"] })).available).toBe(true);
+  });
+
   it("shows capability reasons on the stubs", () => {
     const input = menuInput();
-    const folder = findEntry(fileMenu(input).entries, "load_folder");
-    expect(folder?.kind === "item" && folder.enabled).toBe(false);
-    expect(folder?.kind === "item" && folder.tooltip).toContain("SimpleITK");
     const phantomFolder = findEntry(fileMenu(input).entries, "open_phantom_folder");
     expect(phantomFolder?.kind === "item" && phantomFolder.enabled).toBe(false);
     expect(phantomFolder?.kind === "item" && phantomFolder.tooltip).toContain("browser cannot open folders");
     const nativeInput = menuInput({ info: info(native) });
     const nativeFolder = findEntry(fileMenu(nativeInput).entries, "open_phantom_folder");
     expect(nativeFolder?.kind === "item" && nativeFolder.enabled).toBe(true);
-    // Load Folder has no protocol method: a stub even when the runtime could read folders.
-    expect(enabled(nativeInput, "load_folder")).toBe(false);
   });
 
   it("disables a save entry whose formats are all unavailable and says why", () => {
@@ -226,6 +240,13 @@ describe("menu model", () => {
     expect(names).toEqual(["phantom:TG119", "phantom:Liver"]);
   });
 
+  it("labels the curated phantoms of Load Example Case… with their location", async () => {
+    const backend = new MockBackend({ speed: 0 });
+    const { phantoms } = await backend.request("data.provided_phantoms", {});
+    expect(phantoms.map(phantomLabel)).toEqual(["TG119 (local)", "BOXPHANTOM (local)"]);
+    expect(phantoms.map(phantomTooltip)).toEqual(["Shipped with pyRadPlan", "/opt/pyradplan/data/phantoms/BOXPHANTOM.mat"]);
+  });
+
   it("checks the UI mode, dark mode and log panel entries", () => {
     const input = menuInput({ uiMode: "educational", dark: true, showLog: false });
     const modes = findEntry(fileMenu(input).entries, "ui_mode");
@@ -243,6 +264,7 @@ describe("capabilities helpers", () => {
     expect(loadAccept(info(web))).toBe(".mat,.npz,.h5,.hdf5");
     expect(loadAccept(info(native))).toContain(".nii.gz");
     expect(loadAccept(info(native))).toContain(".pkl");
+    expect(loadAccept(info(native))).not.toContain(".dcm");
     expect(loadAccept(null)).toBe(".mat");
   });
 
@@ -330,6 +352,212 @@ async function newSession(search = "") {
   const { session } = await backend.request("session.create", {});
   return { backend, session };
 }
+
+describe("DICOM folder upload", () => {
+  const dicomBytes = () => {
+    const bytes = new Uint8Array(200);
+    bytes.set([0x44, 0x49, 0x43, 0x4d], 128);
+    return bytes;
+  };
+
+  it("recognizes DICOM files by their preamble", () => {
+    expect(isDicomBytes(dicomBytes())).toBe(true);
+    expect(isDicomBytes(new Uint8Array(200))).toBe(false);
+    expect(isDicomBytes(new TextEncoder().encode("DICM"))).toBe(false);
+  });
+
+  it("finds DICOM by a .dcm name or the preamble, whatever else the folder holds", async () => {
+    const voxelplan = [new File(["dimx 1"], "synth000.hed"), new File([new Uint8Array(64)], "synth000.ctx")];
+    expect(await folderHasDicom(voxelplan)).toBe(false);
+    expect(await folderHasDicom([...voxelplan, new File([dicomBytes()], "IM0001")])).toBe(true);
+    expect(await folderHasDicom([...voxelplan, new File([], "CT.1.dcm")])).toBe(true);
+    expect(await folderHasDicom([new File([dicomBytes()], ".hidden")])).toBe(false);
+  });
+
+  it("preselects as Qt: first series and structure set, the plan's dose", () => {
+    const catalog = {
+      series: [{ series_uid: "1.2.3.4.5.6.7.8.9.10.11.12.13", description: "", num_slices: 129 }],
+      structs: [{ file: "RS.dcm", modality: "RTSTRUCT", label: "Plan", structure_names: ["BODY"] }],
+      doses: [{ file: "RD.dcm", summation: "PLAN", description: "physical" }],
+    };
+    expect(defaultDicomSelection(catalog)).toEqual({ series_uid: catalog.series[0].series_uid, struct_file: "RS.dcm", load_dose: true, dose_file: null, own_grid: true, adopt_dose_grid: false });
+    expect(defaultDicomSelection({ ...catalog, structs: [], doses: [] })).toEqual({ series_uid: catalog.series[0].series_uid, struct_file: null, load_dose: false, dose_file: null, own_grid: true, adopt_dose_grid: false });
+    expect(seriesLabel(catalog.series[0])).toBe("1.2.3.4.5.6.  (129 slices)");
+  });
+
+  it("scans, imports and discards on the mock backend", async () => {
+    const { backend, session } = await newSession();
+    const file = (name: string) => ({ name: `patient/${name}`, data: ndarray(dicomBytes(), [200]) });
+    const files = ["CT_0001.dcm", "CT_0002.dcm", "RTSTRUCT.dcm", "RTDOSE.dcm"].map(file);
+    const catalog = await backend.request("data.scan_dicom", { files }, session);
+    expect(catalog.series[0].num_slices).toBe(2);
+    expect(catalog.structs.map((s) => s.file)).toEqual(["RTSTRUCT.dcm"]);
+    expect(catalog.doses.map((d) => d.file)).toEqual(["RTDOSE.dcm"]);
+    const state = await backend.request("data.import_dicom", { struct_file: "RTSTRUCT.dcm", load_dose: true, dose_file: null }, session);
+    expect(state.has.ct && state.has.cst).toBe(true);
+    await expect(backend.request("data.import_dicom", {}, session)).rejects.toMatchObject({ code: "no_dicom_upload" });
+    await backend.request("data.scan_dicom", { files }, session);
+    await backend.request("data.discard_dicom", {}, session);
+    await expect(backend.request("data.import_dicom", {}, session)).rejects.toMatchObject({ code: "no_dicom_upload" });
+    await expect(backend.request("data.scan_dicom", { files: [file("notes.txt")] }, session)).rejects.toMatchObject({ code: "no_dicom" });
+    await backend.request("data.scan_dicom", { files: [file("CT_jpeg_0001.dcm"), file("CT_jpeg_0002.dcm")] }, session);
+    await expect(backend.request("data.import_dicom", {}, session)).rejects.toMatchObject({ code: "dicom_decoder_missing" });
+  });
+});
+
+describe("Load Folder routing", () => {
+  const row = (index: number, name: string, patient: string) => ({ index, name, size: 10, kind: name.split(".").pop() ?? "", patient, default: true, blocked: false });
+  const classified = (rows: ReturnType<typeof row>[], nested: string[] = []): VoxelplanFiles => ({ files: rows, ignored: 0, large_bytes: 128 * 2 ** 20, nested_voxelplan: nested });
+  const synth = classified([row(0, "synth000.hed", "synth"), row(1, "synth000.ctx", "synth")]);
+  const probe = (over: Partial<VoxelplanProbe> = {}): VoxelplanProbe => ({ supported: true, files: classified([]), tooMany: false, ...over });
+
+  it("imports a folder of only one kind without asking", () => {
+    expect(folderRoute(probe({ files: synth }), false)).toEqual({ action: "voxelplan", files: synth });
+    expect(folderRoute(probe(), true)).toEqual({ action: "dicom" });
+  });
+
+  it("asks which to import when a folder holds DICOM and Voxelplan data (a stray .dcm included)", () => {
+    expect(folderRoute(probe({ files: synth }), true)).toEqual({ action: "ask", files: synth });
+  });
+
+  it("does not take a lone hand-named dose for a Voxelplan folder", () => {
+    const lone = classified([row(0, "mine.dos", ""), row(1, "mine.hed", "")]);
+    expect(hasVoxelplanData(probe({ files: lone }))).toBe(false);
+    expect(folderRoute(probe({ files: lone }), false).action).toBe("none");
+    expect(folderRoute(probe({ files: lone }), true)).toEqual({ action: "dicom" });
+    expect(hasVoxelplanData(probe({ files: synth }))).toBe(true);
+    expect(hasVoxelplanData(probe({ supported: false, files: null }))).toBe(false);
+  });
+
+  it("explains a folder with neither instead of falling back to the DICOM warning", () => {
+    const route = folderRoute(probe(), false);
+    expect(route.action).toBe("none");
+    const message = route.action === "none" ? route.message : "";
+    expect(message).toMatch(/No DICOM series or Voxelplan \/ KonRad data/);
+    expect(message).toMatch(/only read directly in the chosen folder, not from subfolders/);
+    expect(message).not.toMatch(/No DICOM data was found/);
+  });
+
+  it("names the subfolders that hold Voxelplan files, to choose one of them instead", () => {
+    const one = noFolderDataMessage(probe({ files: classified([], ["patient1"]) }));
+    expect(one).toMatch(/subfolder "patient1"/);
+    expect(one).toMatch(/choose that folder instead/);
+    const several = noFolderDataMessage(probe({ files: classified([], ["a", "b/deeper"]) }));
+    expect(several).toMatch(/subfolders "a", "b\/deeper"/);
+    expect(several).toMatch(/choose one of these folders instead/);
+    expect(folderRoute(probe({ files: classified([], ["a"]) }), true)).toEqual({ action: "dicom" });
+  });
+
+  it("says that a backend without Voxelplan support has none, unless the folder is DICOM", () => {
+    const unsupported = probe({ supported: false, files: null });
+    const route = folderRoute(unsupported, false);
+    expect(route.action === "none" && route.message).toMatch(/Voxelplan \/ KonRad folders are not supported by this backend/);
+    expect(folderRoute(unsupported, true)).toEqual({ action: "dicom" });
+  });
+
+  it("does not classify a folder with too many files, which can still be DICOM", () => {
+    const tooMany = probe({ files: null, tooMany: true });
+    const route = folderRoute(tooMany, false);
+    expect(route.action === "none" && route.message).toContain(VOXELPLAN_MAX_FILES.toLocaleString("en-US"));
+    expect(folderRoute(tooMany, true)).toEqual({ action: "dicom" });
+  });
+
+  /** The message box on top of the dialog stack, and a way to click one of its buttons. */
+  const topBox = () => {
+    const entry = useDialogs.getState().stack.at(-1);
+    expect(entry).toBeDefined();
+    return (entry!.render() as ReactElement<{ title: string; text: string; buttons?: { id: string; label: string; primary?: boolean; reject?: boolean }[]; close: (id: string) => void }>).props;
+  };
+
+  it("asks like Qt: DICOM is the default (the more common format), Voxelplan / KonRad the other choice, Cancel rejects", async () => {
+    const answer = askFolderKind();
+    const box = topBox();
+    expect(box.text).toMatch(/DICOM files and Voxelplan \/ KonRad data/);
+    expect(box.buttons?.map((b) => b.label)).toEqual(["DICOM", "Voxelplan / KonRad", "Cancel"]);
+    expect(box.buttons?.find((b) => b.primary)?.id).toBe("dicom");
+    expect(box.buttons?.find((b) => b.reject)?.id).toBe("cancel");
+    box.close("dicom");
+    expect(await answer).toBe("dicom");
+    const second = askFolderKind();
+    topBox().close("voxelplan");
+    expect(await second).toBe("voxelplan");
+    const third = askFolderKind();
+    topBox().close("cancel");
+    expect(await third).toBeNull();
+  });
+
+  it("Load File opens no import for a single .pln, .hed or .dos, in any case, and points to Load Folder", async () => {
+    for (const name of ["synth105.pln", "SYNTH000.HED", "synth105.dos"]) {
+      const loading = loadFile(new File([], name));
+      const box = topBox();
+      expect(box.title).toBe("Voxelplan / KonRad");
+      expect(box.text).toMatch(/Load Folder/);
+      if (name.endsWith(".dos")) expect(box.text).toMatch(/Current CT/);
+      box.close("ok");
+      expect(await loading).toBe(false);
+    }
+  });
+
+  it("needs local mounts and the classification method", () => {
+    const mount = { mountFiles: async () => "/d", unmountFiles: async () => undefined };
+    const info = { methods: ["data.scan_dicom", "data.voxelplan_files"] };
+    expect(supportsVoxelplanFolders(mount, info)).toBe(true);
+    expect(supportsVoxelplanFolders({}, info)).toBe(false);
+    expect(supportsVoxelplanFolders({ mountFiles: mount.mountFiles }, info)).toBe(false);
+    expect(supportsVoxelplanFolders(mount, { methods: ["data.scan_dicom"] })).toBe(false);
+    expect(supportsVoxelplanFolders(mount, {})).toBe(false);
+    expect(supportsVoxelplanFolders(null, info)).toBe(false);
+  });
+});
+
+describe("export (DICOM, binary images, workspace)", () => {
+  it("adds Export DICOM… and Export Binary… after Save Workspace, binary off in the browser", () => {
+    const state = session({ ct: true, cst: true });
+    const labels = fileMenu(menuInput({ state })).entries.map((e) => e.id);
+    const at = labels.indexOf("save_workspace");
+    expect(labels.slice(at + 1, at + 3)).toEqual(["export_dicom", "export_binary"]);
+    expect(enabled(menuInput({ state }), "export_dicom")).toBe(true);
+    const binary = findEntry(fileMenu(menuInput({ state })).entries, "export_binary");
+    expect(binary?.kind === "item" && binary.enabled).toBe(false);
+    expect(binary?.kind === "item" && binary.tooltip).toContain("SimpleITK");
+    expect(enabled(menuInput({ state, info: info(native) }), "export_binary")).toBe(true);
+    expect(enabled(menuInput({ state: session() }), "export_dicom")).toBe(false);
+    expect(enabled(menuInput({ state, info: info(web, { methods: ["export.save"] }) }), "export_dicom")).toBe(false);
+  });
+
+  it("describes the kinds and bundles the chosen parts on the mock backend", async () => {
+    const { backend, session: id } = await newSession();
+    let kinds = (await backend.request("export.options", {}, id)).kinds;
+    expect(kinds.map((k) => [k.kind, k.available])).toEqual([
+      ["dicom", false],
+      ["binary", false],
+      ["workspace", false],
+    ]);
+    await backend.request("data.load_phantom", { name: "TG119" }, id);
+    kinds = (await backend.request("export.options", {}, id)).kinds;
+    const dicom = kinds.find((k) => k.kind === "dicom")!;
+    expect(dicom.available).toBe(true);
+    expect(dicom.parts.find((p) => p.id === "plan")?.available).toBe(false);
+    expect(kinds.find((k) => k.kind === "binary")?.reason).toContain("SimpleITK");
+    const selection = defaultExportSelection(dicom);
+    expect(selection.parts).toEqual(["ct", "cst"]);
+    const zip = await backend.request("export.bundle", { ...selection, options: { ...selection.options, structure_format: "seg" }, basename: "p" }, id);
+    expect(zip.filename).toBe("p.zip");
+    expect(zip.files).toEqual(["CT_0001.dcm", "SEG.dcm"]);
+    const ws = await backend.request("export.bundle", { kind: "workspace", parts: ["cst"] }, id);
+    expect(ws.filename).toBe("workspace.h5");
+    await expect(backend.request("export.bundle", { kind: "dicom", parts: ["plan"] }, id)).rejects.toMatchObject({ code: "not_available" });
+    await expect(backend.request("export.bundle", { kind: "binary", parts: ["ct"] }, id)).rejects.toMatchObject({ code: "not_available" });
+    await expect(backend.request("export.bundle", { kind: "dicom", parts: [] }, id)).rejects.toMatchObject({ code: "no_data" });
+  });
+
+  it("needs a part, and doses only count with a dose", () => {
+    const base = { kind: "dicom" as const, parts: ["doses"], doses: [] as string[], options: {} };
+    expect(exportSelectionProblem(base)).toContain("at least one part");
+    expect(exportSelectionProblem({ ...base, doses: ["physical_dose"] })).toBeNull();
+    expect(exportSelectionProblem({ ...base, parts: ["ct"] })).toBeNull();
+  });
+});
 
 describe("mock handlers of package C", () => {
   it("adds capabilities to app.info and lists its methods", async () => {

@@ -13,6 +13,7 @@ import {
   sliceLayout,
   sliceToCanvas,
   sliceVoxel,
+  texelMapping,
   viewTransform,
   voxelToWorld,
   type Plane,
@@ -23,6 +24,7 @@ import {
   type VolumeGeometry,
 } from "./geometry";
 import { GLVolume, dummyVolume, type TexelMap, type VoxelArray } from "./glVolume";
+import { quantityMap, resampleSlice, sampleQuantity, sameGrid, type QuantityInterpolation, type QuantityMap } from "./quantityGrid";
 import { VERTEX_SHADER, fragmentShader, type SamplerKind } from "./shaders";
 import {
   BEAM_COLOR,
@@ -55,6 +57,12 @@ export interface RenderSettings {
   showQuantity: boolean;
   showContours: boolean;
   showIsolines: boolean;
+  /**
+   * A quantity on another grid than the CT shows the values of its nearest voxel (blocks of its
+   * own voxels) instead of the trilinear interpolation onto the CT voxels; isolines and the cursor
+   * value follow. Without effect for a quantity on the CT grid.
+   */
+  quantityNearest: boolean;
   /** Absolute isoline levels (quantity units). */
   isolineLevels: number[];
   /** Value mapped to the top of the colormap for isoline colours (volume max in Qt). */
@@ -84,6 +92,7 @@ export const DEFAULT_SETTINGS: RenderSettings = {
   showQuantity: true,
   showContours: true,
   showIsolines: false,
+  quantityNearest: false,
   isolineLevels: [],
   isolineColorMax: 1,
   visibleStructures: new Set(),
@@ -134,6 +143,13 @@ const UNIFORMS = [
   "uQtyOrigin",
   "uQtyDirH",
   "uQtyDirV",
+  "uQtyMode",
+  "uQtyCtOrigin",
+  "uQtyCtDirH",
+  "uQtyCtDirV",
+  "uQtyRatio",
+  "uQtyBias",
+  "uQtySize",
   "uCtWindow",
   "uQtyWindow",
   "uOpacity",
@@ -160,7 +176,8 @@ export class SliceRenderer {
   private readonly vao: WebGLVertexArrayObject;
   private geom: VolumeGeometry | null = null;
   private ct: { data: VoxelArray; tex: GLVolume } | null = null;
-  private qty: { data: VoxelArray; tex: GLVolume } | null = null;
+  /** `map` is set for a quantity on another grid than the CT, `grid` is the quantity's own. */
+  private qty: { data: VoxelArray; grid: VolumeGeometry; map: QuantityMap | null; tex: GLVolume } | null = null;
   private readonly contours = new ContourCache();
   private readonly isolines = new IsolineCache();
   private settings: RenderSettings = { ...DEFAULT_SETTINGS };
@@ -225,13 +242,7 @@ export class SliceRenderer {
 
   /** Geometry of all volumes; changing it drops the volumes. */
   setGeometry(geom: VolumeGeometry | null): void {
-    const same =
-      geom &&
-      this.geom &&
-      geom.shape.every((v, i) => v === this.geom!.shape[i]) &&
-      geom.spacing.every((v, i) => v === this.geom!.spacing[i]) &&
-      geom.origin.every((v, i) => v === this.geom!.origin[i]);
-    if (same) return;
+    if (geom && this.geom && sameGrid(geom, this.geom)) return;
     this.geom = geom;
     this.setCT(null);
     this.setQuantity(null);
@@ -245,12 +256,47 @@ export class SliceRenderer {
     this.requestRender();
   }
 
-  setQuantity(data: VoxelArray | null): void {
-    if (this.qty?.data === data) return;
+  /**
+   * The quantity shown over the CT. `grid` is the geometry of `data` when it differs from the
+   * CT's (a result stored on the dose grid): its values are mapped onto the CT voxels while
+   * drawing, see `quantityGrid.ts`. A grid with another direction than the CT cannot be mapped and
+   * shows nothing: request the quantity on the CT grid then (`quantityMappable`).
+   */
+  setQuantity(data: VoxelArray | null, grid: VolumeGeometry | null = null): void {
+    if (this.qty?.data === data && (this.qty?.grid === grid || (grid === null && this.qty?.grid === this.geom))) return;
     this.qty?.tex.dispose();
-    this.qty = data && this.geom ? { data, tex: new GLVolume(this.gl, data, this.geom, this.forceSliceMode) } : null;
-    this.isolines.setVolume(this.qty ? data : null, this.geom);
+    this.qty = null;
+    if (data && this.geom) {
+      const own = grid ?? this.geom;
+      const map = quantityMap(this.geom, own);
+      if (map) {
+        const mapped = map.identity ? null : map;
+        const sampler = mapped ? (layout: SliceLayout, index: number) => resampleSlice(mapped, data, layout, index, this.interpolation) : null;
+        this.qty = { data, grid: own, map: mapped, tex: new GLVolume(this.gl, data, own, this.forceSliceMode, sampler) };
+      }
+    }
+    this.resetIsolines();
     this.requestRender();
+  }
+
+  /** The interpolation of a quantity on another grid than the CT. */
+  private get interpolation(): QuantityInterpolation {
+    return this.settings.quantityNearest ? "nearest" : "linear";
+  }
+
+  private resetIsolines(): void {
+    const q = this.qty;
+    const mapped = q?.map ?? null;
+    const resample = q && mapped ? (layout: SliceLayout, index: number) => resampleSlice(mapped, q.data, layout, index, this.interpolation) : null;
+    this.isolines.setVolume(q ? q.data : null, this.geom, resample);
+  }
+
+  /** The value of the shown quantity at CT voxel `[i, j, k]`, `null` without a quantity. */
+  quantityAt(index: readonly [number, number, number]): number | null {
+    const q = this.qty;
+    if (!q) return null;
+    if (!q.map) return q.data[linearIndex(this.geom!, index)];
+    return sampleQuantity(q.map, q.data, index[0], index[1], index[2], this.interpolation);
   }
 
   setMasks(masks: MaskVolume[]): void {
@@ -259,7 +305,9 @@ export class SliceRenderer {
   }
 
   update(partial: Partial<RenderSettings>): void {
+    const nearest = this.settings.quantityNearest;
     this.settings = { ...this.settings, ...partial };
+    if (this.settings.quantityNearest !== nearest) this.resetIsolines();
     this.contours.convention = this.settings.convention;
     this.isolines.convention = this.settings.convention;
     this.requestRender();
@@ -299,7 +347,7 @@ export class SliceRenderer {
       index,
       position: voxelToWorld(geom, index),
       ct: this.ct ? this.ct.data[li] : null,
-      quantity: this.qty ? this.qty.data[li] : null,
+      quantity: this.quantityAt(index),
       uv: [u, v],
     };
   }
@@ -400,7 +448,7 @@ export class SliceRenderer {
       prefix: "uCt" | "uQty",
     ) => {
       let map: TexelMap = { origin: new Int32Array(3), dirH: new Int32Array(3), dirV: new Int32Array(3) };
-      if (vol) map = vol.tex.bind(unit, layout, slice, s.plane);
+      if (vol) map = vol.tex.bind(unit, layout, slice, s.plane, s.quantityNearest ? "nearest" : "linear");
       else {
         gl.activeTexture(gl.TEXTURE0 + unit);
         gl.bindTexture(gl.TEXTURE_3D, this.dummies[kind]);
@@ -412,6 +460,19 @@ export class SliceRenderer {
     };
     bindVolume(this.ct, ctKind, 0, "uCt", "uCt");
     bindVolume(this.qty, qtyKind, 1, "uQty", "uQty");
+    // A quantity on its own grid is sampled from its whole texture; in the slice fallback its
+    // slice was resampled onto the CT slice already and is read like the CT.
+    const qtyMap = this.qty && !this.qty.tex.sliceMode ? this.qty.map : null;
+    gl.uniform1i(u.uQtyMode, qtyMap ? (s.quantityNearest ? 1 : 2) : 0);
+    if (qtyMap) {
+      const ct = texelMapping(layout, slice);
+      gl.uniform3iv(u.uQtyCtOrigin, ct.origin);
+      gl.uniform3iv(u.uQtyCtDirH, ct.dirH);
+      gl.uniform3iv(u.uQtyCtDirV, ct.dirV);
+      gl.uniform3f(u.uQtyRatio, qtyMap.ratio[0], qtyMap.ratio[1], qtyMap.ratio[2]);
+      gl.uniform3f(u.uQtyBias, qtyMap.bias[0], qtyMap.bias[1], qtyMap.bias[2]);
+      gl.uniform3f(u.uQtySize, qtyMap.size[0], qtyMap.size[1], qtyMap.size[2]);
+    }
 
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, this.lut(s.ctColormap));

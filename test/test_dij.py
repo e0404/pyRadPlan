@@ -152,6 +152,18 @@ def test_dij_to_matrad(sample_dij_dict):
     assert matrad_dict["totalNumOfBixels"] == 65
 
 
+def test_dij_primary_fluence_round_trips_through_matrad(sample_dij_dict):
+    """matRad keeps the provenance it does not use; its None placeholder reads back as None."""
+    dij = create_dij(**sample_dij_dict, primary_fluence="weighted")
+    matrad_dict = dij.to_matrad()
+    assert matrad_dict["primaryFluence"] == "weighted"
+    restored = Dij.model_validate(matrad_dict, context={"from_matRad": True})
+    assert restored.primary_fluence == "weighted"
+
+    unknown = create_dij(**sample_dij_dict).to_matrad()
+    assert Dij.model_validate(unknown, context={"from_matRad": True}).primary_fluence is None
+
+
 def test_dij_to_matrad_from_csc_array(sample_dij_dict):
     sample_dij_dict2 = sample_dij_dict
     sample_dij_dict2["physical_dose"][0][0][0] = sp.csc_array((17 * 17 * 10, 65), dtype=float)

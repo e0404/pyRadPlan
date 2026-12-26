@@ -114,11 +114,14 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
     # Private properties
     _ct: CT
     _cst: StructureSet
+    _planning_ct: CT
+    _planning_cst: StructureSet
     _stf: SteeringInformation
     _dij: Dij
     _scenarios: ScenarioModel
 
     _objective_list: list[tuple]
+    _objective_voi_names: list[str]
     _constraint_list: list
     _terms: list[RobustTerm]
     _scenario_set: ScenarioSet
@@ -133,6 +136,7 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
 
     _num_of_fractions: int = 1
     _dose_convention: str = "per_fraction"
+    _x0: Optional[np.ndarray] = None
 
     def __init__(self, pln: Union[Plan, dict] = None):
         super().__init__()
@@ -315,6 +319,7 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
             cube_ix = voi.scenario_indices(0, order="numpy")
             linear_mask = voi_linear_mask(voi)
             for obj in objs:
+                obj.setup(ct=self._planning_ct, cst=self._planning_cst)
                 obj.preprocess_image_reference_parameters(
                     target_grid=self._dij.dose_grid, index_list=cube_ix
                 )
@@ -470,14 +475,19 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
 
         self._check_tissue_data_matches_dij()
 
-        # resampling to dose-grid
-        self._ct = self._ct.resample_to_grid(self._dij.dose_grid)
+        # Objectives' setup() gets the CT and structures as passed in, not the dose-grid ones.
+        self._planning_ct = self._ct
+        self._planning_cst = self._cst
 
-        # apply overlap priorities
-        if self.apply_overlap:
-            self._cst = self._cst.apply_overlap_priorities()
-
-        self._cst = self._cst.resample_on_new_ct(self._ct)
+        # structures on the dose grid, from the dose calculation where still valid
+        dose_grid = self._dij.dose_grid
+        self._ct = self._ct.resample_to_grid(dose_grid)
+        self._cst = self._cst.on_grid(
+            dose_grid,
+            apply_overlap=self.apply_overlap,
+            ct=self._ct,
+            reuse=self._dij.dose_grid_structures,
+        )
         if self._dose_convention == "total":
             logger.info(
                 "Objective references are interpreted for the total course "
@@ -493,6 +503,7 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
         # sanitize objectives and constraints and manage required quantities
         voi_objectives, objectives, _ = self._collect_objectives()
         self._objective_list = objectives
+        self._objective_voi_names = [voi.name for voi, _ in voi_objectives]
         self._scenario_set = self._problem_scenarios(voi_objectives)
         self._terms = build_robust_terms(
             voi_objectives,
@@ -554,6 +565,12 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
 
         # initial point
 
+    def _initial_point(self, xp: ArrayNamespace = np, device: Any = None) -> Array:
+        """Return the solver's starting point: the ``x0`` given to :meth:`solve`, else zeros."""
+        if self._x0 is None:
+            return xp.zeros((self._dij.total_num_of_bixels,), dtype=xp.float64, device=device)
+        return xp_utils.from_numpy(xp, self._x0.copy(), device=device)
+
     def _propagate_solver_properties(self):
         """Forward the top-level solver knobs that were explicitly set on this problem.
 
@@ -596,6 +613,7 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
         cst: Union[StructureSet, dict],
         stf: Union[SteeringInformation, dict],
         dij: Union[Dij, dict],
+        x0: Optional[Array] = None,
     ) -> tuple[np.ndarray, dict]:
         """
         Solves the planning problem.
@@ -612,6 +630,10 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
             The SteeringInformation object or compatible dictionary.
         dij : Union[Dij, dict]
             The Dij object or compatible dictionary.
+        x0 : Optional[Array], optional
+            Starting point, one value per bixel of the dij (e.g. the fluence of an earlier
+            solve). Negative values are clipped to 0, NaN or infinite values raise a
+            ValueError. Default: all zeros.
 
         Returns
         -------
@@ -623,6 +645,17 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
         self._cst = validate_cst(cst)
         self._stf = validate_stf(stf)
         self._dij = validate_dij(dij)
+        self._x0 = None
+        if x0 is not None:
+            x0 = np.asarray(xp_utils.to_numpy(x0), dtype=np.float64).ravel()
+            if x0.size != self._dij.total_num_of_bixels:
+                raise ValueError(
+                    f"x0 has {x0.size} values, but the dij has "
+                    f"{self._dij.total_num_of_bixels} bixels."
+                )
+            if not np.isfinite(x0).all():
+                raise ValueError("x0 must be finite, but contains NaN or infinite values.")
+            self._x0 = np.clip(x0, 0.0, None)
 
         if self.obj_history is not None:
             # Cleared in place rather than replaced, so a caller holding the list still sees
@@ -633,6 +666,20 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
         x, info = self._solve()
         x = xp_utils.to_numpy(x)
         return x, info
+
+    def collect_objective_info(self) -> list[dict]:
+        """Collect auxiliary info reported by objectives after optimization.
+
+        Each entry names the objective and the VOI it is attached to, followed by what
+        :meth:`Objective.report_info` returned.
+        """
+        collected = []
+        for voi_name, (_mask, obj_list) in zip(self._objective_voi_names, self._objective_list):
+            for obj in obj_list:
+                report = obj.report_info()
+                if report:
+                    collected.append({"objective": obj.name, "voi": voi_name, **report})
+        return collected
 
 
 class NonLinearPlanningProblem(PlanningProblem):
