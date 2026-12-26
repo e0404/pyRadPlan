@@ -3,7 +3,7 @@
 Installation
 ============
 
-pyRadPlan requires **Python 3.10 – 3.13**.  Earlier versions are not supported.
+pyRadPlan requires **Python 3.10 – 3.14**.  Earlier versions are not supported.
 
 .. contents:: On this page
    :local:
@@ -126,6 +126,11 @@ by appending them in brackets, e.g. ``pip install pyRadPlan[dev,gui]``.
      - The matRad-style main GUI and interactive visualization widgets — recommended
        for all desktop installs (see :ref:`installation` above); skip on headless
        systems
+   * - ``[dicom-codecs]``
+     - python-gdcm ≥ 3.0.10
+     - Importing compressed DICOM images (JPEG, JPEG-LS, JPEG 2000), e.g. CTs exported from
+       a PACS; uncompressed and RLE DICOM need nothing extra. Included in the standalone
+       desktop app; the web version cannot decode compressed DICOM
    * - ``[numba]``
      - numba ≥ 0.61.0
      - JIT-compiled NumPy execution paths for selected hot-path kernels (currently in the
@@ -304,7 +309,7 @@ Verify the installation:
    pre-commit --version
    pytest test
 
-The test suite targets Python 3.10–3.13.  Run with coverage:
+The test suite targets Python 3.10–3.14.  Run with coverage:
 
 .. code-block:: bash
 

@@ -8,6 +8,7 @@ from pyRadPlan.optimization.objectives import (
     SquaredUnderdosing,
     EUD,
     MeanDose,
+    MeanOverdosing,
     MinDVH,
     MaxDVH,
     get_available_objectives,
@@ -28,6 +29,7 @@ def test_objective_availability():
     assert "Squared Underdosing" in available_objectives
     assert "EUD" in available_objectives
     assert "Mean Dose" in available_objectives
+    assert "Mean Overdosing" in available_objectives
     assert "Min DVH" in available_objectives
     assert "Max DVH" in available_objectives
 
@@ -373,6 +375,46 @@ def test_MeanDose_compute_gradient():
     assert xp.all(mean_dose.compute_gradient(dose) == grad_expected)
 
 
+def test_MeanDose_pulls_a_lower_mean_up():
+    mean_dose = MeanDose(d_ref=3.0)
+    dose = xp.asarray([1, 2, 3], dtype=xp.float32)
+    assert mean_dose.compute_objective(dose) == 1
+    assert xp.all(mean_dose.compute_gradient(dose) < 0)
+
+
+def test_MeanOverdosing_constructor():
+    obj = MeanOverdosing(d_max=2, priority=100)
+    assert obj.name == "Mean Overdosing"
+    assert obj.parameter_names == ["d_max"]
+    assert obj.parameter_types == ["reference"]
+    assert obj.parameters == [2.0]
+    assert obj.priority == 100.0
+
+
+def test_MeanOverdosing_is_one_sided():
+    obj = MeanOverdosing(d_max=3.0)
+    dose = xp.asarray([1, 2, 3], dtype=xp.float32)
+    assert obj.compute_objective(dose) == 0
+    assert xp.all(obj.compute_gradient(dose) == 0)
+
+    obj.d_max = 1.0
+    assert float(obj.compute_objective(dose)) == pytest.approx(1.0)
+    grad_expected = xp.full(3, 2 / 3, dtype=xp.float32)
+    assert xp.all(xp.abs(obj.compute_gradient(dose) - grad_expected) < 1e-6)
+
+
+def test_MeanOverdosing_gradient_matches_finite_differences():
+    obj = MeanOverdosing(d_max=1.0)
+    dose = np.asarray([1.0, 2.0, 2.5, 0.5])  # mean 1.5
+    grad = obj.compute_gradient(dose)
+    eps = 1e-6
+    for i in range(dose.size):
+        step = np.zeros_like(dose)
+        step[i] = eps
+        fd = (obj.compute_objective(dose + step) - obj.compute_objective(dose - step)) / (2 * eps)
+        assert grad[i] == pytest.approx(fd, rel=1e-5)
+
+
 def test_MinDVH_constructor():
     min_dvh = MinDVH(d=2, v_min=3, priority=100)
     assert min_dvh.name == "Min DVH"
@@ -492,3 +534,31 @@ def test_SquaredUnderdosing_value_gradient_and_dtype(dtype):
     assert gradient.dtype == dtype
     assert float(value) == pytest.approx((2500.0 + 25.0) / 4)
     np.testing.assert_allclose(np.asarray(gradient), [-25.0, -2.5, 0.0, 0.0])
+
+
+def test_objectives_created_in_code_are_registered_but_not_selectable():
+    from pyRadPlan.optimization.objectives import Objective, get_objectives_union
+
+    created_in_code = {"Outcome Model", "Outcome LR", "Outcome scikit-learn"}
+    available = get_available_objectives()
+    selectable = get_available_objectives(selectable_only=True)
+    assert Objective.selectable is True
+    assert created_in_code <= set(available)
+    assert set(available) - set(selectable) == created_in_code
+    assert all(not available[name].selectable for name in created_in_code)
+
+    def names(union):
+        return {cls.model_fields["name"].default for cls in union.__args__[0].__args__}
+
+    assert names(get_objectives_union()) == set(available)
+    assert names(get_objectives_union(selectable_only=True)) == set(selectable)
+    llm = names(get_objectives_union(exclude_image_references=True, selectable_only=True))
+    assert llm == set(selectable) - {"Squared Mimicking"}
+
+
+def test_llm_output_schema_leaves_out_objectives_created_in_code():
+    agents = pytest.importorskip("pyRadPlan.ai.agents._cst_agents")
+
+    schema = str(agents._create_output_model(("PTV",)).model_json_schema())
+    assert "Squared Deviation" in schema
+    assert "Outcome" not in schema

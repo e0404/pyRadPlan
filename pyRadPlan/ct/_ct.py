@@ -471,6 +471,39 @@ class CT(PyRadPlanBaseModel, ABC):
 
         return wet_image
 
+    def fill_dicom_uids(self, study_uid: str, frame_of_reference_uid: str) -> bool:
+        """
+        Set the study and frame of reference UIDs of ``dicom_info`` that are missing.
+
+        Creates ``dicom_info`` if there is none and never overwrites a value. The model is
+        changed in place without revalidation (assigning ``dicom_info`` would copy the image),
+        and the new ``dicom_info`` is not shared with other CTs.
+
+        Parameters
+        ----------
+        study_uid, frame_of_reference_uid : str
+            The identifiers to use where there are none.
+
+        Returns
+        -------
+        bool
+            Whether anything was set.
+        """
+        info = self.dicom_info
+        update = {
+            name: value
+            for name, value in (
+                ("study_instance_uid", study_uid),
+                ("frame_of_reference_uid", frame_of_reference_uid),
+            )
+            if value and not (info and getattr(info, name))
+        }
+        if not update:
+            return False
+        self.__dict__["dicom_info"] = (info or DicomInfo()).model_copy(update=update)
+        self.model_fields_set.add("dicom_info")
+        return True
+
     def to_matrad(self, context: str = "mat-file") -> Any:
         """
         Convert the CT object to a dictionary compatible with matRad format.

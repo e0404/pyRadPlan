@@ -183,6 +183,84 @@ def available_actions(present: Iterable[str]) -> dict[str, bool]:
     }
 
 
+def sequencing_settings(pln: Any) -> tuple[bool, Optional[str], dict[str, Any]]:
+    """Whether a plan asks for sequencing, its sequencer and that sequencer's settings.
+
+    The settings are the ``prop_seq`` entries of the sequencer's configuration, as stored.
+    """
+    prop_seq = getattr(pln, "prop_seq", None)
+    if not isinstance(prop_seq, Mapping):
+        return False, None, {}
+    run = bool(prop_seq.get("run_sequencing"))
+    name = prop_seq.get("sequencer")
+    if not isinstance(name, str):
+        return run, None, {}
+    from pyRadPlan.sequencing.sequencer import get_available_sequencers  # noqa: PLC0415
+
+    cls = get_available_sequencers(pln.radiation_mode).get(name)
+    fields = cls.config_model().model_fields if cls is not None else ()
+    return run, name, {key: prop_seq[key] for key in fields if key in prop_seq}
+
+
+def only_sequencing_changed(previous: Any, current: Any) -> bool:
+    """Whether two plans differ in their sequencing settings (``prop_seq``) at most.
+
+    Sequencing runs on the optimized result, so its settings outdate neither the dose
+    influence nor the result. Base data a plan carries itself is compared by identity.
+    """
+    from ._forms import comparison_key  # noqa: PLC0415
+
+    if previous is None or current is None or type(previous) is not type(current):
+        return False
+    if previous is current:
+        # Edited in place, so the previous state is gone: assume more has changed.
+        return False
+    fields = getattr(type(current), "model_fields", None)
+    if fields is None:
+        return False
+    for name in fields:
+        if name == "prop_seq":
+            continue
+        old, new = getattr(previous, name, None), getattr(current, name, None)
+        if old is new:
+            continue
+        if name == "machine" and not (isinstance(old, str) and isinstance(new, str)):
+            return False
+        try:
+            if comparison_key(old) != comparison_key(new):
+                return False
+        except Exception:  # noqa: BLE001 - values that cannot be compared count as changed
+            return False
+    return True
+
+
+def sequencing_blocker(present: Iterable[str], tracker: StageTracker, pln: Any) -> Optional[str]:
+    """Why sequencing cannot run on the active result, addressed to the user (else ``None``).
+
+    Sequencing needs the dose influence matrix to recompute the delivered dose, and a
+    result that is current: an outdated one no longer belongs to the plan and its beams.
+    """
+    have = set(present)
+    if getattr(pln, "radiation_mode", None) != "photons":
+        return "Sequencing is only available for photon plans."
+    if not {"stf", "dij"} <= have:
+        return (
+            "Sequencing needs steering information and a dose influence matrix to "
+            "recompute the delivered dose — calculate or load a dose influence first."
+        )
+    if "result" not in have:
+        return "No result available to sequence."
+    if tracker.result_stale:
+        return (
+            "Result is outdated relative to the current plan (e.g. after switching "
+            "radiation mode) — recalculate dose influence and re-optimize before "
+            "sequencing."
+        )
+    if not sequencing_settings(pln)[0]:
+        return "Enable 'Run sequencing' in the Plan panel first."
+    return None
+
+
 def status_text(present: Iterable[str], tracker: StageTracker) -> str:
     """One-line workflow status, as the Qt widget shows it."""
     have = set(present)
@@ -201,12 +279,29 @@ def status_text(present: Iterable[str], tracker: StageTracker) -> str:
     return "Optimization result available"
 
 
+#: Key of the loaded data holding the user-facing notes of a load (warnings of the importer);
+#: the session reports them next to those of :func:`merge_loaded_data`.
+LOAD_NOTES_KEY = "load_notes"
+
+#: Key of the loaded data holding ``(name, result)``: a result that is added to the results of
+#: the workspace under *name* (suffixed if taken) and becomes the active one, instead of
+#: replacing the active result as the key ``"result"`` does. Imports onto the current
+#: patient use it for the weights of an imported plan.
+ADDED_RESULT_KEY = "added_result"
+
+#: Key of the loaded data holding the :class:`~pyRadPlan.plan.PlanDoseGrid` that the plan of the
+#: workspace (the loaded one, else the existing or default plan) takes as its dose grid; see
+#: :meth:`~pyRadPlan.app.Session.merge_loaded`.
+ADOPT_DOSE_GRID_KEY = "adopt_dose_grid"
+
+
 def merge_loaded_data(
     data: Mapping[str, Any],
     has_ct: bool,
     keys: Iterable[str],
     results: Optional[Mapping[str, Any]] = None,
     active_result: str = DEFAULT_RESULT_NAME,
+    ct: Any = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Decide which loaded objects go into the workspace.
 
@@ -214,10 +309,13 @@ def merge_loaded_data(
     the results are replaced by those of the file, so observers never see a new CT with
     the previous patient's structures or products. Imports without a CT update the current
     patient: a loaded plan result replaces the active result, any other loaded result
-    (e.g. a bare dose) is added under a free name, and the existing results are kept. A
-    structure set needs a CT, in the file or already loaded; otherwise it is skipped with
-    a warning. See :func:`~pyRadPlan.app._results.loaded_results` for the results a file
-    brings.
+    (e.g. a bare dose) is added under a free name, and the existing results are kept; a
+    result under :data:`ADDED_RESULT_KEY` is added under a free name and made the active
+    one. A structure set needs a CT, in the file or already loaded; otherwise it is skipped
+    with a warning. Loaded steering information (``stf``) without a dose influence matrix
+    removes the one of the workspace, which belongs to the previous steering information
+    (its columns are the bixels of the previous beams). See
+    :func:`~pyRadPlan.app._results.loaded_results` for the results a file brings.
 
     Parameters
     ----------
@@ -231,6 +329,9 @@ def merge_loaded_data(
         The results of the workspace by name (:attr:`Workspace.results`).
     active_result
         Name of the active result of the workspace.
+    ct
+        The CT of the workspace, which the results of a bare dose belong to unless the load
+        brings a CT.
 
     Returns
     -------
@@ -244,18 +345,28 @@ def merge_loaded_data(
     if "cst" in payload and "ct" not in payload and not has_ct:
         warnings.append("Load a CT before loading a structure set; the structures were skipped.")
         payload.pop("cst")
-    loaded, loaded_active = loaded_results(data)
+    if "stf" in payload and "dij" not in payload and "dij" in keys:
+        payload["dij"] = None
+    loaded, loaded_active = loaded_results(data, data["ct"] if data.get("ct") is not None else ct)
+    added = data.get(ADDED_RESULT_KEY)
     if "ct" in payload:
         payload = {**dict.fromkeys(keys), **payload}
+        if added is not None:
+            loaded_active = unique_result_name(added[0], loaded)
+            loaded[loaded_active] = added[1]
         payload.update(results=loaded, active_result=loaded_active)
-    elif loaded:
+    elif loaded or added is not None:
         merged = dict(results or {})
+        active = active_result
+        if added is not None:
+            active = unique_result_name(added[0], {*merged, active_result, DEFAULT_RESULT_NAME})
+            merged[active] = added[1]
         for name, result in loaded.items():
             if name == DEFAULT_RESULT_NAME:
                 merged[active_result] = result
             else:
                 merged[unique_result_name(name, {*merged, active_result})] = result
-        payload.update(results=merged, active_result=active_result)
+        payload.update(results=merged, active_result=active)
     return payload, warnings
 
 

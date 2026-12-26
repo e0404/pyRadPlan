@@ -3,8 +3,8 @@ from typing_extensions import Self
 from pydantic import (
     Field,
     field_validator,
-    model_validator,
     computed_field,
+    model_validator,
 )
 from numpydantic import NDArray, Shape
 import numpy as np
@@ -235,7 +235,25 @@ class Grid(PyRadPlanBaseModel):
 
         return value
 
-    # TODO: validate for additional fields if, e.g., loaded from matRad
+    # This here is necessary for dij matrad import. Origin is not natively saved in dij (but CubeCoordOffset).
+    # matrad takes x[0], y[0], z[0] as origin and pyRadPlan (0,0,0) as origin.
+    @model_validator(mode="before")
+    @classmethod
+    def _set_origin_from_xyz(cls, values: dict[str, Any]) -> dict[str, Any]:
+        """
+        If the user passed x, y, z but no origin.
+
+        Set origin = (x[0], y[0], z[0]).
+        """
+        if "origin" not in values and all(k in values for k in ("x", "y", "z")):
+            if "cubeCoordOffset" in values:
+                values.pop("cubeCoordOffset")
+            x_arr, y_arr, z_arr = values["x"], values["y"], values["z"]
+            try:
+                values["origin"] = np.array([x_arr[0], y_arr[0], z_arr[0]])
+            except Exception as exc:
+                raise ValueError("Cannot derive origin from provided x, y, z") from exc
+        return values
 
     def to_matrad(self, context: str = "mat-file") -> Any:
         grid_dict4matrad = super().to_matrad(context=context)
@@ -401,3 +419,66 @@ class Grid(PyRadPlanBaseModel):
             origin=new_origin,
             direction=self.direction,
         )
+
+
+#: Tolerance (in mm, and for direction cosines) up to which two grids count as identical.
+GRID_TOLERANCE = 1e-4
+
+
+def _grid_geometry(source: Union[Grid, sitk.Image]) -> tuple[tuple[int, ...], np.ndarray]:
+    """Size and spacing, origin and direction cosines of the first three axes."""
+    if isinstance(source, Grid):
+        size = tuple(int(n) for n in source.dimensions[:3])
+        spacing = [source.resolution[axis] for axis in "xyz"]
+        origin = np.asarray(source.origin, dtype=float)[:3]
+        direction = np.asarray(source.direction, dtype=float)[:3, :3]
+    else:
+        dimension = source.GetDimension()
+        size = tuple(int(n) for n in source.GetSize()[:3])
+        spacing = source.GetSpacing()[:3]
+        origin = source.GetOrigin()[:3]
+        direction = np.reshape(source.GetDirection(), (dimension, dimension))[:3, :3]
+    return size, np.concatenate([spacing, origin, np.ravel(direction)])
+
+
+def same_grid(
+    a: Union[Grid, sitk.Image], b: Union[Grid, sitk.Image], tolerance: float = GRID_TOLERANCE
+) -> bool:
+    """
+    Whether two grids or images share size and geometry.
+
+    Only the first three axes count, so the phases of a 4D CT do not matter. Origins and
+    spacings (mm) and direction cosines may differ by *tolerance*, to ignore rounding.
+
+    Parameters
+    ----------
+    a, b : Grid or sitk.Image
+        The grids, or images whose grids are compared.
+    tolerance : float, optional
+        Absolute tolerance of spacing, origin and direction cosines.
+
+    Returns
+    -------
+    bool
+        Whether the grids are the same.
+    """
+    size_a, geometry_a = _grid_geometry(a)
+    size_b, geometry_b = _grid_geometry(b)
+    return size_a == size_b and bool(np.allclose(geometry_a, geometry_b, rtol=0.0, atol=tolerance))
+
+
+def grid_of_image(image: sitk.Image) -> Grid:
+    """
+    Return the 3D grid of an image, of its first volume for a 4D image.
+
+    Parameters
+    ----------
+    image : sitk.Image
+        A 3D image, or a 4D image whose last axis holds volumes such as CT phases.
+
+    Returns
+    -------
+    Grid
+        The grid.
+    """
+    return Grid.from_sitk_image(image if image.GetDimension() == 3 else image[:, :, :, 0])

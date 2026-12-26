@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import SimpleITK as sitk
 import pytest
+from PySide6.QtCore import Qt
 
 from pyRadPlan.gui.widgets.workflow._binary_import_dialog import BinaryImportDialog
 from pyRadPlan.gui.widgets.workflow._dicom_import_dialog import DicomImportDialog
@@ -128,6 +129,22 @@ def test_dicom_import_warns_without_ct_series(qapp, monkeypatch):
     assert warned
 
 
+def test_dicom_import_warns_about_a_missing_decoder(qapp, monkeypatch):
+    """Compressed DICOM without the 'dicom-codecs' extra: a warning saying what to install."""
+    from pyRadPlan.app import PreconditionError
+    from pyRadPlan.gui.widgets.workflow import _workflow_widget as wf
+
+    w = WorkflowWidget(WorkspaceManager())
+    warned = []
+    monkeypatch.setattr(wf.QMessageBox, "warning", lambda *a: warned.append(a))
+
+    message = "Install the decoder of pyRadPlan's 'dicom-codecs' extra (pip install \"pyRadPlan[dicom-codecs]\")"
+    assert w._explain_dicom_error(PreconditionError(message, "dicom_decoder_missing"))
+    assert warned and warned[0][2] == message
+    assert not w._explain_dicom_error(RuntimeError("other"))
+    assert not w._explain_dicom_error(PreconditionError("busy", "busy"))
+
+
 # --------------------------------------------------------------------------
 # Routing / merge helpers
 # --------------------------------------------------------------------------
@@ -233,9 +250,54 @@ def test_merge_loaded_data_keeps_dose_as_imported_result(qapp):
     w = WorkflowWidget(ws)
     dose = sitk.GetImageFromArray(np.zeros((4, 8, 8), dtype=np.float32))
 
-    w.session.merge_loaded({"ct": object(), "dose": dose})
+    w.session.merge_loaded({"ct": dose, "dose": dose})
     assert ws.has("ct")
     # A dose without weights is no result to recalculate or optimize from
     assert ws.result is None
     assert isinstance(ws.results["imported"], PlanResult)
     assert "physical_dose" in ws.results["imported"]
+
+
+def test_phantom_dialog_lists_the_curated_phantoms(qapp, tmp_path, monkeypatch):
+    from pyRadPlan import settings
+    from pyRadPlan.gui.widgets.workflow._phantom_dialog import PhantomDialog
+
+    (tmp_path / "Course.npz").write_bytes(b"")
+    monkeypatch.setattr(settings, "provided_phantoms_path", str(tmp_path))
+    dialog = PhantomDialog()
+    labels = [dialog._combo.itemText(i) for i in range(dialog._combo.count())]
+    assert labels == ["TG119 (local)", "Course (local)"]
+    tips = [dialog._combo.itemData(i, Qt.ItemDataRole.ToolTipRole) for i in range(2)]
+    assert tips == ["Shipped with pyRadPlan", str(tmp_path / "Course.npz")]
+    assert dialog.phantom() == "TG119"
+
+
+def test_phantom_dialog_without_phantoms_cannot_load(qapp):
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    from pyRadPlan.gui.widgets.workflow._phantom_dialog import PhantomDialog
+
+    dialog = PhantomDialog([])
+    ok = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok)
+    assert not ok.isEnabled() and dialog.phantom() is None
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_load_phantom_button_loads_the_chosen_phantom(qapp, monkeypatch, accepted):
+    from PySide6.QtWidgets import QDialog
+
+    from pyRadPlan.gui.widgets.workflow import _phantom_dialog
+    from pyRadPlan.gui.widgets.workflow import _workflow_widget as wf
+    from pyRadPlan.io import ProvidedPhantom
+
+    phantom = ProvidedPhantom("Water", "Water.mat", "provided")
+    monkeypatch.setattr(_phantom_dialog, "provided_phantoms", lambda: [phantom])
+    code = QDialog.DialogCode.Accepted if accepted else QDialog.DialogCode.Rejected
+    monkeypatch.setattr(_phantom_dialog.PhantomDialog, "exec", lambda self: code)
+    loaded = []
+    monkeypatch.setattr(wf.WorkflowWidget, "load_phantom", lambda self, name: loaded.append(name))
+
+    w = WorkflowWidget(WorkspaceManager())
+    assert w._btn_load_phantom.text() == "Load Example Case…"
+    w._btn_load_phantom.click()
+    assert loaded == (["Water"] if accepted else [])

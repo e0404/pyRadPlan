@@ -15,7 +15,7 @@ install pyRadPlan.
 | `src/pyradplan_app/` | The app package Briefcase launches. It adds the app's `data/` folder to the shared base data folders and calls `pyRadPlan.gui.main()`; the icons live in `resources/`. |
 | `scripts/fetch_matrad_phantoms.py` | Downloads the phantoms of matRad into `src/pyradplan_app/data/` (git-ignored), see below. Also used by the container image. |
 | `tests/pyradplan_app/__main__.py` | Smoke test that runs inside the built bundle (`briefcase run --test`). |
-| `scripts/sync_version.py` | Copies the version from the root `pyproject.toml` into the Briefcase project, and the root `CHANGELOG.md` next to it (git-ignored; Briefcase needs a changelog there for the Linux package). |
+| `scripts/sync_version.py` | Copies the version from the root `pyproject.toml` into the Briefcase project, and the root `CHANGELOG.md` next to it (git-ignored; Briefcase needs a changelog there for the Linux package). `--local-version LABEL` marks a build between releases, see [Version](#version). |
 | `scripts/collect_licenses.py` | Writes the third-party license notices into the bundle. |
 | `scripts/make_icons.py` | Regenerates the `.ico`/`.icns`/`.png` icons and the Windows installer's side panel and banner bitmaps from the pyRadPlan logo SVGs. |
 | `scripts/run_briefcase.py` | Runs Briefcase with a workaround for `rcedit` failing on relative paths (see below). |
@@ -64,7 +64,9 @@ own console and aborts the smoke test with a `UnicodeEncodeError` on a cp1252 co
 
 - **Windows:** `windows app`, run on Windows. Produces `dist/pyRadPlan-<version>.msi`, a
   per-user installer (`system_installer = false`, no admin rights) that creates a Start menu
-  entry, offers a desktop shortcut (`create_desktop_shortcut`) and launches the app from its
+  entry, offers a desktop shortcut (`create_desktop_shortcut`), offers to switch on the update
+  check (`install_option`; `scripts/post_install.bat` records the choice in the install folder
+  and the app takes it as the default of the setting) and launches the app from its
   final page (`installer_completion_launch_app`). Briefcase downloads the WiX
   toolset on first use. Without `--identity` the MSI is unsigned (Briefcase prints a warning).
 - **macOS:** `macOS app`, run on macOS. Produces `dist/pyRadPlan-<version>.dmg` for the
@@ -96,6 +98,8 @@ the matRad release pinned in the script and checks them against its SHA-256 hash
 next to them. Briefcase copies the folder into the bundle with the app's sources, and the app
 searches it after the shared base data folders the user configured
 (`PYRADPLAN_BASE_DATA_PATH`), so the phantoms are listed under File → Open Example Phantom.
+They are also offered by Load Phantom… in the workflow panel, after the folders of curated
+phantoms configured with `PYRADPLAN_PROVIDED_PHANTOMS_PATH`.
 Without the download the app builds and runs as before, with TG119 only. For a newer matRad
 release, change `MATRAD_RELEASE` and the hashes in the script.
 
@@ -113,9 +117,19 @@ refreshes the app code without the tests (and without reinstalling the requireme
 ### Version
 
 `[tool.briefcase].version` must equal the library version in the root `pyproject.toml`.
-`python scripts/sync_version.py` rewrites it (and copies the changelog, see above), `--check` only verifies the version. Keep in mind that the
-MSI requires a plain `MAJOR.MINOR.PATCH` version; pre-release suffixes do not package on
-Windows.
+`python scripts/sync_version.py` rewrites it (and copies the changelog, see above), `--check` only verifies the version.
+
+The MSI takes only the numeric `MAJOR.MINOR.PATCH` of the version for its own version, the one
+Windows lists under "Apps & features" and the one an installed copy is upgraded by. To tell a
+build of a commit between two releases (say of `develop`) from the release, run
+`python scripts/sync_version.py --local-version develop.<commit>` in a throwaway checkout
+before `briefcase create`. It appends the PEP 440 local version (`0.10.2+develop.ab071a47`) to the
+version in the Briefcase `pyproject.toml` and in the root one, so the file is named
+`pyRadPlan-0.10.2+develop.ab071a47.msi` and the pyRadPlan wheel in the bundle, and with it the
+About dialog, carries the full version. The MSI still installs as 0.10.2 and replaces an
+installed 0.10.2 (the installer allows same-version upgrades). The local version sorts above the
+release and below the next one, so the build is no version bump. Never commit the stamped
+`pyproject.toml` files. Only the Windows MSI has been built with a local version.
 
 ### Third-party license notices
 

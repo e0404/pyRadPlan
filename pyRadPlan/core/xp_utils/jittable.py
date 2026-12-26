@@ -139,6 +139,30 @@ class JittableKernel:
         return self._generic(*args)
 
 
+def torch_script(fn: Callable) -> Callable:
+    """
+    Compile a torch-only kernel with TorchScript where the installed torch still offers it.
+
+    TorchScript is deprecated and ``torch.jit.script`` no longer exists in torch 2.16+,
+    where the eager function is returned unchanged. A kernel TorchScript cannot compile
+    also runs eagerly, with a warning.
+    """
+    import torch  # noqa: PLC0415
+
+    script = getattr(torch.jit, "script", None)
+    if script is None:
+        return fn
+    try:
+        return script(fn)
+    except Exception as exc:  # noqa: BLE001 - any compiler failure falls back
+        warnings.warn(
+            f"TorchScript compilation of '{fn.__name__}' failed ({exc!r}); running it eagerly.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        return fn
+
+
 def jittable(fn: Optional[Callable] = None, *, backends: Iterable[str] = ("jax",)):
     """
     Turn a generic array-API function into a :class:`JittableKernel`.

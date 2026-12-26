@@ -1,6 +1,6 @@
 // Layout check of the main window at desktop, tablet and phone widths against the mock backend:
 // layout mode, default collapsed panels, no horizontal overflow, a usable viewer, dialogs and menus
-// inside the viewport, an optimization status window with its plot and Stop button on screen, a DVH / QI window whose controls, plot and table can all be reached. Screenshots go to e2e/screenshots/responsive-*.png.
+// inside the viewport, an optimization status window with its plot and Stop button on screen, a DVH / QI window whose controls, plot and table can all be reached, and a sequence window whose plot and player can be reached. Screenshots go to e2e/screenshots/responsive-*.png.
 // Usage: npm run e2e:responsive [-- --headed] [-- --chromium]
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -111,7 +111,7 @@ async function checkViewport({ name, layout, viewport, touch }) {
     await tid("menu-file").click();
     await tid("menu-item-phantoms").click();
     const sub = tid("submenu-phantoms");
-    expect(await insideViewport(sub), "example phantom submenu inside the viewport");
+    expect(await insideViewport(sub), "example case submenu inside the viewport");
     await tid("menu-item-phantom:TG119").click();
     await page.waitForFunction(() => document.querySelector('[data-testid="dot-load"]')?.getAttribute("data-status") === "done");
     await page.waitForFunction(() => document.querySelector('[data-testid="btn-stop"]')?.disabled);
@@ -318,7 +318,52 @@ async function checkViewport({ name, layout, viewport, touch }) {
     });
     expect(lastRowShown, "the last QI table row can be scrolled into view");
     await shot("dvh-table");
+    await tid("analysis-tab-gamma").click();
+    await tid("gamma-evaluated-group").selectOption("0");
+    await tid("gamma-compute").click();
+    await page.waitForFunction(() => /%/.test(document.querySelector('[data-testid="gamma-pass-rate"]')?.textContent ?? ""));
+    const gammaViewer = await analysis.locator(".gamma-viewer").boundingBox();
+    expect(gammaViewer.height >= 280 && gammaViewer.width >= Math.min(300, viewport.width - 40), `gamma viewer is usable (${Math.round(gammaViewer.width)}x${Math.round(gammaViewer.height)})`);
+    const gammaHist = await tid("gamma-histogram").boundingBox();
+    const gammaStacked = viewport.width <= 700;
+    expect(gammaHist.height >= (gammaStacked ? 200 : 150) &&gammaHist.width >= Math.min(300, viewport.width - 40) / 2, `gamma histogram is usable (${Math.round(gammaHist.width)}x${Math.round(gammaHist.height)})`);
+    const gammaRowShown = await analysis.evaluate((el) => {
+      const body = el.querySelector('[data-testid="gamma-tab"]');
+      const wrap = body.querySelector(".analysis-table .table-wrap");
+      wrap.scrollTop = wrap.scrollHeight;
+      body.scrollTop = body.scrollHeight;
+      const rows = body.querySelectorAll('[data-testid="gamma-table"] tbody tr');
+      const row = rows[rows.length - 1].getBoundingClientRect();
+      const visible = [body, wrap].map((b) => b.getBoundingClientRect());
+      return visible.every((b) => row.top >= b.top - 0.5 && row.bottom <= b.bottom + 0.5) && row.height > 0;
+    });
+    expect(gammaRowShown, "the last gamma table row can be scrolled into view");
+    await shot("gamma");
     await tid("analysis-close").click();
+
+    await tid("plan-sequencing").check();
+    await tid("plan-apply").click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="btn-sequence"]')?.disabled === false);
+    await tid("btn-sequence").click();
+    const sequence = tid("sequence-window");
+    await page.waitForFunction(() => Number(document.querySelector('[data-testid="sequence-window"]')?.dataset.beams) > 0);
+    expect(await insideViewport(sequence), "sequence window inside the viewport");
+    expect((await sequence.evaluate((el) => el.classList.contains("compact"))) === compact, `sequence window ${compact ? "fills the screen" : "floats"}`);
+    const sequencePlot = await tid("sequence-beam-0").locator(".sequence-plot").boundingBox();
+    expect(sequencePlot.height >= 200 && sequencePlot.width >= Math.min(300, viewport.width - 40), `sequence plot is usable (${Math.round(sequencePlot.width)}x${Math.round(sequencePlot.height)})`);
+    const playerReachable = await sequence.evaluate((el) => {
+      const body = el.querySelector(".analysis-body");
+      const loop = el.querySelector('[data-testid="sequence-beam-0-loop"]');
+      loop.scrollIntoView({ block: "nearest" });
+      const r = loop.getBoundingClientRect();
+      const b = body.getBoundingClientRect();
+      return r.height > 0 && r.top >= b.top - 0.5 && r.bottom <= b.bottom + 0.5;
+    });
+    expect(playerReachable, "the sequence player controls can be scrolled into view");
+    const fluenceWidth = (await tid("sequence-fluence").boundingBox()).width;
+    expect(fluenceWidth >= 75, `the fluence mode combo box is not squeezed (${Math.round(fluenceWidth)} px)`);
+    await shot("sequence");
+    await tid("sequence-close").click();
 
     if (problems.length) throw new Error(`browser reported problems:\n${problems.join("\n")}`);
   } catch (err) {

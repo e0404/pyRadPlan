@@ -30,6 +30,14 @@ _BEAMS_TOOLTIP = (
     "Drag a beam's source marker along its dashed orbit to change its gantry angle."
 )
 
+#: Tooltip of the dose grid voxel toggle while the displayed quantity is stored on another grid
+#: than the CT.
+_DOSE_GRID_TOOLTIP = (
+    "Show the stored values of the displayed quantity as blocks on its dose grid\n"
+    "instead of interpolating them onto the CT grid.\n"
+    "Structures and the cursor stay on the CT grid."
+)
+
 
 class VisualizationWidget(QWidget):
     """Widget for visualization settings (overlays, isolines, etc.)."""
@@ -40,10 +48,12 @@ class VisualizationWidget(QWidget):
     isocenter_toggled = Signal(bool)
     beams_toggled = Signal(bool)
     orientation_toggled = Signal(bool)
+    dose_grid_toggled = Signal(bool)
     quantity_changed = Signal(str)
     isolines_set = Signal(list)  # list of float levels
     recenter_requested = Signal()
     show_analysis_requested = Signal()
+    show_sequence_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -101,6 +111,11 @@ class VisualizationWidget(QWidget):
             lambda s: self.orientation_toggled.emit(bool(s))
         )
 
+        self.dose_grid_checkbox = QCheckBox("Dose grid")
+        self.dose_grid_checkbox.setEnabled(False)
+        self.dose_grid_checkbox.setToolTip("No result to show")
+        self.dose_grid_checkbox.toggled.connect(self.dose_grid_toggled)
+
         check_grid = QGridLayout()
         check_grid.setContentsMargins(0, 0, 0, 0)
         check_grid.setHorizontalSpacing(8)
@@ -112,6 +127,7 @@ class VisualizationWidget(QWidget):
         check_grid.addWidget(self.isocenter_checkbox, 2, 0)
         check_grid.addWidget(self.beams_checkbox, 2, 1)
         check_grid.addWidget(self.orientation_checkbox, 3, 0)
+        check_grid.addWidget(self.dose_grid_checkbox, 3, 1)
         parent_layout.addLayout(check_grid)
 
     def _build_quantity_row(self, parent_layout: QVBoxLayout) -> None:
@@ -142,11 +158,24 @@ class VisualizationWidget(QWidget):
         btn_row.addWidget(self.recenter_btn)
         parent_layout.addLayout(btn_row)
 
-        self.dvh_btn = QPushButton("Show DVH / QI")
-        self.dvh_btn.setToolTip("Show DVH and QI analysis window")
+        self.dvh_btn = QPushButton("Analyze plan")
+        self.dvh_btn.setToolTip("Open the plan analysis: DVHs, quality indicators and gamma index")
         self.dvh_btn.setEnabled(True)
         self.dvh_btn.clicked.connect(self.show_analysis_requested)
         parent_layout.addWidget(self.dvh_btn)
+
+        self.sequence_btn = QPushButton("Show Sequence")
+        self.sequence_btn.setToolTip(
+            "Show the sequence viewer for the sequenced plan (requires sequencing "
+            "to have been run)"
+        )
+        self.sequence_btn.setEnabled(False)
+        self.sequence_btn.clicked.connect(self.show_sequence_requested)
+        parent_layout.addWidget(self.sequence_btn)
+
+    def set_sequence_enabled(self, enabled: bool) -> None:
+        """Enable/disable the sequence viewer button (whether a sequence is available)."""
+        self.sequence_btn.setEnabled(enabled)
 
     def set_beams_available(self, available: bool) -> None:
         """Enable the beam toggle only while the workspace defines beam angles."""
@@ -155,6 +184,15 @@ class VisualizationWidget(QWidget):
             self.beams_checkbox.setToolTip("Configure a plan with gantry angles first")
         else:
             self.beams_checkbox.setToolTip(_BEAMS_TOOLTIP)
+
+    def set_dose_grid_available(self, available: bool, reason: str = "") -> None:
+        """Enable the dose grid voxel toggle while the displayed quantity is on a dose grid.
+
+        *reason* is the tooltip of the disabled toggle. The choice stays checked meanwhile and
+        applies again to the next quantity that is stored on a dose grid.
+        """
+        self.dose_grid_checkbox.setEnabled(available)
+        self.dose_grid_checkbox.setToolTip(_DOSE_GRID_TOOLTIP if available else reason)
 
     def update_quantity_selector(self, quantities: list[str], active: str | None = None) -> None:
         """Update the selectable result keys, grouped by quantity and beam."""

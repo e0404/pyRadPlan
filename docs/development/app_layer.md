@@ -40,10 +40,11 @@ and engine choices are parameters.
 | `Workspace` | `_workspace.py` | Observable store of `ct, cst, pln, stf, dij, result`; same keys and change semantics as `gui.workspace.WorkspaceManager` (`set`, `set_many` with one notification, `clear`, `has`, `refresh`), plus `subscribe(cb) -> unsubscribe`, `present()`, `snapshot()`. Attribute access (`ws.ct = ...`) as in the Qt manager. |
 | `StageTracker` + pure functions | `_stages.py` | Staleness flags (`update(changed_keys, present, cst)` returns a new tracker), `stage_status`, `available_actions`, `status_text`, `merge_loaded_data`, `recalculation_angles_match`, `nested_fraction`, `tissue_signature`. No state besides the frozen tracker, no I/O. |
 | `build_plan`, `plan_summary` | `_plan.py` | JSON-able `PlanSummary` <-> validated `Plan`, partial updates carrying everything the summary does not cover, as the Qt plan form's `_build_plan` does. `DEFAULT_PLAN` = the plan form defaults. |
-| `ViewCache` | `_views.py` | Volumes (`ct` and result quantities, float32 on the CT grid in `(z, y, x)`), uint8 structure masks, cumulative DVHs. Cached by identity of the source objects, revalidated on every workspace change. |
+| `ViewCache` | `_views.py` | Volumes (`ct` and result quantities, float32 on the CT grid in `(z, y, x)`), uint8 structure masks, cumulative DVHs. Cached by identity of the source objects, revalidated on every workspace change. Results store their quantities on the dose grid by default (`result_grid` setting), so a result volume is resampled onto the CT grid when first asked for (`_quantity_on_ct_grid`, cached per stored image; the result's own `PlanResult.ct_quantity` cache is not used, as it would hold every cube a second time next to the float32 array). DVHs and QIs also run on the grid of the stored quantity (`grid="dose"`: `analysis_grid`, `stored_array`, `stored_mask_array`, with the full structures of `cst.on_grid(grid, apply_overlap=False)` cached per grid and structure masks). |
 | `Session` | `_session.py` | Owns or wraps a `Workspace`, keeps the tracker and the view cache in sync with it, runs workflow operations, emits events, answers `state()`. Host options: `solver_preference` (empty: the problem's default solver), `capture_logs`, `auto_plan`, `profile`. |
 | `Operation` | `_session.py` | A prepared step: `compute()` (expensive, never touches the workspace) and `commit(value)` (writes the workspace), plus a `ComputeControl`, a label and the non-blocking `warnings` found while preparing. |
 | `PreconditionError` | `_session.py` | A step cannot run: `code` to branch on, `details` (JSON-able, sent as `error.details`), `data` (Python objects for in-process frontends, e.g. the `TissueIssue`s of `bio_model_unsupported`; never serialized). |
+| `AgenticRun` | `_agentic.py` | Lifecycle of the planning agent's runs on a workspace: prepares a run (`start`) and its continuations (`resume`, which passes the goals on only when the planner changed them), records how a run ended (`finish`), selects its plans, publishes them as workspace results plus one workspace state per plan (`publish`, `load_plan`) and takes them back out (`clear`). The frontend runs the agent itself, e.g. in a worker thread. Needs `pydantic_ai` (imported on use). |
 | `SessionManager`, `dispatch` | `_dispatch.py` | Session registry and the request/response entry point of `web/PROTOCOL.md`; protocol methods are registered with `@method(name)`. |
 | `encode`, `decode` | `_codec.py` | JSON + binary buffers codec (`{"$array": i, dtype, shape}`). |
 
@@ -90,9 +91,41 @@ and several result quantities; a path without an ending gets the format's, anoth
 is refused) and returns the paths written; `import_image(path, mode, name=None)` (`ct_new`,
 `ct_replace`, `structures`, `dose`, the Qt Import Image choices), `import_binary(ct_file,
 selections)`, `scan_dicom(directory)` (returns the importer and the catalog) and
-`import_dicom(importer, selection)`. They need SimpleITK file IO and refuse with
-`PreconditionError(code="not_available")` without it, e.g. under the Pyodide stand-in, where the
-capability flags report them unavailable. `load_path` reads a dose-only `.npz` as a bare dose, as
+`import_dicom(importer, selection)`, `scan_voxelplan(directory, patient=None)` and
+`import_voxelplan(importer, selection)` (the Voxelplan / KonRad folder import; `selection["doses"]`
+are paths of dose files of the catalog (`voxelplan_catalog` lists them per patient as `doses`;
+`voxelplan_dose_entry(path)` makes the entry of a hand-picked `.dos`), each becoming a result of
+its own named by its file, independent of the plan; with `keep_ct` the import goes onto the
+workspace CT (`PreconditionError(code="no_ct")` without one): the doses always, and `structures`,
+`plan` (steering information, weights, with `load_dij` the matrix) only if the CT grid of the
+`series` equals that of the CT (`VoxelplanImporter.ct_grid`, size and direction exact, spacing and
+origin to 1e-3 mm; the catalog tells it per series as `matches_ct`, from `scan_voxelplan`, which
+compares with the workspace CT), else `PreconditionError(code="grid_mismatch")`; the weights are
+added under `plan_name` (`<patient><number>`, made unique) as the active result by the loaded-data
+key `ADDED_RESULT_KEY` of `merge_loaded_data`, which also removes the matrix of the workspace when
+a load brings steering information without one; a failing plan or dose is reported, not raised;
+imported doses (`import_dicom`, `import_voxelplan`) stay on their own grid when `own_grid` (default)
+and the grid is aligned with the CT, as results of the CT (`dose_result`, `ct_grid`), and
+`adopt_dose_grid` (default off) makes the plan take the dose grid, by the loaded-data key
+`ADOPT_DOSE_GRID_KEY` of a `PlanDoseGrid` (`pyRadPlan.plan.plan_dose_grid`, decided in the
+operation's worker, applied to the final plan in `Session._commit_loaded`; the matrix of the
+workspace becomes outdated through the change of `pln`; not with a matrix brought by the load, which
+is on the CT grid);
+`is_voxelplan_file(path)` is true for any existing file with a Voxelplan extension (`.pln`,
+`.hed`, `.dos`), whatever its name, which Load File routes to the import dialog, and
+`voxelplan_file_choice(path)` preselects the patient, plan, series or dose its name gives, if any;
+`folder_kind` picks the import of a folder by how common the format is: DICOM, images, Voxelplan, and
+`folder_kinds` lists every kind it matches in that order, for a frontend that asks with the first as the default). Loads put the user warnings of the importers
+into the loaded data (`LOAD_NOTES_KEY`), which the commit reports. Image imports need SimpleITK
+file IO and refuse with `PreconditionError(code="not_available")` without it. The Voxelplan
+browser prototype uses the same importer with read-only WORKERFS mounts. Its protocol methods
+classify file names and sizes (`browser_files`: the readable files directly in the folder, and
+`nested_voxelplan`, the directories below it that hold patient-named files, which are not read), scan a
+selected subset, check decoded allocation estimates, and import into the session
+(`_voxelplan_browser` holds the shared selection/memory policy).
+The frontend owns and releases the mount on completion, failure or cancellation. DICOM import
+uses pydicom and also works under the Pyodide stand-in,
+through the browser's folder-upload operations. `load_path` reads a dose-only `.npz` as a bare dose, as
 the upload does. The format tables (`EXPORT_FORMATS`, `import_formats()`) also give the Qt file
 dialog filters (`load_filter`, `export_filter`, `entry_for_filter`, `path_label`).
 
@@ -124,7 +157,7 @@ an error response.
 | `_update_status` | `status_text` | Qt appends its "· n saved snapshots" suffix. |
 | (former `_merge_loaded_data`) | `merge_loaded_data` + `Session.merge_loaded` / `_commit_loaded` | Warnings are returned (and logged as events); Qt shows them after the write. |
 | `_recalculation_angles_match`, `_nested_fraction` | same names | The GUI imports them from here. |
-| `_on_calc_dose`, `_on_optimize`, `_on_recalc_dose`, loads, Load Dij, Snapshot Result | `Session._prepare_*`, `Session.snapshot` | The widget runs the session's operations (see below). Same result assembly (`compute_result_ct_grid` with the plan's dose factor, scenario labels, `w`, carry-forward of snapshots and `import_*` keys, iso-center move on recalc). |
+| `_on_calc_dose`, `_on_optimize`, `_on_recalc_dose`, loads, Load Dij, Snapshot Result | `Session._prepare_*`, `Session.snapshot` | The widget runs the session's operations (see below). Same result assembly (`Dij.compute_result`, the grid(s) of the `result_grid` setting, with the plan's dose factor, scenario labels, `w`, carry-forward of snapshots and `import_*` keys, iso-center move on recalc). |
 | `_check_bio_model`, `_check_objective_quantities` | `Session._check_bio_model`, `_check_objective_quantities` | The question dialog becomes an up-front `physical_only` flag and a `PreconditionError` with `code="bio_model_unsupported"`; Qt asks with its own dialog from `error.data` and prepares again with `physical_only=True`. The tissue check uses the Qt-free helpers of `pyRadPlan.biology._editing` (machine summary cache) for both frontends. |
 | Viewer `QUANTITY_META`, `default_quantity_key`, `_plan_iso_centers`, `_plan_beam_angles`, `_beam_geometry`, `_apply_scenario_labels`; Save Result dialog and `analysis_viewer` labels | `quantity_meta`, `default_quantity`, `plan_iso_centers`, `plan_beam_angles`, `beam_geometry` (LPS mm), `scenario_labels` | One table without the `*_beam` duplicates: `quantity_meta` strips `_beam`, `_scenario`, `_beam` in turn; the Save Result dialog and `analysis_viewer` pass `suffixes=("_beam",)` to label exactly what they labelled before. Qt keeps only its LPS-to-voxel transform (`_viewer_beams`). |
 | `PlanWidget._build_plan`, `_apply_default_plan`, `_props_key`, `_form_prop_opt`, problem naming | `Session.set_plan` (`resolve_changes` + `build_plan`), `changes_from_form`, `plan_form_values`, `comparison_key`, `DEFAULT_PLAN` / profile `default_plan` | The form sends its fields as `plan.set` params (`PlanWidget._form_changes`); `changes_from_form` leaves out those equal to the plan's, so what the form cannot represent survives (see below). The form's initial values are the session's `default_plan`. |
@@ -204,13 +237,29 @@ physical dose only and prepares again with `physical_only=True`, `invalid_refere
 `Operation.warnings` and are logged and shown in the status line before the run starts.
 Migrated: Calc. Dose Influence, Optimize, Recalculate Dose, phantom and file loads, Load Dij,
 Snapshot Result, the image / binary / DICOM imports (scan and load), every save and export
-(`save_path`, reported by the same "Saved:" box), the objectives table, VOI editor and colour
+(`save_path`, and `export_path` for the Export dialogs built from
+`pyRadPlan.app._export.export_options`, reported by the same "Saved:" box), the objectives table, VOI editor and colour
 edits, the tissue dialog. A save refused at prepare time (missing object, wrong file ending) shows
 the session's message in a warning box. The VOI editor is reachable while a calculation runs (the
 viewer stays enabled); its edit is kept with `call_when_idle` and written when the run ends,
 instead of into the structure set the run is using. The status line is refreshed when any
 operation ends, also one that writes nothing (a save used to leave "Saving workspace…" until
 the next workspace change).
+
+**DICOM export identifiers.** All selected doses go into one `DicomExporter.save` call; the
+active result's reference the plan, the others (`results=`) none. The compute step runs on the
+worker and returns what the exporter wrote (`DicomExporter.exported`); the commit applies it on
+the workspace's thread: the study and frame of reference UIDs the CT's `dicom_info` lacks
+(`CT.fill_dicom_uids`) and, in `Session.dicom_records` (`DicomExportRecords`, keyed by the
+identity of the CT and structure set and dropped with them), the UIDs of the CT series and the
+RTSTRUCT written. `_capture` reads them for the next export (`export_path` and the web
+`export_bundle`) as `references=`; anonymized exports neither read nor write them. A folder
+export without CT and structures adds to the folder, one of the structures without the CT keeps
+the folder's CT series (`DicomExporter.replaced_files` gives the files `existing_files` lists for
+the `exists` question); for an export without the CT into a folder of another study
+`prepare_export_path` raises `PreconditionError` `foreign_folder`, which the Qt widget shows
+as a warning like every code but `exists`. The web version downloads a zip of a fresh
+temporary folder, so it never meets either.
 
 **Plan form.** `PlanWidget` keeps its widgets, option bookkeeping (the combo entries of the
 `BioSelection` that `select_bio_model` returns after a mode, machine or engine change or for a
@@ -375,6 +424,11 @@ notice in-place mutation of an image, which pyRadPlan code does not do to stored
   npm pre-hooks) and not committed, so building the frontend needs Python with pyRadPlan's
   dependencies. Once the API is stable, committing them together with a drift test (regenerate
   and compare in the Python test suite) lets the frontend build without Python.
+- **Sequencing is desktop-only in the frontends.** The session serves it
+  (`Session.sequence`, `workflow.sequence`, the `sequencing` param of `plan.set`,
+  `state.sequencing`), the Qt GUI uses it; the web frontend still shows its sequencing
+  controls disabled and has no sequence viewer, for which the session has no view method
+  yet (`web/docs/parity.md`).
 - **Not run under Pyodide yet.** Everything is tested natively on CPython 3.11/Windows only.
   `tempfile`, `logging` and the synchronous design should be fine in Pyodide; the library
   underneath (SimpleITK, numba, h5py, scipy under wasm) is the porting work's concern.
@@ -385,9 +439,11 @@ notice in-place mutation of an image, which pyRadPlan code does not do to stored
 - The session refuses its own edits (`set_plan`, structure, tissue and objective edits,
   snapshots) while an operation runs, except the display edits (structure colour and
   visibility).
-- The native imports (`import_image`, `import_binary`, `scan_dicom` / `import_dicom`) are session
-  operations but not protocol methods: `data.load_file` still refuses the image kinds and there is
-  no DICOM folder upload. Under Pyodide they would need SimpleITK file IO anyway.
+- The native imports are session operations using host paths. DICOM folder upload is available
+  through `data.scan_dicom`, `data.import_dicom` and `data.discard_dicom`, using the same importer.
+  Voxelplan folders are read in place from read-only WORKERFS mounts (`data.voxelplan_files`,
+  `data.scan_voxelplan`, `data.import_voxelplan`, `data.discard_voxelplan`). Image and binary
+  imports still need SimpleITK file IO.
 - Qt-side logic left in `pyRadPlan/gui`: in the plan form the per-field dirty snapshot (`_capture_state`; the web's
   `captureState` is its twin), the couch / beam-count coupling, the widget-setting part of
   `_sync_from_workspace`; the Qt config forms are not rendered from `build_form` descriptors (both

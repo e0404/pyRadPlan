@@ -95,6 +95,41 @@ def test_plot_slice_with_overlay(sample_ct, sample_cst, sample_overlay, tmp_path
     )
 
 
+def test_plot_slice_overlay_threshold_is_sign_symmetric(sample_ct):
+    import matplotlib.pyplot as plt
+
+    signed = np.zeros((10, 100, 100), dtype=np.float32)
+    signed[5, :50, :] = 2.0
+    signed[5, 50:, :] = -2.0
+    overlay = sitk.GetImageFromArray(signed)
+
+    _, ax = plt.subplots()
+    plot_slice(
+        image_volume=sample_ct,
+        overlay=overlay,
+        view_slice=5,
+        show_plot=False,
+        ax=ax,
+    )
+    alphas = ax.collections[-1].get_facecolors()[:, 3]
+    assert np.all(alphas > 0)
+
+
+def test_plot_slice_axis_labels_per_plane(sample_ct):
+    import matplotlib.pyplot as plt
+
+    expected = {
+        "axial": ("x [mm]", "y [mm]"),
+        "coronal": ("z [mm]", "x [mm]"),
+        "sagittal": ("z [mm]", "y [mm]"),
+    }
+    for plane, (xlabel, ylabel) in expected.items():
+        _, ax = plt.subplots()
+        plot_slice(image_volume=sample_ct, view_slice=1, plane=plane, show_plot=False, ax=ax)
+        assert ax.get_xlabel() == xlabel
+        assert ax.get_ylabel() == ylabel
+
+
 def test_plot_slice_parameters_coronal(sample_ct, sample_cst, sample_overlay, tmp_path):
     plot_slice(
         image_volume=sample_ct,
@@ -233,3 +268,47 @@ def test_normalize_overlay_unit(unit):
     from pyRadPlan.visualization._plot_slice import _normalize_overlay_unit
 
     assert _normalize_overlay_unit(unit) == ureg.Unit(unit)
+
+
+def _dose_grid_overlay(sample_ct):
+    from pyRadPlan.core import Grid
+
+    grid = Grid.from_sitk_image(sample_ct.cube_hu).resample({"x": 4.0, "y": 4.0, "z": 2.0})
+    overlay = sitk.GetImageFromArray(
+        np.random.default_rng(0).uniform(1.0, 2.0, grid.dimensions[::-1]).astype(np.float32)
+    )
+    overlay.SetSpacing(tuple(grid.resolution_vector))
+    overlay.SetOrigin(tuple(grid.origin))
+    return overlay
+
+
+def test_overlay_on_the_dose_grid_is_drawn_on_the_ct_grid(sample_ct, sample_cst):
+    from pyRadPlan.visualization._plot_slice import _overlay_on_reference
+
+    overlay = _dose_grid_overlay(sample_ct)
+    assert overlay.GetSize() != sample_ct.cube_hu.GetSize()
+
+    on_ct = _overlay_on_reference(overlay, sample_ct, sample_cst)
+
+    assert on_ct.GetSize() == sample_ct.cube_hu.GetSize()
+    assert on_ct.GetSpacing() == sample_ct.cube_hu.GetSpacing()
+    assert _overlay_on_reference(on_ct, sample_ct, None) is on_ct
+    assert _overlay_on_reference(overlay, None, sample_cst).GetSize() == on_ct.GetSize()
+    assert _overlay_on_reference(overlay, None, None) is overlay
+
+
+def test_plot_slice_accepts_an_overlay_on_the_dose_grid(sample_ct, sample_cst, tmp_path):
+    from pyRadPlan.result import QuantityDistribution
+
+    overlay = _dose_grid_overlay(sample_ct)
+    for value in (overlay, QuantityDistribution(values=overlay)):
+        fig = plot_slice(
+            image_volume=sample_ct,
+            cst=sample_cst,
+            overlay=value,
+            overlay_unit="Gy",
+            view_slice=5,
+            save_filename=str(tmp_path / "dose_grid_overlay.png"),
+            show_plot=False,
+        )
+        assert (tmp_path / "dose_grid_overlay.png").exists()

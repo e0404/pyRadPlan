@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 import SimpleITK as sitk
+from pyRadPlan.plan import IonPlan, PhotonPlan
 from pyRadPlan.result import PlanResult, create_result
 
 from pyRadPlan.core import ProgressLevel, ProgressReport, StatusReport
@@ -119,6 +120,7 @@ def test_indeterminate_progress_sets_busy_range(qapp):
 def test_plan_change_marks_downstream_stale(qapp):
     ws = WorkspaceManager()
     w = WorkflowWidget(ws)
+    pln = PhotonPlan()
 
     def _result():
         return create_result({"physical_dose": sitk.Image([2, 2, 2], sitk.sitkFloat32)})
@@ -146,6 +148,123 @@ def test_plan_change_marks_downstream_stale(qapp):
     ws.set_many(stf=object(), dij=object())
     ws.stf = object()
     assert w.session.tracker.dij_stale and w.session.tracker.result_stale
+
+
+_SEQUENCING = {"run_sequencing": True, "sequencer": "xia"}
+
+
+def _sequencing_setup(pln=None, **stored):
+    """A workflow widget holding a photon plan asking for sequencing and its products."""
+    ws = WorkspaceManager()
+    w = WorkflowWidget(ws)
+    data = {
+        "pln": PhotonPlan(prop_seq=dict(_SEQUENCING)) if pln is None else pln,
+        "stf": object(),
+        "dij": object(),
+        "result": create_result({"physical_dose": _dose_image()}),
+    }
+    data.update(stored)
+    ws.set_many(**{key: value for key, value in data.items() if value is not None})
+    return ws, w
+
+
+def _refused_sequencing(monkeypatch, w):
+    """Run the sequencing step and return the warnings it showed instead of starting."""
+    warned = []
+    monkeypatch.setattr(
+        "pyRadPlan.gui.widgets.workflow._workflow_widget.QMessageBox.warning",
+        lambda *args, **kwargs: warned.append(args[2]),
+    )
+    w._on_sequence()
+    assert w._thread is None and not w.session.busy
+    return warned
+
+
+def test_sequence_button_needs_result_dose_influence_and_a_photon_plan(qapp):
+    w = WorkflowWidget(WorkspaceManager())
+    assert not w._btn_sequence.isEnabled()
+
+    ws, w = _sequencing_setup()
+    assert w._btn_sequence.isEnabled() and w._btn_sequence.toolTip() == ""
+
+    ws, w = _sequencing_setup(pln=IonPlan())
+    assert not w._btn_sequence.isEnabled()
+    assert "photon" in w._btn_sequence.toolTip()
+
+
+def test_sequence_button_disabled_without_sequencing_configured(qapp, monkeypatch):
+    ws, w = _sequencing_setup(pln=PhotonPlan())
+
+    assert not w._btn_sequence.isEnabled()
+    assert "Plan panel" in w._btn_sequence.toolTip()
+    assert len(_refused_sequencing(monkeypatch, w)) == 1
+
+
+def test_sequence_button_disabled_without_dij(qapp, monkeypatch):
+    ws, w = _sequencing_setup(dij=None)
+
+    assert not w._btn_sequence.isEnabled()
+    assert "dose influence" in w._btn_sequence.toolTip()
+    assert "dose influence" in _refused_sequencing(monkeypatch, w)[0]
+
+
+def test_sequencing_refused_without_result(qapp, monkeypatch):
+    ws, w = _sequencing_setup(result=None)
+
+    assert not w._btn_sequence.isEnabled()
+    assert _refused_sequencing(monkeypatch, w) == ["No result available to sequence."]
+
+
+def test_sequencing_refused_for_an_outdated_result(qapp, monkeypatch):
+    ws, w = _sequencing_setup(pln=IonPlan())
+    ws.pln = PhotonPlan(prop_seq=dict(_SEQUENCING))
+
+    assert not w._btn_sequence.isEnabled()
+    assert "outdated" in w._btn_sequence.toolTip()
+    assert "outdated" in _refused_sequencing(monkeypatch, w)[0]
+
+
+def test_sequencing_settings_of_the_plan_do_not_outdate_the_result(qapp):
+    ws, w = _sequencing_setup(pln=PhotonPlan())
+    assert not w._btn_sequence.isEnabled()
+
+    ws.pln = ws.pln.model_copy(update={"prop_seq": {**_SEQUENCING, "num_of_levels": 9}})
+
+    tracker = w.session.tracker
+    assert not tracker.dij_stale and not tracker.result_stale
+    assert w._btn_sequence.isEnabled()
+
+    # Any other plan setting changed along with them does
+    ws.pln = ws.pln.model_copy(update={"num_of_fractions": 5, "prop_seq": dict(_SEQUENCING)})
+    assert w.session.tracker.dij_stale and w.session.tracker.result_stale
+    assert not w._btn_sequence.isEnabled()
+
+
+def test_sequencing_replaces_the_active_result_and_announces_it(qapp, monkeypatch):
+    ws, w = _sequencing_setup()
+    result = ws.result
+    ws.add_result("saved", {"physical_dose": _dose_image()})
+    snapshot = ws.results["saved"]
+    sequenced = create_result({"physical_dose": _dose_image(2.0)})
+    calls = []
+
+    def run_sequencing(passed_result, pln, stf, dij=None):
+        calls.append((passed_result, pln, stf, dij))
+        return sequenced
+
+    monkeypatch.setattr("pyRadPlan.run_sequencing", run_sequencing)
+    _synchronous(monkeypatch)
+    seen = []
+    w.sequencing_finished.connect(lambda: seen.append(ws.result))
+
+    w._on_sequence()
+
+    # Sequenced on a copy, with the dose influence the delivered dose is computed from
+    assert len(calls) == 1
+    assert calls[0][0] is not result and calls[0][1:] == (ws.pln, ws.stf, ws.dij)
+    assert ws.result is sequenced and seen == [sequenced]
+    assert ws.results["saved"] is snapshot
+    assert not w.session.tracker.result_stale and not w.session.busy
 
 
 def test_indicators_status_and_buttons_follow_the_session(qapp):
@@ -460,7 +579,7 @@ def test_results_loaded_without_ct_join_the_workspace(qapp):
     """Only a new patient replaces the results; a loaded plan result the active one."""
     ws = WorkspaceManager()
     w = WorkflowWidget(ws)
-    ws.set_many(ct=object(), result=_result())
+    ws.set_many(ct=_dose_image(0.0), result=_result())
     ws.add_result("saved", _result())
     ws.add_result("imported", _result())
     kept = ws.results
@@ -1458,7 +1577,7 @@ def test_save_result_dicom_writes_ct_and_rtdose(qapp, tmp_path, monkeypatch, ans
         return getattr(QMessageBox.StandardButton, answer)
 
     class _Dialog:
-        def __init__(self, keys, parent=None):
+        def __init__(self, keys, parent=None, **kwargs):
             self.keys = keys
 
         def exec(self):
@@ -1466,6 +1585,9 @@ def test_save_result_dicom_writes_ct_and_rtdose(qapp, tmp_path, monkeypatch, ans
 
         def selected_quantities(self):
             return ["physical_dose", "let"]
+
+        def dose_grid(self):
+            return True
 
     kinds = []
 
@@ -1512,7 +1634,7 @@ def test_save_result_writes_the_format_of_the_chosen_filter(
     ws.set_many(ct=ct, result={"physical_dose": sitk.Image(ct.cube_hu) + 2.0, "w": [1.0]})
 
     class _Dialog:
-        def __init__(self, keys, parent):
+        def __init__(self, keys, parent, **kwargs):
             assert keys == ["physical_dose"]
 
         def exec(self):
@@ -1520,6 +1642,9 @@ def test_save_result_writes_the_format_of_the_chosen_filter(
 
         def selected_quantities(self):
             return ["physical_dose"]
+
+        def dose_grid(self):
+            return True
 
     filters = []
 
@@ -1571,7 +1696,7 @@ def test_save_result_offers_the_quantities_of_all_results(qapp, tmp_path, monkey
     offered = []
 
     class _Dialog:
-        def __init__(self, keys, parent):
+        def __init__(self, keys, parent, **kwargs):
             offered.extend(keys)
 
         def exec(self):
@@ -1579,6 +1704,9 @@ def test_save_result_offers_the_quantities_of_all_results(qapp, tmp_path, monkey
 
         def selected_quantities(self):
             return ["measured/physical_dose"]
+
+        def dose_grid(self):
+            return True
 
     names = []
 
@@ -1759,3 +1887,42 @@ def test_unexpected_prepare_error_is_shown(qapp, monkeypatch):
     assert w._prepare("Load", "load_phantom", name="x") is None
     critical.assert_called_once()
     assert "no such phantom" in critical.call_args.args[2]
+
+
+def test_load_example_case_is_the_place_to_start_until_a_ct_is_loaded(qapp, test_data_photons):
+    """The button is tinted and bold like the File menu while nothing is loaded."""
+    from pyRadPlan.gui._theme import start_hint_color
+    from pyRadPlan.gui.widgets.workflow._start_hint_button import START_HINT_TIP
+
+    def underline(button):
+        image = button.grab().toImage()
+        return image.pixelColor(image.width() // 2, image.height() - 2)
+
+    ws = WorkspaceManager()
+    w = WorkflowWidget(ws)
+    button = w._btn_load_phantom
+    accent = start_hint_color(button.palette())
+    assert button.start_hint and button.font().bold()
+    assert button.toolTip().startswith(START_HINT_TIP)
+    assert "TG119" in button.toolTip().splitlines()[-1]
+    assert underline(button).rgb() == accent.rgb()
+    assert not w._btn_load_file.font().bold()
+    # the tint lies under the label: its text keeps the color of the palette
+    text = button.palette().buttonText().color().rgb()
+    image = button.grab().toImage()
+    assert any(
+        image.pixelColor(x, y).rgb() == text
+        for x in range(2, image.width() - 2)
+        for y in range(2, image.height() - 4)
+    )
+
+    w._set_busy(True)  # a disabled button is not marked
+    assert button.start_hint and underline(button).rgb() != accent.rgb()
+    w._set_busy(False)
+    assert underline(button).rgb() == accent.rgb()
+
+    ct, cst, _ = test_data_photons
+    ws.set_many(ct=ct, cst=cst)
+    assert not button.start_hint and not button.font().bold()
+    assert START_HINT_TIP not in button.toolTip()
+    assert underline(button).rgb() != accent.rgb()

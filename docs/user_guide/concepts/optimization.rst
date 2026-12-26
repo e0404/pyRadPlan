@@ -33,7 +33,46 @@ Under the hood, this function:
 2. Reads objectives from each VOI in ``cst``.
 3. Resolves required :ref:`quantities <concept_quantities>` from ``dij``.
 4. Calls the solver and returns a :class:`~pyRadPlan.result.PlanResult` with the quantities on
-   the CT grid and the optimal fluence vector (``result.fluence``).
+   the dose grid and the optimal fluence vector (``result.fluence``). The ``result_grid``
+   setting chooses the grid (``"dose_grid"``, ``"ct_grid"`` or ``"both"``, see
+   :ref:`result_grids`); ``result.ct_quantity("physical_dose")`` gives a quantity on the CT grid
+   whichever it is.
+
+.. _concept_initial_fluence:
+
+Starting from a given fluence
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+By default the solver starts with all bixel weights at zero. With ``initial_fluence`` it
+starts from a fluence you provide instead (a *warm start*), typically the result of an
+earlier optimization with the same beams:
+
+.. code-block:: python
+
+    first = fluence_optimization(ct, cst, stf, dij, pln)
+
+    # change an objective, e.g. tighten an OAR limit, then continue from the first result
+    oar.objectives[0].d_max = 20.0
+    second = fluence_optimization(ct, cst, stf, dij, pln, initial_fluence=first.fluence)
+
+A warm start pays off after a small change of the objectives: the solver needs fewer
+iterations, and the plan changes mainly where the new objectives ask for it. This matters
+most for DVH objectives (``MinDVH``, ``MaxDVH``), whose result depends on the starting point.
+After a large change, e.g. different target doses, starting from zero is the safer choice.
+
+The fluence must have one value per bixel of ``dij`` (``dij.total_num_of_bixels``), so it
+cannot be reused after the beams or the bixel grid changed; a wrong length raises a
+``ValueError``. Values below the lower bound of the fluence (zero) are raised to the bound,
+and non-finite values (``NaN``, ``inf``) are rejected with a ``ValueError``.
+
+When working with a planning problem directly, pass the starting point as ``x0``:
+
+.. code-block:: python
+
+    from pyRadPlan.optimization.problems import get_problem_from_pln
+
+    problem = get_problem_from_pln(pln)
+    fluence, info = problem.solve(ct, cst, stf, dij, x0=first.fluence)
 
 Planning problems
 -----------------
@@ -157,6 +196,13 @@ problem (``options.linsolve``, ``"auto"`` by default).  The sparse-direct route 
 optional solvers described in :ref:`ipax-accelerations`; with ``force_cpu_inner_solve`` it
 factors on the host, so it reaches the GPU solver cuDSS only without it.
 
+When ipax stops without converging, e.g. at ``max_iter``, it returns the iterate with the lowest
+KKT error, which can be far back: for a warm start (``initial_fluence``) often the start point.
+``return_last_iterate`` (default ``False``) returns the last iterate instead.  The histories in
+``opt_info`` hold every objective evaluation, rejected line-search trials included;
+``opt_info["result_info"]["iterate_evaluations"]`` lists the index of the evaluation at each
+iterate, which reduces them to one value per iteration.
+
 Objectives
 ----------
 
@@ -185,7 +231,11 @@ Available objectives
    * - :class:`~pyRadPlan.optimization.objectives.SquaredOverdosing`
      - Penalizes only dose above the reference. Use for OAR sparing without coverage trade-off.
    * - :class:`~pyRadPlan.optimization.objectives.MeanDose`
-     - Penalizes the mean dose in the structure.
+     - Penalizes the squared deviation of the mean dose from ``d_ref``, in both directions.
+       With the default ``d_ref=0`` it minimizes the mean dose.
+   * - :class:`~pyRadPlan.optimization.objectives.MeanOverdosing`
+     - Penalizes the mean dose only above ``d_max`` (one-sided). Use it for a mean-dose limit
+       of an OAR: a mean below the limit is not penalized and not pushed up.
    * - :class:`~pyRadPlan.optimization.objectives.MaxDVH`
      - Penalizes violation of a maximum DVH constraint (Dx < limit).
    * - :class:`~pyRadPlan.optimization.objectives.MinDVH`
@@ -194,6 +244,9 @@ Available objectives
      - Equivalent Uniform Dose penalty (generalized EUD formulation).
    * - :class:`~pyRadPlan.optimization.objectives.SquaredMimicking`
      - Penalizes deviation from a reference dose distribution (plan mimicking).
+
+Objectives on a probability predicted by an outcome model (e.g. NTCP) are described in
+:ref:`concept_outcome_objectives`.
 
 Attaching objectives to structures
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -291,6 +344,141 @@ A custom quantity has to declare its ``fraction_exponent`` to be used with ``"to
 otherwise setting up the problem raises an error rather than guessing.
 
 The optimizer logs which interpretation it applies.
+
+.. _concept_outcome_objectives:
+
+Outcome model objectives
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+An outcome objective minimizes a probability that a model predicts from the dose, e.g. a normal
+tissue complication probability (NTCP), next to the conventional objectives of the plan. There
+are two families:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Class
+     - Description
+   * - :class:`~pyRadPlan.optimization.objectives.OutcomeModel`
+     - A differentiable torch model from the :ref:`model hub <concept_ai_modelhub>`, e.g. a CNN
+       on the dose distribution, CT and structure masks. Its preprocessor implements
+       :class:`~pyRadPlan.ai.modelhub.OutcomePreprocessor`. Needs ``torch``; a downloaded model
+       runs only once trusted (see :ref:`modelhub_trust`).
+   * - :class:`~pyRadPlan.optimization.objectives.OutcomeLR`
+     - Logistic regression on scalar dose and geometry features of segments, with an analytic
+       gradient. Only the coefficients of the model are used.
+   * - :class:`~pyRadPlan.optimization.objectives.OutcomeSklearn`
+     - Any binary scikit-learn classifier with ``predict_proba`` on the same features. The
+       gradient is taken by finite differences (``2 * n_features`` predictions each), so it
+       suits smooth models (e.g. an MLP), not tree ensembles.
+
+The two feature-based objectives take a model trained with
+`pyanno4rt <https://github.com/pyanno4rt/pyanno4rt>`_, loaded with
+:func:`~pyRadPlan.ai.modelhub.load_pyanno4rt_model` (see :ref:`modelhub_pyanno4rt`); this needs
+``scikit-learn``, which is not installed with pyRadPlan. For other models, derive from
+:class:`~pyRadPlan.optimization.objectives.OutcomeObjective` or
+:class:`~pyRadPlan.optimization.objectives.FeatureOutcomeObjective`.
+
+.. warning::
+
+   Outcome objectives are a research feature and not validated for clinical use. A model is
+   only valid for the anatomy, radiation mode and dose range it was trained on.
+
+Outcome objectives are created in code: the objective lists of the GUI and the web version and
+the AI planning agents do not offer them, but an outcome objective set in code is displayed
+there.
+
+**The model sees only the dose of the VOI the objective is attached to**, with 0 Gy everywhere
+else. Attach the objective to a helper VOI that covers what the model needs -- the whole dose
+grid for a CNN, all segments of the features for a feature-based model (a segment that is not
+covered is refused) -- and set ``overlap_handling="ignore"`` on it, so that the helper VOI
+neither loses voxels to the other structures nor takes voxels from them:
+
+.. code-block:: python
+
+    import SimpleITK as sitk
+
+    from pyRadPlan.ai.modelhub import trust_model
+    from pyRadPlan.cst import HelperVOI
+    from pyRadPlan.optimization.objectives import OutcomeModel
+
+    trust_model("<org>/<model>")  # once, for a model downloaded from the hub
+    ntcp = OutcomeModel(
+        priority=10000.0,
+        model="<org>/<model>",  # or a local model folder
+        cst_masks=["Core"],  # structures handed to the model's preprocessor
+        warmup_iterations=5,
+    )
+
+    mask = sitk.Image(ct.cube_hu.GetSize(), sitk.sitkUInt8) + 1
+    mask.CopyInformation(ct.cube_hu)
+    cst.vois = cst.vois + [
+        HelperVOI(
+            name="NTCP",
+            ct_image=ct,
+            mask=mask,
+            overlap_handling="ignore",
+            objectives=[ntcp],
+        )
+    ]
+
+    opt_info = {}
+    result = fluence_optimization(ct, cst, stf, dij, pln, opt_info=opt_info)
+    ntcp_history = opt_info["objective_info"][0]["history"]
+
+A workspace file keeps only the reference to the model (its name or folder), as loading a model
+can run its code. After loading a workspace, call ``load_model()`` on the objective if you trust
+that model; an optimization with a model that is not loaded stops with an error.
+
+A feature-based objective is set up the same way, e.g.
+``OutcomeLR(priority=100.0, model="path/to/pyanno4rt/snapshot")`` on a helper VOI over the union
+of its segments. Segment names are matched to the VOI names ignoring case; ``segment_map``
+translates names that differ.
+
+The options shared by all outcome objectives:
+
+``monitor_only``
+    The objective returns the value 0 and a zero gradient, so it does not steer the plan, but
+    the predicted probability is still recorded. Use it to follow the probability of a
+    conventionally optimized plan.
+``warmup_iterations``
+    The same for the first iterations only, which lets the conventional objectives shape the
+    dose before the model takes part.
+``num_of_fractions``
+    The optimizer works on the dose of one fraction. With ``pln.dose_convention = "total"`` the
+    number of fractions is taken from the plan and the model receives the dose of the whole
+    course. With ``"per_fraction"`` the model receives the fraction dose; pass
+    ``num_of_fractions`` to the objective for a model trained on total-course dose (as
+    pyanno4rt models are).
+
+The probabilities of all evaluations are reported in ``opt_info["objective_info"]``, a list with
+one entry per objective that reports something, naming the objective and its VOI
+(``{"objective": ..., "voi": ..., "history": [...], "value": ..., "active": ...}`` for outcome
+objectives).
+``value`` is the probability at the returned solution (of the first scenario with a robustness
+operator); the last entry of ``history`` may belong to a rejected line-search step. ``active``
+is ``False`` if the objective did not steer the plan: with ``monitor_only``, or when the
+optimization ended during the warmup.
+Any objective can report data this way by implementing
+:meth:`~pyRadPlan.optimization.objectives.Objective.report_info`, and can prepare itself with
+the CT and the structure set in
+:meth:`~pyRadPlan.optimization.objectives.Objective.setup`, which the planning problem calls
+before the optimization.
+
+The feature-based objectives support the pyanno4rt feature functions ``Dose Mean``,
+``Dose Maximum``, ``Dose Minimum``, ``Dose Deviation``, ``Dose Dx`` and ``Dose Vx`` (which has
+no gradient and therefore does not steer the plan), and the geometry features
+``Segment Volume``, ``Segment Area``, ``Segment Sphericity`` and ``Segment Eccentricity``, which
+are computed once on the CT grid. Their values equal those of pyanno4rt, with one exception:
+segment area and sphericity do so only when the x and y resolutions of the CT are equal,
+because pyanno4rt swaps the two there.
+
+Runnable examples:
+:doc:`CNN-based NTCP on the TG119 phantom </tutorials/examples/ntcp_optimization_tg119>`,
+:doc:`CNN-based xerostomia NTCP </tutorials/examples/ntcp_optimization_xero_cnn>` and
+:doc:`xerostomia NTCP with a pyanno4rt logistic regression
+</tutorials/examples/ntcp_optimization_xero_lr>`.
 
 .. _concept_robust_optimization:
 
@@ -504,18 +692,22 @@ computing the result images:
 
 .. code-block:: python
 
-    result = dij.compute_result_ct_grid(fluence, scenarios=True)
+    result = dij.compute_result(fluence, scenarios=True)
 
     nominal = result.physical_dose
     per_scenario = result.scenario.physical_dose     # one distribution per scenario
     third = per_scenario[3]                          # index = flat index in dij.scenarios
     label = result.scenario_labels[3]
+    third_on_ct = result.ct_quantity("physical_dose", scenario=3)   # on the CT grid
 
 Next to the usual quantities (``result.quantities``) and per-beam quantities
 (``result.beam_quantities``), the result holds ``result.scenario_quantities``: per quantity a
 list with one distribution per scenario (``None`` for scenarios that are not computed). The
 position in the list is the flat index of the scenario in the set, which is also the slot in
 the influence-matrix containers of the Dij; ``result.scenario_labels`` names the scenarios.
+Per-scenario results are where the dose grid pays off most: 27 scenarios of 7 quantities need
+23 GB on the CT grid of a 512 x 512 x 116 CT and 1.6 GB on a 3 mm dose grid, which is why
+results keep their quantities on the dose grid by default.
 
 Robustness in the GUI
 ~~~~~~~~~~~~~~~~~~~~~

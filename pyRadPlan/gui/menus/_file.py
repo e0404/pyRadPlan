@@ -13,34 +13,40 @@ from typing import Optional, get_args
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import QMenu, QMenuBar, QWidget
+from PySide6.QtWidgets import (
+    QMenu,
+    QMenuBar,
+    QStyle,
+    QStyleOptionMenuItem,
+    QStylePainter,
+    QWidget,
+)
 
 from pyRadPlan._settings import GuiSettings, GuiUiMode, get_settings
 from pyRadPlan.core import user_base_data_dir
 from pyRadPlan.gui.workspace import WorkspaceManager
+from pyRadPlan.gui._theme import start_hint_color
 from pyRadPlan.gui.widgets.workflow import WorkflowWidget
+from pyRadPlan.gui.widgets.workflow._start_hint_button import START_HINT_TIP
 from pyRadPlan.io import list_phantoms
 
 from ._base_data import open_folder_in_browser
 from ._settings import apply_settings_values
-from ._view import _palette_dark
 
 #: Tooltip per GUI presentation mode (``settings.gui.ui_mode``).
 _UI_MODE_TIPS = {
     "default": "Show every control",
     "educational": "Reduce the widgets to the basic operations (e.g. beam angles) for teaching",
+    "agentic": "Let the planning agent create plans from clinical goals",
 }
 
-#: While nothing is loaded, File > Open Example Phantom > TG119 is highlighted as the place to
+#: While nothing is loaded, File > Open Example Case > TG119 is highlighted as the place to
 #: start (as in the web version's ``menuModel.ts``).
 START_HINT_PHANTOM = "TG119"
-START_HINT_TIP = "Start here: open an example phantom, e.g. TG119"
 
 
 def _hint_color(widget: QWidget) -> QColor:
-    # The web version's --accent (light / dark); the palette's highlight is the system
-    # accent color, which can be anything.
-    return QColor("#2a82da" if _palette_dark(widget.palette()) else "#005fb8")
+    return start_hint_color(widget.palette())
 
 
 def _hint_icon(widget: QWidget) -> QIcon:
@@ -94,9 +100,15 @@ class StartHintMenuBar(QMenuBar):
         color = _hint_color(self)
         tint = QColor(color)
         tint.setAlpha(70)
-        painter = QPainter(self)
+        painter = QStylePainter(self)
         painter.fillRect(rect, tint)
         painter.fillRect(rect.left(), rect.bottom() - 1, rect.width(), 2, color)
+        # The entry again on top of the tint: a tint over its text would wash the text out.
+        option = QStyleOptionMenuItem()
+        self.initStyleOption(option, action)
+        option.rect = rect
+        painter.setClipRect(rect)
+        painter.drawControl(QStyle.ControlElement.CE_MenuBarItem, option)
         painter.end()
 
 
@@ -140,12 +152,12 @@ class FileMenu(QMenu):
 
         self._act_load_folder = self.addAction("Load Folder…")
         self._act_load_folder.setToolTip(
-            "Import a folder of DICOM data, or a folder of image files "
-            "(CT + binary structure masks)"
+            "Import a folder of DICOM data, of Voxelplan / KonRad data, or of image files "
+            "(CT + binary structure masks); DICOM is tried first, then Voxelplan"
         )
         self._act_load_folder.triggered.connect(self._wf.load_folder)
 
-        self._phantom_menu = self.addMenu("Open Example Phantom")
+        self._phantom_menu = self.addMenu("Open Example Case")
         self._phantom_menu.setToolTipsVisible(True)
         # Rebuilt on every opening, so phantoms copied into a folder appear without a restart.
         self._phantom_menu.aboutToShow.connect(self._rebuild_phantom_menu)
@@ -165,6 +177,14 @@ class FileMenu(QMenu):
         self.addSeparator()
         self._act_save = self.addAction("Save Workspace…")
         self._act_save.triggered.connect(self._wf.save_workspace)
+        self._act_export_dicom = self.addAction("Export DICOM…")
+        self._act_export_dicom.setToolTip("CT, structures, RT plan and doses as DICOM")
+        self._act_export_dicom.triggered.connect(self._wf.export_dicom)
+        self._act_export_binary = self.addAction("Export Binary…")
+        self._act_export_binary.setToolTip(
+            "CT, one mask per structure and doses as image files (NIfTI, NRRD, MetaImage)"
+        )
+        self._act_export_binary.triggered.connect(self._wf.export_binary)
 
         self.addSeparator()
         self._ui_mode_menu = self.addMenu("UI Mode")
@@ -194,7 +214,7 @@ class FileMenu(QMenu):
 
     @property
     def start_hint(self) -> bool:
-        """Whether Open Example Phantom is highlighted as the place to start (nothing loaded)."""
+        """Whether Open Example Case is highlighted as the place to start (nothing loaded)."""
         return self._start_hint
 
     def _show_start_hint(self) -> None:
@@ -215,6 +235,8 @@ class FileMenu(QMenu):
         self._act_save_cst.setEnabled(self._ws.has("cst"))
         self._act_save_result.setEnabled(bool(self._ws.results))
         self._act_save.setEnabled(self._ws.has("ct"))
+        self._act_export_dicom.setEnabled(self._ws.has("ct"))
+        self._act_export_binary.setEnabled(self._ws.has("ct"))
 
     def _rebuild_phantom_menu(self) -> None:
         """List the phantoms of all phantom folders, grouped by source (see list_phantoms)."""

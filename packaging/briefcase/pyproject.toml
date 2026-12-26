@@ -47,6 +47,7 @@ requires = [
     "pyqtgraph>=0.12.0,<0.15",
     "contourpy>=1.0.1,<2",
     "numba>=0.61.0,<0.69",
+    "python-gdcm>=3.0.10,<4",
 ]
 test_requires = []
 
@@ -63,6 +64,14 @@ installer_completion_launch_app = true
 # scripts/make_icons.py; the .bmp suffix is added by Briefcase.
 installer_background = "src/pyradplan_app/resources/installer-dialog"
 installer_banner = "src/pyradplan_app/resources/installer-banner"
+# Turns the install options below into the defaults of the app.
+post_install_script = "scripts/post_install.bat"
+
+[[tool.briefcase.app.pyradplan_app.windows.install_option]]
+name = "check_for_updates"
+title = "Check for updates when pyRadPlan starts"
+description = "Asks github.com once a day whether a newer version is available. You can change this later in Settings > GUI."
+default = false
 
 [tool.briefcase.app.pyradplan_app.macOS]
 universal_build = false

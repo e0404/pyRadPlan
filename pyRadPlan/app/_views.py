@@ -2,7 +2,10 @@
 
 Every array is delivered on the CT grid in ``(z, y, x)`` order (the order of
 ``sitk.GetArrayFromImage``), so all volumes of a session share one grid and frontends
-never resample. Products are cached by the identity of the objects they derive from and
+never resample. Results store their quantities on the dose grid by default, so the volumes
+are resampled onto the CT grid when they are first asked for. DVHs and quality indicators
+can instead be computed on the dose grid (``grid="dose"``), with the full structures
+resampled onto it. Products are cached by the identity of the objects they derive from and
 dropped when the workspace reports a change of those objects.
 """
 
@@ -73,10 +76,16 @@ def quantity_unit(key: str) -> str:
     if key == "ct":
         return "HU"
     from pyRadPlan.quantities import get_available_quantities  # noqa: PLC0415
-    from pyRadPlan.quantities._display_names import split_result_key  # noqa: PLC0415
+    from pyRadPlan.quantities._display_names import (  # noqa: PLC0415
+        split_result_key,
+        split_sequenced,
+    )
 
     key = split_result_key(key)[1]
-    quantity = get_available_quantities().get(key)
+    quantities = get_available_quantities()
+    if key not in quantities and key not in _EXTRA_UNITS:
+        key = split_sequenced(key)[0]
+    quantity = quantities.get(key)
     if quantity is None:
         return _EXTRA_UNITS.get(key, "")
     try:
@@ -127,7 +136,11 @@ def _image_3d(image: Any, phase: int = 0) -> Any:
 
 def grid_info(ct: Any) -> dict[str, Any]:
     """Shape ``(nz, ny, nx)``, spacing / origin ``(x, y, z)`` and 3x3 direction of the CT."""
-    image = ct.cube_hu
+    return image_grid_info(ct.cube_hu)
+
+
+def image_grid_info(image: Any) -> dict[str, Any]:
+    """Return the geometry of an image in the form of :func:`grid_info` (a 4-D image: its 3-D part)."""
     dim = image.GetDimension()
     size = image.GetSize()[:3]
     direction = image.GetDirection()
@@ -177,6 +190,18 @@ def _quantity_on_ct_grid(value: Any, ct: Any) -> np.ndarray:
             f"(z, y, x) = {(nz, ny, nx)}"
         )
     return array
+
+
+def _geometry_key(image: Any) -> tuple:
+    """Hashable size and rounded geometry of the first three axes of an image."""
+    dimension = image.GetDimension()
+    direction = np.reshape(image.GetDirection(), (dimension, dimension))[:3, :3]
+    return (
+        tuple(image.GetSize()[:3]),
+        tuple(round(v, 6) for v in image.GetSpacing()[:3]),
+        tuple(round(v, 6) for v in image.GetOrigin()[:3]),
+        tuple(round(float(v), 6) for v in direction.ravel()),
+    )
 
 
 def _finite_range(array: np.ndarray) -> list[Optional[float]]:
@@ -428,7 +453,7 @@ class ViewCache:
         if ct is None:
             return None
         kind = key[0]
-        if kind == "volume":
+        if kind in ("volume", "volume_native"):
             name = key[1]
             if name == "ct":
                 return (ct, ct.cube_hu)
@@ -438,19 +463,21 @@ class ViewCache:
         if cst is None:
             return None
         masks = [voi.mask for voi in cst.vois]
+        if kind == "dose_structures":
+            return (ct, *masks)
 
         def selected(indices: tuple) -> Optional[list]:
             if any(not 0 <= i < len(masks) for i in indices):
                 return None
             return [masks[i] for i in indices]
 
-        if kind in ("mask", "mask_info"):
+        if kind in ("mask", "mask_info", "dose_mask"):
             chosen = selected((key[1],))
             return None if chosen is None else (ct, *chosen)
         if kind == "masks":
             chosen = selected(key[2])
             return None if chosen is None else (ct, *chosen)
-        if kind in ("dvh", "dvh_curves"):
+        if kind in ("dvh", "dvh_curves", "dvh_dose"):
             source = result_entry(self._get("results"), key[1])
             chosen = selected(key[2])
             if source is None or chosen is None:
@@ -530,14 +557,22 @@ class ViewCache:
 
         return self._cached(("volume", "ct", int(phase), "int16"), build)
 
-    def volume(self, name: str, phase: int = 0, encoding: str = "float32") -> dict[str, Any]:
+    def volume(
+        self, name: str, phase: int = 0, encoding: str = "float32", grid: str = "ct"
+    ) -> dict[str, Any]:
         """Return a ``Volume`` (see ``web/PROTOCOL.md``) with its data as a numpy array.
 
-        *encoding* ``"auto"`` sends the CT as int16 when that is lossless.
+        *encoding* ``"auto"`` sends the CT as int16 when that is lossless. *grid* ``"ct"``
+        resamples a result quantity onto the CT grid; ``"stored"`` sends it on the grid it
+        is stored on (the dose grid of a plan result) and says so in the ``grid`` of the
+        answer, which is the CT grid for the CT and for quantities stored there.
         """
         if encoding not in ("float32", "auto"):
             raise ValueError(f"Unknown volume encoding {encoding!r}; use 'float32' or 'auto'")
-        data = self.volume_array(name, phase)
+        if grid not in ("ct", "stored"):
+            raise ValueError(f"Unknown volume grid {grid!r}; use 'ct' or 'stored'")
+        stored = grid == "stored" and name != "ct"
+        data = self.stored_array(name) if stored else self.volume_array(name, phase)
         payload = data
         if encoding == "auto" and name == "ct":
             compact = self.ct_int16(phase)
@@ -546,11 +581,16 @@ class ViewCache:
         unit = quantity_unit(name)
         if unit == "":
             unit = component_info(self._get("results"), name)["unit"]
+        geometry = (
+            image_grid_info(_image_3d(result_entry(self._get("results"), name)))
+            if stored
+            else grid_info(self._get("ct"))
+        )
         return {
             "name": name,
             "unit": unit,
             "data": payload,
-            "grid": grid_info(self._get("ct")),
+            "grid": geometry,
             "range": _finite_range(data),
         }
 
@@ -582,6 +622,93 @@ class ViewCache:
             return (sitk.GetArrayViewFromImage(mask) != 0).astype(np.uint8)
 
         return self._cached(("mask", index), build)
+
+    def analysis_grid(self, name: str, grid: str = "ct") -> str:
+        """Return the grid an analysis of the quantity *name* runs on, ``"ct"`` or ``"dose"``.
+
+        ``"dose"`` is the grid the quantity is stored on, if that is another grid than the
+        CT grid (:meth:`~pyRadPlan.result.PlanResult.is_on_ct_grid`); a quantity on the CT
+        grid is analysed there whatever is asked for.
+        """
+        if grid not in ("ct", "dose"):
+            raise ValueError(f"Unknown analysis grid {grid!r}; use 'ct' or 'dose'")
+        if grid == "ct":
+            return "ct"
+        from pyRadPlan.core import same_grid  # noqa: PLC0415
+
+        ct = self._require_ct()
+        source = result_entry(self._get("results"), name)
+        if source is None:
+            raise KeyError(f"No volume quantity {name!r} in the results")
+        return "ct" if same_grid(_image_3d(source), _image_3d(ct.cube_hu)) else "dose"
+
+    def stored_array(self, name: str) -> np.ndarray:
+        """Return the float32 ``(z, y, x)`` array of a result component on its stored grid."""
+        import SimpleITK as sitk  # noqa: PLC0415
+
+        self._require_ct()
+        source = result_entry(self._get("results"), name)
+        if source is None:
+            raise KeyError(f"No volume quantity {name!r} in the results")
+        if self.analysis_grid(name, "dose") == "ct":
+            return self.volume_array(name)
+
+        def build() -> np.ndarray:
+            return np.ascontiguousarray(
+                sitk.GetArrayFromImage(_image_3d(source)), dtype=np.float32
+            )
+
+        return self._cached(("volume_native", name), build)
+
+    def dose_structures(self, name: str) -> Any:
+        """Return the structure set on the grid the quantity *name* is stored on.
+
+        The full structures (``cst.on_grid(grid, apply_overlap=False)``, nearest neighbor),
+        not the overlap-cut ones the optimization sees. Cached with the structure masks.
+        """
+        from pyRadPlan.core import grid_of_image  # noqa: PLC0415
+
+        self._require_ct()
+        cst = self._get("cst")
+        if cst is None:
+            raise LookupError("No structure set loaded")
+        source = _image_3d(result_entry(self._get("results"), name))
+        return self._cached(
+            ("dose_structures", _geometry_key(source)),
+            lambda: cst.on_grid(grid_of_image(source), apply_overlap=False),
+        )
+
+    def stored_mask_array(self, name: str, index: int) -> np.ndarray:
+        """Return the uint8 ``(z, y, x)`` mask of the structure *index* on the grid *name* is stored on."""
+        import SimpleITK as sitk  # noqa: PLC0415
+
+        self._require_ct()
+        self._voi(index)
+        source = _image_3d(result_entry(self._get("results"), name))
+
+        def build() -> np.ndarray:
+            voi = self.dose_structures(name).vois[index]
+            # A copy: the 3D mask of a 4D one is a temporary image, whose view would dangle
+            return (sitk.GetArrayFromImage(voi._nominal_mask_3d()) != 0).astype(np.uint8)
+
+        return self._cached(("dose_mask", index, _geometry_key(source)), build)
+
+    def analysis_arrays(
+        self, name: str, indices: Sequence[int], grid: str = "ct"
+    ) -> tuple[np.ndarray, list[np.ndarray], str]:
+        """Return the quantity *name* and the masks of the structures on the grid of an analysis.
+
+        Returns the array, one mask per structure of *indices* and the grid used
+        (:meth:`analysis_grid`).
+        """
+        used = self.analysis_grid(name, grid)
+        if used == "ct":
+            return self.volume_array(name), [self.mask_array(i) for i in indices], used
+        return (
+            self.stored_array(name),
+            [self.stored_mask_array(name, i) for i in indices],
+            used,
+        )
 
     def mask_info(self, index: int) -> dict[str, Any]:
         """``num_voxels`` and ``bbox`` (``[z0, y0, x0, z1, y1, x1]`` or ``None``) of a mask."""
@@ -674,20 +801,23 @@ class ViewCache:
         indices: Sequence[int],
         num_points: int,
         range_mode: str = "shared",
+        grid: str = "ct",
     ) -> list[dict[str, Any]]:
         """Cumulative DVH curve and stats per structure (``None`` stats when empty).
 
         ``range_mode="shared"`` bins every curve on one axis from 0 to 105 % of the
         highest value inside any of the structures; ``"per_structure"`` bins each from 0
         to 105 % of its own maximum (:meth:`pyRadPlan.analysis.DVH.compute`, Qt analysis
-        window).
+        window). With ``grid="dose"`` the quantity is used on the grid it is stored on
+        (:meth:`analysis_grid`), with the full structures resampled onto it.
         """
         if range_mode not in ("shared", "per_structure"):
             raise ValueError(f"Unknown DVH range {range_mode!r}; use 'shared' or 'per_structure'")
+        used = self.analysis_grid(quantity, grid)
 
         def build() -> list[dict[str, Any]]:
-            values = self.volume_array(quantity)
-            masked = [values[self.mask_array(i).astype(bool)] for i in indices]
+            values, masks, _ = self.analysis_arrays(quantity, indices, used)
+            masked = [values[mask.astype(bool)] for mask in masks]
             shared_max: Optional[float] = None
             if range_mode == "shared":
                 highest = max((float(v.max()) for v in masked if v.size), default=0.0)
@@ -710,7 +840,9 @@ class ViewCache:
             return curves
 
         names = tuple(indices)
-        if range_mode == "shared":
+        if used == "dose":
+            key = ("dvh_dose", quantity, names, int(num_points), range_mode)
+        elif range_mode == "shared":
             key = ("dvh", quantity, names, int(num_points))
         else:
             key = ("dvh_curves", quantity, names, int(num_points), range_mode)
@@ -722,12 +854,14 @@ class ViewCache:
         names: Optional[Sequence[Any]] = None,
         num_points: int = 500,
         range_mode: str = "shared",
+        grid: str = "ct",
     ) -> dict[str, Any]:
         """Cumulative DVHs of the structures for a result quantity (v0 ``analysis.dvh``).
 
         All curves share one dose axis from 0 to 105 % of the highest value inside any
         of the structures, binned as :meth:`pyRadPlan.analysis.DVH.compute` bins, unless
-        *range_mode* is ``"per_structure"``.
+        *range_mode* is ``"per_structure"``. *grid* is the grid the DVHs are computed on
+        (:meth:`analysis_grid`); the grid used is in the result.
         """
         self._require_ct()
         result = self._get("results")
@@ -737,10 +871,11 @@ class ViewCache:
             raise KeyError(f"No volume quantity {quantity!r} in the results")
         indices = self.structure_indices(names)
         vois = [self._voi(i) for i in indices]
-        curves = self.dvh_curves(quantity, indices, num_points, range_mode)
+        curves = self.dvh_curves(quantity, indices, num_points, range_mode, grid)
         info = component_info(result, quantity)
         return {
             "quantity": quantity,
+            "grid": self.analysis_grid(quantity, grid),
             "unit": quantity_unit(quantity) or info["unit"],
             "label": info["meta_label"],
             "unit_info": unit_info(info["unit"]),

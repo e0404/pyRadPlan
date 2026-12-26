@@ -11,6 +11,8 @@ Top-level API
 - :func:`load_tg119` -- load the bundled TG119 phantom.
 - :func:`phantom_path` / :func:`available_phantoms` / :func:`list_phantoms` -- locate the
   phantoms (shipped, the user's and shared ones) by name.
+- :func:`provided_phantoms` -- the curated phantoms: shipped ones and those of
+  ``settings.provided_phantoms_path``.
 
 Low-level handlers
 ------------------
@@ -25,11 +27,15 @@ Per-format handlers (:class:`MatlabHandler`, :class:`DicomHandler`, :class:`NpzH
 
 The individual ``*Importer`` / ``*Exporter`` classes are available from the backend
 submodules (e.g. ``from pyRadPlan.io.dicom import DicomExporter``).
+
+Legacy DKFZ Voxelplan / KonRad folders (import only) are read by :class:`VoxelplanImporter`,
+also through :func:`load_patient` and :func:`load_data`.
 """
 
 from .base import BaseImporter, BaseExporter
 from .matlab import MatlabHandler, validate_matrad_patient
 from .dicom import DicomHandler
+from .voxelplan import VoxelplanImporter
 from .npz import NpzHandler
 from .pickle import PickleHandler
 from .hdf5 import Hdf5Handler
@@ -57,6 +63,8 @@ from ._load_save import (
     phantom_path,
     available_phantoms,
     list_phantoms,
+    provided_phantoms,
+    ProvidedPhantom,
 )
 
 __all__ = [
@@ -68,12 +76,15 @@ __all__ = [
     "phantom_path",
     "available_phantoms",
     "list_phantoms",
+    "provided_phantoms",
+    "ProvidedPhantom",
     "load_binary_patient",
     "list_image_files",
     "BaseImporter",
     "BaseExporter",
     "MatlabHandler",
     "DicomHandler",
+    "VoxelplanImporter",
     "NpzHandler",
     "PickleHandler",
     "Hdf5Handler",

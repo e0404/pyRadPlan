@@ -10,6 +10,7 @@ import {
   voxelToWorld,
   type Plane,
   type PlaneConvention,
+  type SliceData,
   type SliceLayout,
   type VolumeGeometry,
 } from "./geometry";
@@ -225,17 +226,38 @@ export class ContourCache {
   }
 }
 
-/** Isoline cache of one quantity volume. */
+/** Slice `index` of the quantity on the display grid, for a quantity that is not stored on it. */
+export type SliceResampler = (layout: SliceLayout, index: number) => SliceData<Float32Array>;
+
+/**
+ * Isoline cache of one quantity volume. The isolines are traced on the voxels of the display
+ * grid (the CT): `resample` gives the slices of a quantity stored on another grid.
+ */
 export class IsolineCache {
   private readonly cache = new LruCache<string, Float32Array>(512);
+  private readonly slices = new LruCache<string, SliceData<Float32Array>>(6);
   private data: ArrayLike<number> | null = null;
   private geom: VolumeGeometry | null = null;
+  private resample: SliceResampler | null = null;
   convention: PlaneConvention = "pyradplan";
 
-  setVolume(data: ArrayLike<number> | null, geom: VolumeGeometry | null): void {
+  setVolume(data: ArrayLike<number> | null, geom: VolumeGeometry | null, resample: SliceResampler | null = null): void {
     this.data = data;
     this.geom = geom;
+    this.resample = resample;
     this.cache.clear();
+    this.slices.clear();
+  }
+
+  private slice(layout: SliceLayout, plane: Plane, index: number): SliceData<Float32Array> {
+    if (!this.resample) return extractSlice(this.data!, this.geom!, layout, index, Float32Array);
+    const key = `${plane}|${this.convention}|${index}`;
+    let slice = this.slices.get(key);
+    if (!slice) {
+      slice = this.resample(layout, index);
+      this.slices.set(key, slice);
+    }
+    return slice;
   }
 
   isolines(plane: Plane, index: number, level: number): Float32Array {
@@ -244,7 +266,7 @@ export class IsolineCache {
     const hit = this.cache.get(key);
     if (hit) return hit;
     const layout = sliceLayout(this.geom, plane, this.convention);
-    const slice = extractSlice(this.data, this.geom, layout, index, Float32Array);
+    const slice = this.slice(layout, plane, index);
     let min = Infinity;
     let max = -Infinity;
     for (const v of slice.values) {

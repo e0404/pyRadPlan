@@ -1,11 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { DEFAULT_VIEW, slicesThrough } from "../renderer/geometry";
 import { parseNumbers } from "../results/numbers";
-import { setViewer, useApp, type ViewerSettings } from "../store/appStore";
-import { displayIsocenter, resultGroups, selectQuantity } from "../store/revisions";
+import { setViewer, showSequence, useApp, type ViewerSettings } from "../store/appStore";
+import { displayIsocenter, hasMethod, resultGroups, selectQuantity } from "../store/revisions";
 import { AnalysisWindow } from "./analysis/AnalysisWindow";
+import { SequenceWindow } from "./sequence/SequenceWindow";
 import { QuantitySelector } from "./QuantitySelector";
+import { keyLabel } from "../results/resultGroups";
 import { Dialog } from "./common";
+import { doseGridSwitch } from "./viewerModel";
 
 type Toggle = keyof Pick<ViewerSettings, "showCT" | "showCST" | "showQuantity" | "showIsolines" | "showIsocenter" | "showOrientation">;
 
@@ -17,6 +20,26 @@ const BEAMS_TOOLTIP =
   "and its label is marked ⊙ (coming out of the screen) or ⊗ (going into it).\n" +
   "A beam along the viewing direction gets that mark at the isocenter.\n" +
   "Drag a beam's source marker along its dashed orbit to change its gantry angle.";
+
+/**
+ * "Dose grid": blocks of the stored voxels instead of the interpolation onto the CT.
+ * Disabled, with `reason` as its tooltip, when the shown quantity is on the CT grid or missing;
+ * the choice is kept meanwhile (Qt `set_dose_grid_available`).
+ */
+export function DoseGridToggle(props: { available: boolean; reason: string; checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label className="check" title={props.reason}>
+      <input
+        type="checkbox"
+        disabled={!props.available}
+        checked={props.checked}
+        onChange={(e) => props.onChange(e.target.checked)}
+        data-testid="toggle-dose-grid"
+      />
+      Dose grid
+    </label>
+  );
+}
 
 /** Qt "Recenter": slices through the isocenter and the full view. */
 export function recenterToIsocenter(): void {
@@ -41,7 +64,18 @@ export function VisualizationWidget() {
   // Any result counts, also without an active one (an imported dose).
   const hasResult = Boolean(state?.has.result) || groups.length > 0;
   const beamsAvailable = Boolean(beams?.beams.length);
+  const ct = useApp((s) => s.ct);
+  const quantities = useApp((s) => s.quantities);
+  const loadingQuantity = useApp((s) => s.loadingQuantity);
+  const doseGrid = doseGridSwitch(ct, viewer.activeQuantity ? (quantities[viewer.activeQuantity] ?? null) : null);
   const analysisOpen = useApp((s) => s.analysisOpen);
+  const sequenceOpen = useApp((s) => s.sequenceOpen);
+  const sequenced = Boolean(state?.sequencing?.sequenced) && hasMethod("view.sequence");
+
+  // The window belongs to the sequence of the active result and goes with it.
+  useEffect(() => {
+    if (sequenceOpen && !sequenced) useApp.setState({ sequenceOpen: false });
+  }, [sequenceOpen, sequenced]);
 
   const toggle = (key: Toggle, label: string, testId: string, title?: string) => (
     <label className="check" title={title}>
@@ -79,6 +113,12 @@ export function VisualizationWidget() {
           "toggle-orientation",
           "Show a small figure of the patient in the corner of the viewer,\nlying as the patient does in the displayed plane.",
         )}
+        <DoseGridToggle
+          available={doseGrid.available}
+          reason={doseGrid.reason}
+          checked={viewer.doseGridVoxels}
+          onChange={(doseGridVoxels) => setViewer({ doseGridVoxels })}
+        />
       </div>
       <div className="row" style={{ marginTop: 4 }}>
         <span>Overlay quantity:</span>
@@ -89,6 +129,11 @@ export function VisualizationWidget() {
           testId="quantity-select"
         />
       </div>
+      {loadingQuantity && (
+        <div className="dim" style={{ marginTop: 2 }} data-testid="quantity-loading">
+          Loading {keyLabel(groups, loadingQuantity)}…
+        </div>
+      )}
       <div className="row" style={{ marginTop: 4 }}>
         <button
           className="btn fill"
@@ -107,15 +152,26 @@ export function VisualizationWidget() {
       <button
         className="btn"
         style={{ width: "100%", marginTop: 4 }}
-        title="Show DVH and QI analysis window"
+        title="Open the plan analysis: DVHs, quality indicators and gamma index"
         disabled={!hasResult}
         onClick={() => useApp.setState({ analysisOpen: true })}
         data-testid="btn-dvh"
       >
-        Show DVH / QI
+        Analyze plan
+      </button>
+      <button
+        className="btn"
+        style={{ width: "100%", marginTop: 4 }}
+        title="Show the sequence viewer for the sequenced plan (requires sequencing to have been run)"
+        disabled={!sequenced}
+        onClick={showSequence}
+        data-testid="btn-sequence-view"
+      >
+        Show Sequence
       </button>
 
       {analysisOpen && hasResult && <AnalysisWindow onClose={() => useApp.setState({ analysisOpen: false })} />}
+      {sequenceOpen && sequenced && <SequenceWindow onClose={() => useApp.setState({ sequenceOpen: false })} />}
       {isoDialog && (
         <Dialog
           title="Set isolines"

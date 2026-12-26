@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from typing import Any, Container, Iterable, Mapping, Optional, Sequence
 
 from ._workspace import DEFAULT_RESULT_NAME, IMPORTED_RESULT_NAME, unique_result_name
 
@@ -38,14 +38,20 @@ def quantity_meta(
     The result name of a ``"<result>/<key>"`` key is ignored. Each of *suffixes* is
     stripped in turn while the key is no known quantity, so ``"physical_dose_beam"`` is
     labelled as ``"physical_dose"``. Pass ``suffixes=("_beam",)`` to resolve per-beam keys
-    only.
+    only. A quantity of a sequenced fluence (``"physical_dose_sequenced"``) has the label
+    and unit of its quantity.
     """
-    from pyRadPlan.quantities._display_names import split_result_key  # noqa: PLC0415
+    from pyRadPlan.quantities._display_names import (  # noqa: PLC0415
+        split_result_key,
+        split_sequenced,
+    )
 
     base = split_result_key(key)[1]
     for suffix in suffixes:
         if base not in QUANTITY_META and base.endswith(suffix):
             base = base.removesuffix(suffix)
+    if base not in QUANTITY_META:
+        base = split_sequenced(base)[0]
     return QUANTITY_META.get(base, default)
 
 
@@ -88,41 +94,86 @@ def result_entries(results: Any) -> list[tuple[str, Any]]:
     return list(results)
 
 
-def full_quantities(results: Any) -> dict[str, Any]:
-    """Return the whole-volume quantities (no beam or scenario lists) of all results by key."""
+#: Grids a quantity is taken on: as stored (the dose grid of a plan result) or on the CT grid.
+QUANTITY_GRIDS = ("stored", "ct")
+
+
+def _check_grid(grid: str) -> str:
+    if grid not in QUANTITY_GRIDS:
+        raise ValueError(f"Unknown grid {grid!r}; use one of {list(QUANTITY_GRIDS)}")
+    return grid
+
+
+def _volume(
+    result: Any,
+    name: str,
+    grid: str,
+    distribution: Any,
+    *,
+    beam: Optional[int] = None,
+    scenario: Optional[int] = None,
+) -> Any:
+    """Return the image of a stored *distribution*, or of its counterpart on the CT grid."""
+    if grid == "ct":
+        distribution = result.ct_quantity(name, beam=beam, scenario=scenario)
+    return distribution.values
+
+
+def full_quantities(
+    results: Any, grid: str = "stored", keys: Optional[Container[str]] = None
+) -> dict[str, Any]:
+    """Return the whole-volume quantities (no beam or scenario lists) of all results by key.
+
+    *grid* ``"stored"`` gives each image on the grid it is stored on (the dose grid of a plan
+    result), ``"ct"`` on the CT grid of its result (resampled on demand, see
+    :meth:`~pyRadPlan.result.PlanResult.ct_quantity`); with *keys* only those are given, which
+    spares resampling the others.
+    """
     from pyRadPlan.quantities._display_names import result_key  # noqa: PLC0415
 
-    return {
-        result_key(tag, name): distribution.values
-        for tag, result in result_entries(results)
-        for name, distribution in result.quantities.items()
-        if _is_volume(distribution.values)
-    }
+    _check_grid(grid)
+    images: dict[str, Any] = {}
+    for tag, result in result_entries(results):
+        for name, distribution in result.quantities.items():
+            key = result_key(tag, name)
+            if _is_volume(distribution.values) and (keys is None or key in keys):
+                images[key] = _volume(result, name, grid, distribution)
+    return images
 
 
-def result_components(results: Any) -> dict[str, Any]:
+def result_components(
+    results: Any, grid: str = "stored", keys: Optional[Container[str]] = None
+) -> dict[str, Any]:
     """Every displayable volume of all results by component key.
 
     The keys are ``"[<result>/]<quantity>[_beam|_scenario][ <i>]"``: the quantities of the
     active result keep their name, those of another result are prefixed with its name.
     Entry ``i`` of a per-beam or per-scenario list becomes ``"<key> <i>"``; scenarios that
-    were not computed are skipped, keeping the positions of the others.
+    were not computed are skipped, keeping the positions of the others. *grid* and *keys* are
+    as in :func:`full_quantities`.
     """
     from pyRadPlan.quantities._display_names import result_key  # noqa: PLC0415
 
+    _check_grid(grid)
     components: dict[str, Any] = {}
     for tag, result in result_entries(results):
         for name, distribution in result.quantities.items():
-            if _is_volume(distribution.values):
-                components[result_key(tag, name)] = distribution.values
-        for suffix, container in (
-            ("_beam", result.beam_quantities),
-            ("_scenario", result.scenario_quantities),
+            key = result_key(tag, name)
+            if _is_volume(distribution.values) and (keys is None or key in keys):
+                components[key] = _volume(result, name, grid, distribution)
+        for suffix, container, option in (
+            ("_beam", result.beam_quantities, "beam"),
+            ("_scenario", result.scenario_quantities, "scenario"),
         ):
             for name, items in container.items():
                 for i, item in enumerate(items):
-                    if item is not None and _is_volume(item.values):
-                        components[result_key(tag, f"{name}{suffix} {i}")] = item.values
+                    key = result_key(tag, f"{name}{suffix} {i}")
+                    if (
+                        item is not None
+                        and _is_volume(item.values)
+                        and (keys is None or key in keys)
+                    ):
+                        components[key] = _volume(result, name, grid, item, **{option: i})
     return components
 
 
@@ -275,13 +326,34 @@ def _split_legacy_result(result: Mapping[str, Any], tags: Iterable[str]) -> dict
     return results
 
 
-def loaded_results(data: Mapping[str, Any]) -> tuple[dict[str, Any], Optional[str]]:
+def dose_result(image: Any, ct: Any = None) -> dict[str, Any]:
+    """Return the quantities of a result that holds the bare dose *image* as its physical dose.
+
+    The result belongs to the grid of *ct* (``ct_grid``), if given, so that its dose can be
+    asked for on that grid (:meth:`~pyRadPlan.result.PlanResult.ct_quantity`) whatever grid
+    the image lies on: an imported dose is kept on its own grid.
+    """
+    quantities: dict[str, Any] = {"physical_dose": image}
+    if ct is not None:
+        from pyRadPlan.core import grid_of_image  # noqa: PLC0415
+
+        cube = ct.cube_hu if hasattr(ct, "cube_hu") else ct
+        quantities["ct_grid"] = grid_of_image(cube)
+    return quantities
+
+
+def loaded_results(
+    data: Mapping[str, Any], ct: Any = None
+) -> tuple[dict[str, Any], Optional[str]]:
     """Results of a loaded file as ``(results by name, name of the active one)``.
 
     A session file brings its named results. Any other plan result becomes the active one
     (named :data:`DEFAULT_RESULT_NAME`); a dose without a plan result is kept as the result
-    :data:`IMPORTED_RESULT_NAME`. A session saved up to version 0.9, which holds snapshots
-    and imported doses inside one result, is split into separate results.
+    :data:`IMPORTED_RESULT_NAME`, next to a plan result as a result of its own. A ``doses``
+    mapping (name to image) adds one result per dose, and the first becomes the active one
+    if there is no plan result. A session saved up to version 0.9, which holds snapshots
+    and imported doses inside one result, is split into separate results. A bare dose becomes
+    a result that belongs to *ct* (see :func:`dose_result`), whatever grid the dose is on.
     """
     from pyRadPlan.result import validate_result  # noqa: PLC0415
 
@@ -289,10 +361,15 @@ def loaded_results(data: Mapping[str, Any]) -> tuple[dict[str, Any], Optional[st
     if isinstance(results, Mapping) and results:
         return dict(results), data.get("active_result")
     result = data.get("result")
+    if result is not None and is_legacy_result(data):
+        return _split_legacy_result(result, data.get(_LEGACY_TAGS_KEY) or ()), None
+    loaded: dict[str, Any] = {}
     if result is not None:
-        if is_legacy_result(data):
-            return _split_legacy_result(result, data.get(_LEGACY_TAGS_KEY) or ()), None
-        return {DEFAULT_RESULT_NAME: validate_result(result)}, None
+        loaded[DEFAULT_RESULT_NAME] = validate_result(result)
+    for name, image in (data.get("doses") or {}).items():
+        loaded[unique_result_name(name, loaded)] = dose_result(image, ct)
+    first_dose = next(iter(loaded)) if result is None and loaded else None
     if data.get("dose") is not None:
-        return {IMPORTED_RESULT_NAME: {"physical_dose": data["dose"]}}, None
-    return {}, None
+        name = unique_result_name(IMPORTED_RESULT_NAME, loaded)
+        loaded[name] = dose_result(data["dose"], ct)
+    return loaded, first_dose

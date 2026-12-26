@@ -17,6 +17,7 @@ class DicomHandler(DicomImporter, DicomExporter):
     def __init__(  # noqa: PLR0913 - mirrors the exporter's options
         self,
         path,
+        *,
         structure_format: str = "rtstruct",
         metadata=None,
         anonymize: bool = False,
@@ -25,6 +26,9 @@ class DicomHandler(DicomImporter, DicomExporter):
         per_beam_doses: bool = False,
         export_plan: bool = True,
         dvh: bool = False,
+        export_ct: bool = True,
+        references=None,
+        grid: str = "dose",
     ):
         DicomImporter.__init__(self, path)
         DicomExporter.__init__(
@@ -38,4 +42,7 @@ class DicomHandler(DicomImporter, DicomExporter):
             per_beam_doses=per_beam_doses,
             export_plan=export_plan,
             dvh=dvh,
+            export_ct=export_ct,
+            references=references,
+            grid=grid,
         )

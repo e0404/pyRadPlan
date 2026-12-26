@@ -47,11 +47,16 @@ dose = result.physical_dose
 
 # %% [markdown]
 # ## Quick single QIs
+#
+# The result holds the dose on the dose grid, while the mask of a structure lies on the CT grid.
+# A single QI needs both on the same grid, so the dose is taken on the CT grid here. The
+# collections below bring the dose and the structures onto one grid themselves.
 
 # %%
-D2 = DX.compute_from(quantity=dose, mask=cst.vois[1].mask, ref_vol=2)
-V3Gy = VX.compute_from(quantity=dose, mask=cst.vois[1].mask, ref_dose=3.0)
-mean = Mean.compute_from(quantity=dose, mask=cst.vois[1].mask)
+dose_ct = result.ct_quantity("physical_dose")
+D2 = DX.compute_from(quantity=dose_ct, mask=cst.vois[1].mask, ref_vol=2)
+V3Gy = VX.compute_from(quantity=dose_ct, mask=cst.vois[1].mask, ref_dose=3.0)
+mean = Mean.compute_from(quantity=dose_ct, mask=cst.vois[1].mask)
 
 print(f"{D2.metric}: {D2.value:.2f} {D2.unit:~}")
 print(f"{V3Gy.metric}: {V3Gy.value:.2f} {V3Gy.unit:~}")

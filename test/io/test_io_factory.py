@@ -28,6 +28,7 @@ def test_builtin_formats_are_registered():
         "hdf5",
         "topas",
         "fred",
+        "voxelplan",
     }
     assert get_importer("mat") is MatlabImporter
     assert get_exporter("mat") is MatlabExporter

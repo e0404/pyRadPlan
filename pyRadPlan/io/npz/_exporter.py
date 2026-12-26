@@ -1,7 +1,7 @@
 """Exporter for the NumPy ``.npz`` backend."""
 
 import json
-from typing import ClassVar, Optional
+from typing import ClassVar, Literal, Optional
 
 import numpy as np
 import SimpleITK as sitk
@@ -10,18 +10,31 @@ from pyRadPlan.ct import CT
 from pyRadPlan.cst import StructureSet
 from pyRadPlan.result import PlanResult
 
-from ..base import BaseExporter
+from ..base import BaseExporter, check_export_grid
 from ._serialize import FORMAT_VERSION, image_to_array_geom
 
 
 class NpzExporter(BaseExporter):
-    """Exporter writing CT, StructureSet and dose into a single ``.npz`` archive."""
+    """Exporter writing CT, StructureSet and dose into a single ``.npz`` archive.
+
+    Parameters
+    ----------
+    path : str or os.PathLike
+        Target file.
+    grid : {"dose", "ct"}, default "dose"
+        The grid of the dose of a ``result``: the grid it is stored on (the dose grid of a plan
+        result) or the CT grid. Ignored for a ``dose`` image, written as it is.
+    """
 
     format: ClassVar[str] = "npz"
     name: ClassVar[str] = "NumPy Exporter"
     extensions: ClassVar[tuple[str, ...]] = (".npz",)
     container: ClassVar[bool] = True
     supports: ClassVar[frozenset[str]] = frozenset({"ct", "cst", "dose"})
+
+    def __init__(self, path, grid: Literal["dose", "ct"] = "dose"):
+        super().__init__(path)
+        self.grid = check_export_grid(grid)
 
     def save(
         self,
@@ -33,7 +46,7 @@ class NpzExporter(BaseExporter):
         **extra,
     ) -> None:
         # The archive stores a single dose cube, not a full result.
-        dose = self.resolve_dose(dose, result)
+        dose = self.resolve_dose(dose, result, self.grid)
         if ct is None and cst is None and dose is None:
             raise ValueError("Nothing to export: provide at least one of ct, cst, dose.")
 
@@ -69,6 +82,7 @@ class NpzExporter(BaseExporter):
                         "beta_x": voi.tissue_properties.beta_x,
                         "tissue_properties": voi.tissue_properties.model_dump(),
                         "overlap_priority": voi.overlap_priority,
+                        "overlap_handling": voi.overlap_handling,
                         "visible": voi.visible,
                         "color": list(voi.color),
                         "indices_array": key,

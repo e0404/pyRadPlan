@@ -3,27 +3,33 @@
  * `results` in the SessionState, the collection of named results (the active one with its
  * components per beam / scenario and RBE for ions, snapshots and imported doses as further results),
  * `view.volume` encodings and component keys, compact mask encodings, `view.beams`,
- * `cst.get` / `cst.update_structure`, `analysis.dvh` v1, `analysis.qi`, `analysis.compare_units`
- * and `workflow.snapshot`.
+ * `cst.get` / `cst.update_structure`, `analysis.dvh` v1, `analysis.qi`, `analysis.compare_units`,
+ * `analysis.gamma` and `workflow.snapshot`.
  */
 import { ndarray } from "../codec";
 import { isoCenterPoint } from "../protocol";
-import type { PlanSummary, ResultGroup, SessionState, StructureDetail, TissueDraft, Vec3 } from "../protocol";
+import type { Grid, PlanSummary, ResultGroup, SessionState, StructureDetail, TissueDraft, Vec3 } from "../protocol";
+import { voxelToWorld } from "../../renderer/geometry";
+import { quantityMap, resampleVolume } from "../../renderer/quantityGrid";
 import type { BeamInfo, BeamsResult } from "../protocol/viewer";
 import {
-  QUANTITY_META,
+  SEQUENCED_SUFFIX,
   defaultQuantityKey,
   groupResultKeys,
   keyLabel,
+  quantityMeta,
   quantityName,
   resultKey,
   sanitizeTag,
   splitComponentSuffix,
   splitIndex,
   splitResultKey,
+  splitSequenced,
 } from "../../results/resultGroups";
 import { MethodError, precondition, resolveStructure, type MockContext, type MockHandlers, type MockSession } from "./mockBackend";
+import { GAMMA_ALL_REGION, GAMMA_DEFAULTS, criteriaLabel, gammaHistogramEdges, gammaInput, gammaRegion, mockGammaMap } from "./gamma";
 import { fakeDose, type Phantom } from "./phantom";
+import { mockSequenceView, type MockSequence } from "./sequence";
 
 interface ViewerExt {
   seenData?: number;
@@ -38,6 +44,9 @@ interface ViewerExt {
   results: Map<string, MockResult>;
   active: string;
   cache: Map<() => Float32Array, Float32Array>;
+  /** The stored (dose grid) and the CT-grid values of the images of dose grid results, by factory. */
+  stored: Map<() => Float32Array, Float32Array>;
+  onCt: Map<() => Float32Array, Float32Array>;
   overlap: Record<number, number>;
   tissue: Record<number, TissueDraft>;
 }
@@ -50,6 +59,56 @@ interface MockResult {
   revisions: Map<string, number>;
   /** Labels of the result's `_scenario` components, by flat scenario index. */
   scenarioLabels: string[];
+  /** Delivery sequence of a sequenced result (`view.sequence`). */
+  sequence?: MockSequence;
+  /**
+   * The result is stored on the mock's dose grid (a plan result with `result_grid` not
+   * `"ct_grid"`), else on the CT grid like an imported dose. The factories always give the
+   * CT-grid values; the stored cube is their 2 x 2 x 2 block mean.
+   */
+  onDoseGrid: boolean;
+}
+
+/** Global setting `result_grid` of the mock; applies to results computed from now on. */
+let resultGrid = "dose_grid";
+
+export function setMockResultGrid(value: string): void {
+  resultGrid = value;
+}
+
+/**
+ * The dose grid of the mock: half the CT resolution on every axis, each voxel centred on a block
+ * of 2 x 2 x 2 CT voxels (so no dose voxel centre coincides with a CT voxel centre, as for a 3 mm
+ * dose grid on a CT of 1 mm voxels with an odd offset).
+ */
+export function mockDoseGrid(ct: Grid): Grid {
+  const [nz, ny, nx] = ct.shape;
+  const origin = voxelToWorld(ct, [0.5, 0.5, 0.5]);
+  return {
+    shape: [Math.max(1, nz >> 1), Math.max(1, ny >> 1), Math.max(1, nx >> 1)],
+    spacing: [ct.spacing[0] * 2, ct.spacing[1] * 2, ct.spacing[2] * 2],
+    origin,
+    ...(ct.direction ? { direction: [...ct.direction] } : {}),
+  };
+}
+
+function blockMean(data: Float32Array, ct: Grid, dose: Grid): Float32Array {
+  const [, ny, nx] = ct.shape;
+  const [dz, dy, dx] = dose.shape;
+  const out = new Float32Array(dz * dy * dx);
+  let o = 0;
+  for (let k = 0; k < dz; k++)
+    for (let j = 0; j < dy; j++)
+      for (let i = 0; i < dx; i++) {
+        let sum = 0;
+        for (let c = 0; c < 2; c++)
+          for (let b = 0; b < 2; b++) {
+            const row = ((2 * k + c) * ny + 2 * j + b) * nx + 2 * i;
+            sum += data[row] + data[row + 1];
+          }
+        out[o++] = sum / 8;
+      }
+  return out;
 }
 
 /** Name of the active result (`pyRadPlan.app.DEFAULT_RESULT_NAME`). */
@@ -70,6 +129,8 @@ function ext(s: MockSession): ViewerExt {
       results: new Map(),
       active: ACTIVE_RESULT,
       cache: new Map(),
+      stored: new Map(),
+      onCt: new Map(),
       overlap: {},
       tissue: {},
     };
@@ -127,9 +188,10 @@ export function mockReferenceImages(s: MockSession): { value: string; label: str
 
 /**
  * Add an imported dose as a result of its own (quantity `physical_dose`), named after `name`
- * made unique. The mock reads no files: the dose is a single-field stand-in on the CT grid.
+ * made unique. The mock reads no files: the dose is a single-field stand-in on the CT grid, or
+ * with `ownGrid` (an import that keeps the dose on its own grid) on the mock's dose grid.
  */
-export function addMockDoseResult(s: MockSession, name: string): string {
+export function addMockDoseResult(s: MockSession, name: string, ownGrid = false): string {
   const e = syncViewer(s);
   const phantom = requirePhantom(s);
   const unique = uniqueResultName(name, e.results.keys());
@@ -137,6 +199,7 @@ export function addMockDoseResult(s: MockSession, name: string): string {
     volumes: new Map([["physical_dose", () => fakeDose(phantom, [90], 50, [0, 0, 0])]]),
     revisions: new Map([["physical_dose", tick()]]),
     scenarioLabels: [],
+    onDoseGrid: ownGrid,
   });
   return unique;
 }
@@ -159,6 +222,8 @@ export function syncViewer(s: MockSession): ViewerExt {
     // A new patient replaces all results.
     e.results.clear();
     e.cache.clear();
+    e.stored.clear();
+    e.onCt.clear();
     e.doseRef = null;
     e.revCt = tick();
     e.revMasks = tick();
@@ -240,19 +305,110 @@ function activeResult(s: MockSession, dose: Float32Array, phantom: Phantom, plan
     volumes: fresh,
     revisions: new Map([...fresh.keys()].map((key) => [key, tick()])),
     scenarioLabels: scenarios.map((scenario) => scenario.label),
+    onDoseGrid: resultGrid !== "ct_grid",
   };
 }
 
-function volumeOf(e: ViewerExt, key: string): Float32Array {
+/**
+ * `workflow.sequence`: the active result is replaced by itself plus the `"<identifier>_sequenced"`
+ * quantities (full and per beam) of its quantities, here the optimized ones times `scale`, and
+ * carries `sequence`. Quantities of an earlier sequencing are replaced. Returns the keys added.
+ */
+export function addMockSequencedQuantities(s: MockSession, scale: number, sequence: MockSequence): string[] {
+  const e = syncViewer(s);
+  const active = e.results.get(e.active);
+  if (!active) throw new MethodError("LookupError", "No result available to sequence.");
+  const optimized = [...active.volumes].filter(([key]) => !splitSequenced(splitComponentSuffix(splitIndex(key)[0])[0])[1]);
+  const volumes = new Map(optimized);
+  const added: string[] = [];
+  for (const [key, factory] of optimized) {
+    const [stem, index] = splitIndex(key);
+    const [base, kind] = splitComponentSuffix(stem);
+    if (kind === "scenario" || (kind === "" && index !== null)) continue;
+    const name = `${base}${SEQUENCED_SUFFIX}${kind ? `_${kind}` : ""}${index === null ? "" : ` ${index}`}`;
+    volumes.set(name, () => factory().map((v) => v * scale));
+    added.push(name);
+  }
+  e.results.set(e.active, {
+    volumes,
+    revisions: new Map([...volumes.keys()].map((key) => [key, tick()])),
+    scenarioLabels: active.scenarioLabels,
+    sequence,
+    onDoseGrid: active.onDoseGrid,
+  });
+  return added;
+}
+
+function factoryOf(e: ViewerExt, key: string): { factory: () => Float32Array; result: MockResult } {
   const [tag, entry] = splitResultKey(key);
-  const factory = e.results.get(tag || e.active)?.volumes.get(entry);
-  if (!factory) throw new MethodError("KeyError", `No volume quantity '${key}' in the results`);
+  const result = e.results.get(tag || e.active);
+  const factory = result?.volumes.get(entry);
+  if (!result || !factory) throw new MethodError("KeyError", `No volume quantity '${key}' in the results`);
+  return { factory, result };
+}
+
+/** The CT-grid values a quantity is built from (the mock computes everything on the CT grid). */
+function truthOf(e: ViewerExt, factory: () => Float32Array): Float32Array {
   let data = e.cache.get(factory);
   if (!data) {
     data = factory();
     e.cache.set(factory, data);
   }
   return data;
+}
+
+/** Whether the quantity is stored on the dose grid (else on the CT grid). */
+function onDoseGrid(e: ViewerExt, key: string): boolean {
+  return factoryOf(e, key).result.onDoseGrid;
+}
+
+/** The quantity on the grid it is stored on: `data` and its `grid`. */
+function storedOf(e: ViewerExt, key: string, ctGrid: Grid): { data: Float32Array; grid: Grid } {
+  const { factory, result } = factoryOf(e, key);
+  const truth = truthOf(e, factory);
+  if (!result.onDoseGrid) return { data: truth, grid: ctGrid };
+  const grid = mockDoseGrid(ctGrid);
+  let data = e.stored.get(factory);
+  if (!data) {
+    data = blockMean(truth, ctGrid, grid);
+    e.stored.set(factory, data);
+  }
+  return { data, grid };
+}
+
+/**
+ * The quantity on the CT grid, as `view.volume` sends it by default: a dose grid quantity linearly
+ * interpolated onto the CT voxels (0 outside), like `pyRadPlan.core.resample`.
+ */
+function volumeOf(e: ViewerExt, key: string, ctGrid: Grid): Float32Array {
+  const { factory, result } = factoryOf(e, key);
+  if (!result.onDoseGrid) return truthOf(e, factory);
+  let data = e.onCt.get(factory);
+  if (!data) {
+    const stored = storedOf(e, key, ctGrid);
+    data = resampleVolume(quantityMap(ctGrid, stored.grid)!, stored.data, "linear");
+    e.onCt.set(factory, data);
+  }
+  return data;
+}
+
+/** The structure masks of a phantom on the dose grid (nearest neighbor, like `cst.on_grid`). */
+const doseMasks = new WeakMap<Uint8Array, Uint8Array>();
+function doseMask(mask: Uint8Array, ctGrid: Grid): Uint8Array {
+  let out = doseMasks.get(mask);
+  if (!out) {
+    const dose = mockDoseGrid(ctGrid);
+    out = resampleVolume(quantityMap(dose, ctGrid)!, mask, "nearest", Uint8Array);
+    doseMasks.set(mask, out);
+  }
+  return out;
+}
+
+/** The grid an analysis of `key` runs on (`ViewCache.analysis_grid`): the dose grid on request and when stored there. */
+function analysisGrid(e: ViewerExt, key: string, requested: unknown): "ct" | "dose" {
+  if (requested === undefined || requested === "ct") return "ct";
+  if (requested !== "dose") throw new MethodError("ValueError", `Unknown analysis grid '${String(requested)}'; use 'ct' or 'dose'`);
+  return onDoseGrid(e, key) ? "dose" : "ct";
 }
 
 function range(data: ArrayLike<number>): [number | null, number | null] {
@@ -287,6 +443,7 @@ export function viewerStateExtension(s: MockSession, state: SessionState): Parti
   };
   return {
     quantities: fullKeys,
+    ...(state.sequencing ? { sequencing: { ...state.sequencing, sequenced: Boolean(e.results.get(e.active)?.sequence) } } : {}),
     revisions: { workspace, volumes, masks: e.revMasks, beams: e.revBeams, base_data: 0 },
     results: {
       groups,
@@ -514,12 +671,12 @@ function baseOf(key: string): string {
 }
 
 function unitOf(key: string): string {
-  return QUANTITY_META[baseOf(key)]?.[1] ?? "";
+  return quantityMeta(baseOf(key))?.[1] ?? "";
 }
 
 function labelOf(key: string): string {
   const base = baseOf(key);
-  return QUANTITY_META[base]?.[0] ?? quantityName(base);
+  return quantityMeta(base)?.[0] ?? quantityName(base);
 }
 
 function structureDetail(s: MockSession, e: ViewerExt, index: number): StructureDetail {
@@ -583,7 +740,13 @@ export const viewerHandlers: MockHandlers = {
       const data = params.encoding === "auto" ? phantom.ct : Float32Array.from(phantom.ct);
       return { name: "ct", unit: "HU", data: ndarray(data, grid.shape), grid, range: range(phantom.ct) };
     }
-    const data = volumeOf(e, name);
+    const where = (params.grid as string | undefined) ?? "ct";
+    if (where !== "ct" && where !== "stored") throw new MethodError("ValueError", `Unknown volume grid '${where}'; use 'ct' or 'stored'`);
+    if (where === "stored") {
+      const stored = storedOf(e, name, grid);
+      return { name, unit: unitOf(name), data: ndarray(stored.data, stored.grid.shape), grid: stored.grid, range: range(stored.data) };
+    }
+    const data = volumeOf(e, name, grid);
     return { name, unit: unitOf(name), data: ndarray(data, grid.shape), grid, range: range(data) };
   },
 
@@ -642,6 +805,16 @@ export const viewerHandlers: MockHandlers = {
     return beamsFor(s.plan, iso, ctx.stage(s, "stf") === "done" ? stf : null, draft);
   },
 
+  async "view.sequence"(_params, ctx) {
+    const s = ctx.session();
+    const e = syncViewer(s);
+    const sequence = e.results.get(e.active)?.sequence;
+    if (!sequence || !s.plan) throw precondition("The active result has no delivery sequence.", "no_sequence");
+    const phantom = requirePhantom(s);
+    const iso = isoCenterPoint(s.plan.iso_center) ?? targetCenter(phantom) ?? [0, 0, 0];
+    return mockSequenceView(phantom, s.plan, iso, sequence);
+  },
+
   async "cst.get"(params, ctx) {
     const s = ctx.session();
     const e = syncViewer(s);
@@ -697,6 +870,7 @@ export const viewerHandlers: MockHandlers = {
       volumes: new Map(active.volumes),
       revisions: new Map(active.revisions),
       scenarioLabels: [...active.scenarioLabels],
+      onDoseGrid: active.onDoseGrid,
     });
     ctx.log(s, "info", `Result snapshot '${tag}' saved`);
     return { state: ctx.publish(s), tag };
@@ -705,9 +879,9 @@ export const viewerHandlers: MockHandlers = {
   async "analysis.dvh"(params, ctx) {
     const keys = params.keys as string[] | undefined;
     const rangeMode = (params.range as string | undefined) ?? "shared";
-    if (!keys && rangeMode === "shared" && params.num_points === undefined && !params.quantity) {
+    if (!keys && rangeMode === "shared" && params.num_points === undefined && !params.quantity && params.grid === undefined) {
       const v0 = (await ctx.fallback()) as Record<string, unknown>;
-      return { ...v0, label: "Dose", unit_info: { symbol: "Gy", dimensionless: false } };
+      return { ...v0, label: "Dose", unit_info: { symbol: "Gy", dimensionless: false }, grid: "ct" };
     }
     const s = ctx.session();
     const e = syncViewer(s);
@@ -715,8 +889,12 @@ export const viewerHandlers: MockHandlers = {
     const wanted = selectedStructures(phantom, params.names);
     const numPoints = Number(params.num_points ?? 500);
     const setFor = (key: string) => {
-      const data = volumeOf(e, key);
-      const structures = phantom.structures.map((st, index) => ({ ...st, index })).filter((st) => wanted.has(st.index));
+      // On the dose grid with the full structures resampled onto it, else on the CT grid.
+      const used = analysisGrid(e, key, params.grid);
+      const data = used === "dose" ? storedOf(e, key, phantom.grid).data : volumeOf(e, key, phantom.grid);
+      const structures = phantom.structures
+        .map((st, index) => ({ ...st, index, mask: used === "dose" ? doseMask(st.mask, phantom.grid) : st.mask }))
+        .filter((st) => wanted.has(st.index));
       let shared: number | undefined;
       if (rangeMode !== "per_structure") {
         let mx = 0;
@@ -735,12 +913,12 @@ export const viewerHandlers: MockHandlers = {
           stats: dvh.stats,
         }));
       const unit = unitOf(key);
-      return { key, label: labelOf(key), name: keyLabel(catalogGroups(e), key), unit, unit_info: { symbol: unit, dimensionless: unit === "" }, curves };
+      return { key, grid: used, label: labelOf(key), name: keyLabel(catalogGroups(e), key), unit, unit_info: { symbol: unit, dimensionless: unit === "" }, curves };
     };
     if (keys) return { sets: keys.map(setFor) };
     const key = String(params.quantity ?? defaultKey(e) ?? "physical_dose");
     const set = setFor(key);
-    return { quantity: key, unit: set.unit, curves: set.curves, label: set.label, unit_info: set.unit_info };
+    return { quantity: key, unit: set.unit, curves: set.curves, label: set.label, unit_info: set.unit_info, grid: set.grid };
   },
 
   async "analysis.qi"(params, ctx) {
@@ -748,7 +926,8 @@ export const viewerHandlers: MockHandlers = {
     const e = syncViewer(s);
     const phantom = requirePhantom(s);
     const key = String(params.quantity);
-    const data = volumeOf(e, key);
+    const used = analysisGrid(e, key, params.grid);
+    const data = used === "dose" ? storedOf(e, key, phantom.grid).data : volumeOf(e, key, phantom.grid);
     const wanted = selectedStructures(phantom, params.names);
     const validVols = (params.ref_vols as number[] | undefined)?.every((v) => Number.isFinite(v) && v >= 0 && v <= 100);
     const validDoses = (params.ref_doses as number[] | undefined)?.every((v) => Number.isFinite(v) && v >= 0);
@@ -763,8 +942,8 @@ export const viewerHandlers: MockHandlers = {
     const rows = phantom.structures
       .map((st, index) => ({ st, index }))
       .filter(({ index }) => wanted.has(index))
-      .map(({ st, index }) => ({ index, name: st.name, color: st.color, values: qiRow(data, st.mask, refVols, refDoses) }));
-    return { quantity: key, label: labelOf(key), name: keyLabel(catalogGroups(e), key), unit, unit_symbol: unit, ref_vols: refVols, ref_doses: refDoses, metrics, rows };
+      .map(({ st, index }) => ({ index, name: st.name, color: st.color, values: qiRow(data, used === "dose" ? doseMask(st.mask, phantom.grid) : st.mask, refVols, refDoses) }));
+    return { quantity: key, grid: used, label: labelOf(key), name: keyLabel(catalogGroups(e), key), unit, unit_symbol: unit, ref_vols: refVols, ref_doses: refDoses, metrics, rows };
   },
 
   async "analysis.compare_units"(params) {
@@ -772,5 +951,41 @@ export const viewerHandlers: MockHandlers = {
     const b = unitOf(String(params.b));
     const base = (u: string) => u.replace(/\s*\(RBE\)/, "");
     return base(a) === base(b) ? { shareable: true, scale: 1 } : { shareable: false, scale: null };
+  },
+
+  async "analysis.gamma"(params, ctx) {
+    const s = ctx.session();
+    const e = syncViewer(s);
+    const phantom = requirePhantom(s);
+    const reference = String(params.reference);
+    const evaluated = String(params.evaluated);
+    // The gamma analysis stays on the CT grid.
+    const ref = volumeOf(e, reference, phantom.grid);
+    const ev = volumeOf(e, evaluated, phantom.grid);
+    const input = gammaInput(params as Record<string, unknown>);
+    const { gamma, norm } = mockGammaMap(ref, ev, phantom.grid, input);
+    const maxGamma = GAMMA_DEFAULTS.max_gamma;
+    const edges = gammaHistogramEdges(maxGamma);
+    const wanted = selectedStructures(phantom, params.names);
+    const regions = [
+      { index: null, name: GAMMA_ALL_REGION, color: null, ...gammaRegion(gamma, null, maxGamma, edges) },
+      ...phantom.structures
+        .map((st, index) => ({ st, index }))
+        .filter(({ index }) => wanted.has(index))
+        .map(({ st, index }) => ({ index, name: st.name, color: st.color, ...gammaRegion(gamma, st.mask, maxGamma, edges) })),
+    ];
+    const units = [unitOf(reference), unitOf(evaluated)];
+    const criteria = { ...input, max_gamma: maxGamma, normalization_dose: norm > 0 ? norm : null, custom_normalization: input.normalization_dose !== null };
+    return {
+      reference,
+      evaluated,
+      unit: units[0],
+      criteria,
+      criteria_label: criteriaLabel(criteria),
+      gamma: { name: "gamma", unit: "", data: ndarray(gamma, phantom.grid.shape), grid: phantom.grid, range: range(gamma) },
+      histogram_edges: edges,
+      regions,
+      warnings: units[0] === units[1] ? [] : [`Comparing different units (${units.map((u) => u || "no unit").sort().join(" vs. ")}).`],
+    };
   },
 };

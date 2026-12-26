@@ -7,14 +7,14 @@ import logging
 import os
 import sys
 from importlib.util import find_spec
-from typing import TYPE_CHECKING, Mapping, Optional, Union
+from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Union
 
 import numpy as np
 import SimpleITK as sitk
 
 # The Qt windows are imported lazily (in gui() behind the startup splash), so probe the
 # GUI dependencies here: pyRadPlan.gui derives GUI_AVAILABLE from importing this module.
-from PySide6 import QtWidgets  # noqa: F401
+from PySide6 import QtWidgets
 
 if find_spec("pyqtgraph") is None:
     raise ModuleNotFoundError("No module named 'pyqtgraph'", name="pyqtgraph")
@@ -24,7 +24,10 @@ if TYPE_CHECKING:
     from pyRadPlan.ct._ct import CT
     from pyRadPlan.gui.windows._splash_win import StartupSplash
     from pyRadPlan.gui.workspace import WorkspaceManager
+    from pyRadPlan.analysis import GammaResult
     from pyRadPlan.result import PlanResult
+    from pyRadPlan.result import Sequence as DeliverySequence
+    from pyRadPlan.stf import SteeringInformation
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +51,18 @@ _STARTUP_IMPORTS = (
 #: Weight of loading the array backend the settings select (CuPy, warm).
 _BACKEND_WEIGHT = 500.0
 _PATIENT_WEIGHT = 300.0
+
+
+def _get_application() -> QtWidgets.QApplication:
+    """Reuse Qt's application, configuring style propagation before creating our own."""
+    from PySide6.QtCore import Qt  # noqa: PLC0415
+
+    attribute = Qt.ApplicationAttribute.AA_UseStyleSheetPropagationInWidgetStyles
+    # Configure once, before QApplication construction when we own it. An embedding
+    # host (e.g. Jupyter) may already have created its application when we are called.
+    if not QtWidgets.QApplication.testAttribute(attribute):
+        QtWidgets.QApplication.setAttribute(attribute)
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
 
 
 def main(argv: Optional[list[str]] = None) -> None:
@@ -92,8 +107,6 @@ def gui(patient: Optional[str] = None) -> None:
         phantom such as ``"TG119"`` (see :func:`pyRadPlan.io.available_phantoms`).
         When ``None`` (the default), the GUI starts with an empty workspace.
     """
-    from PySide6.QtWidgets import QApplication  # noqa: PLC0415
-
     from .windows._splash_win import (  # noqa: PLC0415
         BUILD_WINDOW_WEIGHT,
         SHOW_WINDOW_WEIGHT,
@@ -101,7 +114,7 @@ def gui(patient: Optional[str] = None) -> None:
     )
 
     _ensure_std_streams()
-    _app = QApplication.instance() or QApplication(sys.argv)
+    _app = _get_application()
     imports = [entry for entry in _STARTUP_IMPORTS if entry[1] not in sys.modules]
     total = (
         sum(weight for *_, weight in imports)
@@ -226,11 +239,62 @@ def launch_viewer(
     _launch_result_window(ct=ct, cst=cst, result=result)
 
 
+def launch_sequence_viewer(
+    sequence: Union[PlanResult, DeliverySequence],
+    stf: Optional[SteeringInformation] = None,
+) -> None:
+    """Launch the delivery sequence viewer for a sequenced (static) plan.
+
+    Parameters
+    ----------
+    sequence:
+        A sequenced :class:`~pyRadPlan.result.PlanResult` (``run_sequencing()``'s
+        return value) or its ``.sequence`` directly.
+    stf:
+        Steering information used to label each beam's tab with its gantry
+        angle, if available. Beams are labeled "Beam N" otherwise.
+    """
+    from pyRadPlan.result import PlanResult  # noqa: PLC0415
+
+    from .windows._sequence_win import _launch_sequence_window  # noqa: PLC0415
+
+    sequence = sequence.sequence if isinstance(sequence, PlanResult) else sequence
+
+    _launch_sequence_window(sequence, stf=stf)
+
+
+def _on_structure_grid(value: object, cst: object) -> object:
+    """Resample a 3D image *value* onto the CT grid of *cst*; other values are kept as they are.
+
+    Linear interpolation, zero outside the image's grid, as a dose shown over the CT. An image
+    of the size of the CT is taken to lie on its grid, so an image without geometry
+    (``sitk.GetImageFromArray``) is used voxel by voxel as before.
+    """
+    from pyRadPlan.core import grid_of_image, same_grid  # noqa: PLC0415
+    from pyRadPlan.core.resample import resample_image  # noqa: PLC0415
+
+    reference = getattr(getattr(cst, "ct_image", None), "cube_hu", None)
+    if (
+        not isinstance(value, sitk.Image)
+        or value.GetDimension() != 3
+        or reference is None
+        or value.GetSize()[:3] == reference.GetSize()[:3]
+        or same_grid(value, reference)
+    ):
+        return value
+    return resample_image(
+        value, interpolator=sitk.sitkLinear, target_grid=grid_of_image(reference), extrapolate=0
+    )
+
+
 def analysis_viewer(
     cst: Optional[StructureSet] = None,
     result: Optional[Union[PlanResult, Mapping, np.ndarray, sitk.Image]] = None,
+    resolution: Optional[Union[Mapping[str, float], Sequence[float]]] = None,
+    gamma: Optional[GammaResult] = None,
+    gamma_quantities: Optional[Sequence[str]] = None,
 ) -> None:
-    """Launch the standalone DVH and QI analysis application.
+    """Launch the standalone DVH, QI and gamma analysis application.
 
     Parameters
     ----------
@@ -238,18 +302,29 @@ def analysis_viewer(
         StructureSet providing the VOI masks to analyze. When ``None``, the
         structure set held by the shared :class:`WorkspaceManager` is used.
     result:
-        A :class:`~pyRadPlan.result.PlanResult`, a quantity mapping (e.g.
-        ``{"physical_dose": ...}``) or a single image/array. When ``None``, the
-        workspace ``result`` is used.
+        A :class:`~pyRadPlan.result.PlanResult`, a mapping of quantity names to
+        images or arrays (e.g. ``{"physical_dose": ...}``, or the doses of two
+        engines to compare) or a single image/array. When ``None``, the workspace
+        ``result`` is used.
+    resolution:
+        Voxel size in mm as ``{"x": ..., "y": ..., "z": ...}`` or an ``(x, y, z)``
+        sequence. Needed by the gamma analysis for plain numpy input (SimpleITK
+        images carry their spacing); takes precedence over the image spacing.
+    gamma:
+        A gamma result computed with :func:`~pyRadPlan.analysis.gamma_index` on the
+        arrays of *result* (in SimpleITK's (z, y, x) order for images). The window
+        then opens on the gamma tab and shows it.
+    gamma_quantities:
+        Names of the reference and evaluated quantity of *gamma*; defaults to the
+        first two quantities of *result*.
 
     Raises
     ------
     ValueError
-        If no structure set or no result is available.
+        If no structure set or no result is available, or *gamma* does not fit
+        the quantities.
     """
     # Deferred: keeps the Qt stack out of package import time, as in gui().
-    from PySide6.QtWidgets import QApplication  # noqa: PLC0415
-
     from pyRadPlan.app._results import result_keys_meta  # noqa: PLC0415
     from pyRadPlan.app._views import default_quantity  # noqa: PLC0415
     from pyRadPlan.gui.windows._analysis_win import show_analysis  # noqa: PLC0415
@@ -268,16 +343,27 @@ def analysis_viewer(
     if isinstance(result, (np.ndarray, sitk.Image)):
         result = {"quantity": result}
     elif not isinstance(result, Mapping):
-        result = {name: qd.values for name, qd in result.quantities.items()}
+        # on the CT grid of the structures, whatever grid the result stores them on
+        result = {name: result.ct_quantity(name).values for name in result.quantities}
+    # images given directly (a plan result's lie on the dose grid by default) are brought onto
+    # the CT grid of the structures as well, as their masks are taken there
+    result = {key: _on_structure_grid(value, cst) for key, value in result.items()}
 
     # Native array order for quantities and masks alike: QIs and DVHs are
     # order-invariant voxel reductions, but a quantity and its mask must agree.
     quantities: dict[str, np.ndarray] = {}
     overlay_labels: dict[str, str] = {}
     overlay_units: dict[str, str] = {}
+    ct_geometry = None
     for key, value in result.items():
         if isinstance(value, sitk.Image):
             array = sitk.GetArrayFromImage(value)
+            if ct_geometry is None:
+                ct_geometry = {
+                    "origin": value.GetOrigin(),
+                    "spacing": value.GetSpacing(),
+                    "direction": value.GetDirection(),
+                }
         elif isinstance(value, np.ndarray):
             array = value
         else:
@@ -288,12 +374,27 @@ def analysis_viewer(
 
     if not quantities:
         raise ValueError("Result contains no 3D quantity to analyze.")
+    if gamma is not None:
+        gamma_quantities = list(gamma_quantities or list(quantities)[:2])
+        if len(gamma_quantities) != 2 or not set(gamma_quantities) <= set(quantities):
+            raise ValueError(
+                f"gamma_quantities must name the reference and evaluated quantity among "
+                f"{list(quantities)}, got {gamma_quantities}."
+            )
+
+    if resolution is not None:
+        if isinstance(resolution, Mapping):
+            resolution = [resolution[axis] for axis in ("x", "y", "z")]
+        spacing = tuple(float(r) for r in resolution)
+        if len(spacing) != 3 or not all(r > 0 for r in spacing):
+            raise ValueError(f"resolution must be three positive sizes in mm, got {resolution}.")
+        ct_geometry = {**(ct_geometry or {}), "spacing": spacing}
 
     for key, (label, unit) in result_keys_meta(quantities, ("", "")).items():
         overlay_labels[key] = label or key
         overlay_units[key] = unit
 
-    app = QApplication.instance() or QApplication(sys.argv)
+    app = _get_application()
 
     # show_analysis accepts a StructureSet directly and extracts the VOI masks.
     window = show_analysis(
@@ -304,9 +405,12 @@ def analysis_viewer(
         overlay_labels=overlay_labels,
         initial_quantity=default_quantity(list(quantities)),
         voi_types={voi.name: getattr(voi, "voi_type", "") for voi in cst.vois},
+        ct_geometry=ct_geometry,
     )
     if window is None:
         raise ValueError("Structure set contains no usable VOI masks.")
+    if gamma is not None:
+        window.widget.show_gamma(gamma, *gamma_quantities)
 
     app.exec()
 

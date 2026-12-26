@@ -6,6 +6,7 @@ DICOM importer against a known-good reference, and verify import/export
 round-trips.
 """
 
+import itertools
 import os
 import shutil
 from unittest import mock
@@ -22,6 +23,7 @@ from pyRadPlan.io import load_patient, load_data
 from pyRadPlan.io.matlab import _matfile as matfile
 from pyRadPlan.io.dicom import DicomImporter, DicomExporter, DicomHandler
 from pyRadPlan.io.dicom._import_dose import import_dose
+from pyRadPlan.io.dicom._pixels import reorient_to_lps
 from pyRadPlan.io.dicom._helpers import determine_structure_type, generate_colors
 
 
@@ -241,7 +243,7 @@ def test_dicom_roundtrip_dose(dicom_dir, tmp_path):
     a = sitk.GetArrayFromImage(dose)
     b = sitk.GetArrayFromImage(dose2)
     assert b.shape == a.shape
-    # uint32 quantization -> values reproduced to high precision.
+    # uint16 quantization: within 1e-4 of the maximum dose.
     assert np.allclose(a, b, atol=1e-4 * max(a.max(), 1.0))
 
 
@@ -908,3 +910,126 @@ def test_rtstruct_roundtrip_keeps_masks_touching_the_border(tmp_path):
     cst2 = importer.load_cst(importer.load_ct())
 
     np.testing.assert_array_equal(sitk.GetArrayFromImage(cst2.vois[0].mask), mask)
+
+
+# --------------------------------------------------------------------------
+# Prone and feet-first series
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("permutation", list(itertools.permutations(range(3))))
+@pytest.mark.parametrize("signs", list(itertools.product((1, -1), repeat=3)))
+def test_reorient_to_lps_matches_simpleitk(permutation, signs):
+    img = sitk.GetImageFromArray(np.arange(3 * 4 * 5, dtype=np.float32).reshape(3, 4, 5))
+    img.SetSpacing((1.0, 2.0, 3.0))
+    img.SetOrigin((10.0, -20.0, 30.0))
+    img.SetDirection((np.eye(3)[:, list(permutation)] * signs).ravel().tolist())
+
+    result = reorient_to_lps(img)
+    expected = sitk.DICOMOrient(img, "LPS")
+
+    np.testing.assert_array_equal(sitk.GetArrayFromImage(result), sitk.GetArrayFromImage(expected))
+    np.testing.assert_allclose(result.GetOrigin(), expected.GetOrigin())
+    np.testing.assert_allclose(result.GetSpacing(), expected.GetSpacing())
+    np.testing.assert_allclose(result.GetDirection(), np.eye(3).ravel())
+
+
+def _rewrite_series(src, dst, position):
+    """Store the bundled CT series as the same physical volume in another patient position."""
+    dst.mkdir()
+    for f in src.glob("ct_slice_*.dcm"):
+        ds = pydicom.dcmread(f)
+        ipp = [float(v) for v in ds.ImagePositionPatient]
+        row_spacing, column_spacing = (float(v) for v in ds.PixelSpacing)
+        pixels = ds.pixel_array[:, ::-1]  # first column is now the +x edge
+        ipp[0] += (ds.Columns - 1) * column_spacing
+        if position == "HFP":
+            pixels = pixels[::-1, :]  # first row is now the +y edge
+            ipp[1] += (ds.Rows - 1) * row_spacing
+            ds.ImageOrientationPatient = [-1, 0, 0, 0, -1, 0]
+        else:  # FFS: slice normal along -z
+            ds.ImageOrientationPatient = [-1, 0, 0, 0, 1, 0]
+        ds.ImagePositionPatient = ipp
+        ds.PatientPosition = position
+        ds.PixelData = np.ascontiguousarray(pixels).tobytes()
+        ds.save_as(dst / f.name)
+    shutil.copy(src / "RTstruct.dcm", dst)
+    shutil.copy(src / "RTDose_6_physicalDose.dcm", dst)
+
+
+@pytest.mark.parametrize("position", ["HFP", "FFS"])
+def test_dicom_prone_and_feet_first_series(dicom_dir, tmp_path, position):
+    """The dose engines need LPS axes: such series import like the head-first one."""
+    reference = DicomImporter(dicom_dir)
+    ct_ref = reference.load_ct()
+    cst_ref = reference.load_cst(ct_ref)
+    dose_ref = reference.load_dose(str(dicom_dir / "RTDose_6_physicalDose.dcm"), ct=ct_ref)
+
+    series = tmp_path / position
+    _rewrite_series(dicom_dir, series, position)
+    importer = DicomImporter(series)
+    ct = importer.load_ct()
+    cst = importer.load_cst(ct)
+    dose = importer.load_dose(ct=ct)
+
+    assert ct.dicom_info.patient_position == position
+    np.testing.assert_allclose(ct.cube_hu.GetDirection(), ct_ref.cube_hu.GetDirection())
+    np.testing.assert_allclose(ct.cube_hu.GetOrigin(), ct_ref.cube_hu.GetOrigin())
+    np.testing.assert_array_equal(
+        sitk.GetArrayFromImage(ct.cube_hu), sitk.GetArrayFromImage(ct_ref.cube_hu)
+    )
+    # The slice UIDs follow the slices: the RTSTRUCT and RT plan exports refer to them
+    assert ct.dicom_info.sop_instance_uids == ct_ref.dicom_info.sop_instance_uids
+    assert _voxel_sets(cst) == _voxel_sets(cst_ref)
+    np.testing.assert_allclose(
+        sitk.GetArrayFromImage(dose), sitk.GetArrayFromImage(dose_ref), rtol=1e-6
+    )
+
+
+@pytest.mark.parametrize(
+    "direction",
+    [(-1, 0, 0, 0, -1, 0, 0, 0, 1), (-1, 0, 0, 0, 1, 0, 0, 0, -1), (0, 0, -1, 1, 0, 0, 0, -1, 0)],
+    ids=["HFP", "FFS", "sagittal"],
+)
+@pytest.mark.parametrize("with_positions", [True, False], ids=["positions", "derivation"])
+def test_seg_of_a_reoriented_ct(tmp_path, direction, with_positions):
+    """SEG frames keep their place in space when the CT they refer to is reoriented."""
+    ct, cst = _asymmetric_ct_and_cst(direction, {"A": np.s_[1:3, 1:3, 1:5]})
+    DicomExporter(tmp_path, structure_format="seg").save(ct=ct, cst=cst)
+
+    if not with_positions:
+        slices = [pydicom.dcmread(f, stop_before_pixels=True) for f in tmp_path.glob("CT*.dcm")]
+        uids = {tuple(map(float, ds.ImagePositionPatient)): ds.SOPInstanceUID for ds in slices}
+        seg = pydicom.dcmread(tmp_path / "SEG.dcm")
+        for frame in seg.PerFrameFunctionalGroupsSequence:
+            position = frame.PlanePositionSequence[0].ImagePositionPatient
+            source = pydicom.Dataset()
+            source.ReferencedSOPInstanceUID = uids[tuple(map(float, position))]
+            derivation = pydicom.Dataset()
+            derivation.SourceImageSequence = [source]
+            frame.DerivationImageSequence = [derivation]
+            del frame.PlanePositionSequence
+        seg.save_as(tmp_path / "SEG.dcm")
+
+    importer = DicomImporter(tmp_path)
+    imported = importer.load_cst(importer.load_ct()).vois[0].mask
+
+    assert imported.GetDirection() != cst.vois[0].mask.GetDirection()
+    in_original_grid = sitk.Resample(
+        imported, cst.vois[0].mask, sitk.Transform(), sitk.sitkNearestNeighbor, 0
+    )
+    np.testing.assert_array_equal(
+        sitk.GetArrayFromImage(in_original_grid), sitk.GetArrayFromImage(cst.vois[0].mask)
+    )
+
+
+def test_compute_segment_mask_on_a_ct_with_descending_slices():
+    """Contours land on their slices when the slice positions decrease with the index."""
+    img = sitk.GetImageFromArray(np.zeros((3, 10, 10), np.float32))
+    img.SetDirection((1, 0, 0, 0, 1, 0, 0, 0, -1))
+    img.SetOrigin((0, 0, 2))  # slices at z = 2, 1, 0
+    ct = validate_ct(cube_hu=img)
+
+    cube = _segment_mask(ct, [_square_contour(2.0), _square_contour(0.0, 0.5, 4.5, 0.5, 4.5)])
+
+    assert [int(cube[:, :, k].sum()) for k in range(3)] == [64, 0, 16]

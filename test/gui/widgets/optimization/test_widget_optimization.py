@@ -519,6 +519,44 @@ def test_prompt_qi_adaptation_computes_collection(qapp, tg119, monkeypatch):
     assert all(voi.name in qis for voi in ws.cst.vois)
 
 
+def test_prompt_qi_adaptation_with_a_dose_on_the_dose_grid(qapp, tg119, monkeypatch):
+    import numpy as np
+    import SimpleITK as sitk
+
+    from pyRadPlan.analysis import QICollection
+    from pyRadPlan.gui.widgets.optimization import _optimization_widget as mod
+
+    ct, cst = tg119
+    grid = ct.grid.resample({"x": 6.0, "y": 6.0, "z": 6.0})
+    ramp = np.linspace(1.0, 60.0, grid.dimensions[0], dtype=np.float32)
+    dose = sitk.GetImageFromArray(
+        np.broadcast_to(ramp, grid.dimensions[::-1]).astype(np.float32).copy()
+    )
+    dose.SetSpacing(tuple(grid.resolution_vector))
+    dose.SetOrigin(tuple(grid.origin))
+    ws = WorkspaceManager()
+    widget = OptimizationWidget(workspace=ws)
+    ws.set_many(ct=ct, cst=cst, result={"physical_dose": dose})
+
+    monkeypatch.setattr(
+        mod.QInputDialog,
+        "getItem",
+        staticmethod(lambda *a, **k: ("Adapt using QIs from 'dose'", True)),
+    )
+
+    qis, accepted = widget._prompt_qi_adaptation(ws.cst)
+    assert accepted
+
+    def values(collection):
+        return {
+            name: {k: qi.value for k, qi in collection[name].items()}
+            for name in collection.structures
+        }
+
+    assert values(qis) == values(QICollection.from_structure_set(ws.cst, dose, grid="ct"))
+    assert values(qis) != values(QICollection.from_structure_set(ws.cst, dose, grid="dose"))
+
+
 def test_prompt_qi_adaptation_cancel_and_decline(qapp, tg119, monkeypatch):
     from pyRadPlan.gui.widgets.optimization import _optimization_widget as mod
 
@@ -607,3 +645,75 @@ def test_a_rejected_edit_is_shown_and_leaves_the_objective(qapp, tg119):
 
     assert widget._lbl_status.text().startswith("Ignored invalid penalty -1.0: ")
     assert _objectives(ws.cst.vois[voi])[0].priority == before
+
+
+def _scripted_objective(monkeypatch):
+    """Register an objective only code can create: it needs a ``handle`` no editor has."""
+    from typing import Any, ClassVar, Literal
+
+    from pydantic import Field, model_validator
+
+    from pyRadPlan.optimization.objectives import Objective
+    from pyRadPlan.optimization.objectives._factory import OBJECTIVES
+
+    class Scripted(Objective):
+        name: Literal["Scripted"] = "Scripted"
+        selectable: ClassVar[bool] = False
+        loads: ClassVar[int] = 0
+        model: str
+        handle: Any = Field(default=None, exclude=True)
+
+        @model_validator(mode="before")
+        @classmethod
+        def _load(cls, data: Any) -> Any:
+            if isinstance(data, dict) and data.get("handle") is None:
+                Scripted.loads += 1
+                data = {**data, "handle": object()}
+            return data
+
+        def compute_objective(self, values):
+            return values.sum()
+
+        def compute_gradient(self, values):
+            return values
+
+    monkeypatch.setitem(OBJECTIVES, "Scripted", Scripted)
+    return Scripted
+
+
+def test_objectives_created_in_code_are_shown_but_not_offered(qapp, tg119, monkeypatch):
+    from pyRadPlan.optimization.objectives import get_available_objectives
+
+    scripted = _scripted_objective(monkeypatch)
+    ct, cst = tg119
+    voi = next(i for i, v in enumerate(cst.vois) if _objectives(v))
+    cst.vois[voi].objectives = [scripted(model="some model"), *cst.vois[voi].objectives]
+    ws = WorkspaceManager()
+    widget = OptimizationWidget(workspace=ws)
+    ws.set_many(ct=ct, cst=cst)
+
+    assert widget._available == list(get_available_objectives(selectable_only=True))
+    assert not {"Scripted", "Outcome Model", "Outcome LR"} & set(widget._available)
+
+    combos = [
+        widget._table.cellWidget(row, widget._COL_OBJECTIVE)
+        for row in range(widget._table.rowCount())
+    ]
+    row = next(i for i, cmb in enumerate(combos) if cmb.currentText() == "Scripted")
+    assert combos[row].count() == 1 and not combos[row].isEnabled()
+    other = combos[row + 1]
+    assert other.isEnabled()
+    assert [other.itemText(i) for i in range(other.count())] == widget._available
+
+    widget._on_penalty_changed(voi, 0, 9.0)
+    stored = _objectives(ws.cst.vois[voi])[0]
+    assert isinstance(stored, scripted) and stored.priority == 9.0
+    assert scripted.loads == 1
+
+    widget._on_objective_changed(voi, 0, "Max DVH")
+    assert "cannot be changed" in widget._lbl_status.text()
+    assert _objectives(ws.cst.vois[voi])[0].name == "Scripted"
+
+    widget._on_objective_changed(voi, 1, "Scripted")
+    assert "cannot be selected" in widget._lbl_status.text()
+    assert _objectives(ws.cst.vois[voi])[1].name != "Scripted"

@@ -14,6 +14,7 @@ import type { Method, ParamsOf, ResultGroup, ResultOf, SessionState, StructureMa
 import type { BeamDraft, BitsMasks, CropMasks } from "../api/protocol/viewer";
 import { DEFAULT_VIEW, sliceLayout, slicesThrough, type Plane } from "../renderer/geometry";
 import { maskCenterOfMass, type MaskVolume } from "../renderer/contours";
+import { quantityMappable } from "../renderer/quantityGrid";
 import { defaultQuantityKey, fullKeys, groupResultKeys } from "../results/resultGroups";
 import { useApp } from "./appStore";
 import { EMPTY_REVISIONS, currentBeamEditor, defaultCheckedVois, type AppliedRevisions, type MaskSet } from "./viewerSlice";
@@ -81,6 +82,50 @@ export function decodeMasks(result: StructureMasks | BitsMasks | CropMasks): Mas
   }
   const r = result as StructureMasks;
   return { grid: r.grid, masks: r.masks.map((m) => ({ index: m.index, name: m.name, color: m.color, data: m.data.data })) };
+}
+
+// ---------------------------------------------------------------------------
+// Quantities
+// ---------------------------------------------------------------------------
+
+/**
+ * Quantities the viewer holds besides the CT: the shown one and those shown before, most
+ * recently shown last. A quantity is fetched when it is first shown (on the grid it is stored
+ * on, the dose grid of a plan result: a 3 mm dose grid cube is about 13 MB where the CT-grid cube
+ * of a 512 x 512 x 116 CT is 120 MB), so the cap keeps the memory of a session that steps through
+ * beams and scenarios bounded.
+ */
+export const MAX_HELD_QUANTITIES = 8;
+
+let recentlyShown: string[] = [];
+
+function remember(key: string | null): void {
+  if (!key) return;
+  recentlyShown = recentlyShown.filter((k) => k !== key);
+  recentlyShown.push(key);
+}
+
+/** Drop the least recently shown quantities beyond {@link MAX_HELD_QUANTITIES}, never `keep`. */
+function trimHeld(held: Record<string, Volume>, applied: Record<string, number>, keep: string | null): void {
+  const keys = Object.keys(held);
+  const evictable = [...recentlyShown.filter((k) => k in held), ...keys.filter((k) => !recentlyShown.includes(k))].filter((k) => k !== keep);
+  for (let i = 0; keys.length - i > MAX_HELD_QUANTITIES && i < evictable.length; i++) {
+    delete held[evictable[i]];
+    delete applied[evictable[i]];
+  }
+  recentlyShown = recentlyShown.filter((k) => k in held);
+}
+
+/**
+ * A quantity as `view.volume` sends it on the grid it is stored on. One on a grid the viewer
+ * cannot map onto the CT (another direction, which no computed result has) is requested on the
+ * CT grid instead.
+ */
+export async function fetchQuantity(key: string): Promise<Volume> {
+  const volume = await req("view.volume", { name: key, grid: "stored" });
+  const ct = get().ct;
+  if (ct && !quantityMappable(ct.grid, volume.grid)) return req("view.volume", { name: key, grid: "ct" });
+  return volume;
 }
 
 // ---------------------------------------------------------------------------
@@ -255,15 +300,26 @@ async function doSync(force?: SyncForce): Promise<void> {
     active = state.results?.default ?? defaultQuantityKey(full) ?? null;
     if (active && !allKeys.has(active)) active = full[0] ?? null;
   }
-  const needed = [...new Set([...(active ? [active] : []), ...full])];
+  // Only the shown quantity is fetched here; the others come when they are selected.
+  const needed = active ? [active] : [];
   for (const key of needed) {
     const stale = !quantities[key] || (v1 ? rev.volumes[key] !== applied.volumes[key] : resultChanged);
     if (!stale) continue;
     // A snapshot shares the images of the result it copies and so their revisions (v1 amendment 14): reuse them.
     const twin = v1 ? Object.keys(quantities).find((k) => k !== key && next.volumes[k] !== undefined && next.volumes[k] === rev.volumes[key]) : undefined;
-    quantities[key] = twin ? { ...quantities[twin], name: key } : await req("view.volume", { name: key });
+    if (twin) quantities[key] = { ...quantities[twin], name: key };
+    else {
+      set({ loadingQuantity: key });
+      try {
+        quantities[key] = await fetchQuantity(key);
+      } finally {
+        set({ loadingQuantity: null });
+      }
+    }
     next.volumes[key] = rev?.volumes[key] ?? 0;
   }
+  remember(active);
+  trimHeld(quantities, next.volumes, active);
   for (const key of Object.keys(next.volumes)) if (!allKeys.has(key) && key !== "ct") delete next.volumes[key];
   next.result = rev?.workspace.result ?? null;
   const previousActive = get().viewer.activeQuantity;
@@ -278,18 +334,39 @@ async function doSync(force?: SyncForce): Promise<void> {
 // Quantity selection, beams
 // ---------------------------------------------------------------------------
 
-/** Show `key` (any component key), fetching it first when it is not held yet. */
+let selection = 0;
+
+/**
+ * Show `key` (any component key), fetching it first when it is not held yet (or outdated). The
+ * shown quantity stays until the new one arrived; `loadingQuantity` names it meanwhile. Of
+ * several selections made while one is fetched only the last one is shown.
+ */
 export async function selectQuantity(key: string | null): Promise<void> {
+  const mine = ++selection;
   const current = get().state?.revisions?.volumes[key ?? ""];
   if (key && (!get().quantities[key] || (current !== undefined && current !== get().appliedRevisions.volumes[key]))) {
-    const vol = await req("view.volume", { name: key });
-    const rev = get().state?.revisions?.volumes[key] ?? 0;
-    set((s) => ({
-      quantities: { ...s.quantities, [key]: vol },
-      appliedRevisions: { ...s.appliedRevisions, volumes: { ...s.appliedRevisions.volumes, [key]: rev } },
-    }));
+    set({ loadingQuantity: key });
+    try {
+      const vol = await fetchQuantity(key);
+      const rev = get().state?.revisions?.volumes[key] ?? 0;
+      set((s) => ({
+        quantities: { ...s.quantities, [key]: vol },
+        appliedRevisions: { ...s.appliedRevisions, volumes: { ...s.appliedRevisions.volumes, [key]: rev } },
+      }));
+    } finally {
+      if (selection === mine) set({ loadingQuantity: null });
+    }
   }
-  set((s) => ({ viewer: { ...s.viewer, activeQuantity: key, quantityWindow: null } }));
+  if (selection !== mine) return;
+  remember(key);
+  const quantities = { ...get().quantities };
+  const volumes = { ...get().appliedRevisions.volumes };
+  trimHeld(quantities, volumes, key);
+  set((s) => ({
+    quantities,
+    appliedRevisions: { ...s.appliedRevisions, volumes },
+    viewer: { ...s.viewer, activeQuantity: key, quantityWindow: null },
+  }));
 }
 
 /** Fetch (or return held) volumes for analysis (DVH needs no volumes; kept for readout). */

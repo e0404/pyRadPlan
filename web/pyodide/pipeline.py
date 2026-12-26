@@ -129,11 +129,13 @@ def run_pipeline(  # noqa: PLR0913, PLR0915
     dij = tick("calc_dose_influence", calc_dose_influence, ct, cst, stf, pln)
     optimized = tick("fluence_optimization", fluence_optimization, ct, cst, stf, dij, pln)
     weights = np.asarray(optimized.fluence)
-    result = tick("compute_result_ct_grid", dij.compute_result_ct_grid, weights)
-    unit = dij.compute_result_ct_grid(np.ones_like(weights))
+    result = tick("compute_result", dij.compute_result, weights)
+    unit = dij.compute_result(np.ones_like(weights))
 
-    dose = _array(result["physical_dose"].values).astype(np.float64)
-    unit_dose = _array(unit["physical_dose"].values).astype(np.float64)
+    # The target mask and the reported statistics are on the CT grid
+    dose = _array(tick("ct_grid_dose", result.ct_quantity, "physical_dose").values)
+    unit_dose = _array(unit.ct_quantity("physical_dose").values)
+    dose, unit_dose = dose.astype(np.float64), unit_dose.astype(np.float64)
 
     target = None
     for voi in cst.vois:

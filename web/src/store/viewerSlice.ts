@@ -32,9 +32,14 @@ export interface ViewerSlice {
   showBeams: boolean;
   appliedRevisions: AppliedRevisions;
   analysisOpen: boolean;
+  sequenceOpen: boolean;
+  /** Beam "Show Sequence" asked for (that of the shown per-beam quantity) under a result revision. */
+  sequenceBeam: { beam: number | null; revision: number | undefined } | null;
   editVoi: number | null;
   /** The slices follow the isocenter until the user picks a slice (Qt `_follow_isocenter`). */
   followIsocenter: boolean;
+  /** Component key of a quantity the viewer is fetching to show it (a quantity is fetched when it is first shown). */
+  loadingQuantity: string | null;
 }
 
 export const EMPTY_REVISIONS: AppliedRevisions = {
@@ -55,8 +60,11 @@ export const viewerSliceInitial: ViewerSlice = {
   showBeams: false,
   appliedRevisions: EMPTY_REVISIONS,
   analysisOpen: false,
+  sequenceOpen: false,
+  sequenceBeam: null,
   editVoi: null,
   followIsocenter: true,
+  loadingQuantity: null,
 };
 
 /**

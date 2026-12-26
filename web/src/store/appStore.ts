@@ -22,6 +22,7 @@ import {
 import { ndarray } from "../api/codec";
 import { viewerSliceInitial, type ViewerSlice } from "./viewerSlice";
 import { scheduleViewSync, syncViews } from "./revisions";
+import { beamOfQuantity } from "../components/sequence/sequenceModel";
 import { DEFAULT_VIEW, voxelToWorld, type Plane, type PlaneConvention, type ViewState } from "../renderer/geometry";
 
 export interface LogEntry {
@@ -74,6 +75,12 @@ export interface ViewerSettings {
   showIsolines: boolean;
   showIsocenter: boolean;
   showOrientation: boolean;
+  /**
+   * Show a quantity stored on another grid than the CT (the dose grid) as blocks of its own voxels
+   * instead of interpolated onto the CT voxels (Qt "Dose grid"). Kept while the shown
+   * quantity is on the CT grid, where it has no effect.
+   */
+  doseGridVoxels: boolean;
   /** Custom isoline levels; empty for the default 50/80/95 % of the maximum. */
   isolineLevels: number[];
   activeQuantity: string | null;
@@ -98,6 +105,7 @@ export const DEFAULT_VIEWER: ViewerSettings = {
   showIsolines: false,
   showIsocenter: false,
   showOrientation: true,
+  doseGridVoxels: false,
   isolineLevels: [],
   activeQuantity: null,
   visible: {},
@@ -234,8 +242,11 @@ type Reload = "data" | "result" | "none";
 /** Methods accepting `physical_only` (PROTOCOL.md amendment 3). */
 const PHYSICAL_ONLY_METHODS = new Set<Method>(["workflow.calc_dose_influence", "workflow.recalc", "workflow.run_all"]);
 
-/** Run a workflow request with busy / progress handling and reload the affected views. */
-async function run<M extends Method>(label: string, method: M, params: ParamsOf<M>, reload: Reload): Promise<boolean> {
+/**
+ * Run a workflow request with busy / progress handling and reload the affected views. `handled` may
+ * consume an error (e.g. explain it in a warning) before the generic error dialog.
+ */
+async function run<M extends Method>(label: string, method: M, params: ParamsOf<M>, reload: Reload, handled?: (err: unknown) => boolean): Promise<boolean> {
   if (get().busy) return false;
   set({ busy: label, progress: { label, fraction: null }, statusMessage: `${label}…` });
   const started = performance.now();
@@ -270,7 +281,7 @@ Continue with physical dose only? The plan's biological model is set to "none".`
       });
       return false;
     }
-    reportError(label, err);
+    if (!handled?.(err)) reportError(label, err);
     return false;
   } finally {
     set({ busy: null, progress: null });
@@ -320,12 +331,19 @@ export function targetCenter(masks: StructureMasks | null, state: SessionState |
 // Actions
 // ---------------------------------------------------------------------------
 
+/** Qt `_on_show_sequence`: open the sequence window on the beam of the shown per-beam quantity. */
+export function showSequence(): void {
+  const { state, viewer, info } = get();
+  if (!state?.sequencing?.sequenced || (info?.methods && !info.methods.includes("view.sequence"))) return;
+  set({ sequenceOpen: true, sequenceBeam: { beam: beamOfQuantity(viewer.activeQuantity), revision: state.revisions?.workspace.result } });
+}
+
 export const actions = {
   loadPhantom: (name: string) => run(`Loading ${name}`, "data.load_phantom", { name }, "data"),
 
   async loadFile(file: File): Promise<boolean> {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    log("info", `Uploading ${file.name} (${(bytes.length / 1024).toFixed(0)} KiB)`);
+    log("info", `Reading ${file.name} (${(bytes.length / 1024).toFixed(0)} KiB) into the Python runtime of this browser tab`);
     return run(`Loading ${file.name}`, "data.load_file", { filename: file.name, data: ndarray(bytes, [bytes.length]) }, "data");
   },
 
@@ -334,6 +352,12 @@ export const actions = {
   calcDoseInfluence: () => run("Dose influence calculation", "workflow.calc_dose_influence", {}, "none"),
   optimize: (params: ParamsOf<"workflow.optimize"> = {}) => run("Optimization", "workflow.optimize", params, "result"),
   recalc: () => run("Dose recalculation", "workflow.recalc", {}, "result"),
+  /** As Qt: running sequencing is a request to see the delivery sequence. */
+  async sequence(): Promise<boolean> {
+    const done = await run("Sequencing", "workflow.sequence", {}, "result");
+    if (done) showSequence();
+    return done;
+  },
   runAll: () => run("Running all steps", "workflow.run_all", {}, "result"),
 
   async refresh(): Promise<void> {

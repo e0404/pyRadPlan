@@ -53,11 +53,15 @@ class OptInfo(TypedDict, total=False):
     result_info : dict
         Solver-specific result information (convergence status, iteration
         count, etc.).
+    objective_info : list[dict]
+        Auxiliary information reported by the individual objectives (e.g. NTCP histories from
+        outcome objectives). Absent when no objective reports any.
     """
 
     obj_history: list[float]
     num_iter: int
     result_info: dict
+    objective_info: list[dict]
 
 
 def fluence_optimization(  # noqa: PLR0913
@@ -69,6 +73,7 @@ def fluence_optimization(  # noqa: PLR0913
     *,
     opt_info: Optional[OptInfo] = None,
     scenarios: Union[bool, Sequence[int]] = False,
+    initial_fluence: Optional[np.ndarray] = None,
 ) -> PlanResult:
     """
     Trigger fluence optimization using the configuration stored in the pln object.
@@ -90,14 +95,19 @@ def fluence_optimization(  # noqa: PLR0913
         ``obj_history``, ``num_iter`` and ``result_info`` after optimization.
     scenarios : bool or sequence of int, default False
         Scenarios to also report the optimized quantities for, as
-        ``result.scenario_quantities`` (see :meth:`Dij.compute_result_ct_grid`).
+        ``result.scenario_quantities`` (see :meth:`Dij.compute_result`).
         ``True`` selects every scenario of a dij with several scenarios; by default
         only the nominal scenario is reported.
+    initial_fluence : np.ndarray, optional
+        Fluence (one weight per bixel of *dij*) the solver starts from, e.g. the result of an
+        earlier optimization with the same beams. Default: all zeros.
 
     Returns
     -------
     PlanResult
-        Result object containing the requested dose cubes and information.
+        Result object containing the requested dose cubes and information, on the grid(s) of
+        the ``result_grid`` setting: by default the dose grid, with the CT-grid values
+        available from :meth:`~pyRadPlan.result.PlanResult.ct_quantity`.
     """
 
     _ct = validate_ct(ct)
@@ -114,13 +124,15 @@ def fluence_optimization(  # noqa: PLR0913
         # The caller owns this dictionary and may reuse it across solves. The optional keys are
         # dropped up front so a key this solve does not fill cannot be read as its result - and
         # so a solve that raises leaves no stale values behind either.
-        for key in ("obj_history", "num_iter", "result_info"):
+        for key in ("obj_history", "num_iter", "result_info", "objective_info"):
             opt_info.pop(key, None)
 
     if opt_info is not None and records_history:
         planning_prob.obj_history = []
 
-    fluence, result_info = planning_prob.solve(_ct, _cst, _stf, _dij)
+    # Only passed when given, so problems overriding solve() without x0 keep working
+    start = {} if initial_fluence is None else {"x0": initial_fluence}
+    fluence, result_info = planning_prob.solve(_ct, _cst, _stf, _dij, **start)
 
     if opt_info is not None:
         # Only a problem that declares it actually fills the history; reporting an empty list
@@ -138,8 +150,13 @@ def fluence_optimization(  # noqa: PLR0913
         # that does not is left without the key rather than reported as zero iterations.
         if isinstance(result_info, dict) and "num_iter" in result_info:
             opt_info["num_iter"] = int(result_info["num_iter"])
+        # Left unset when no objective reports anything, like the other optional keys.
+        collect = getattr(planning_prob, "collect_objective_info", None)
+        objective_info = collect() if callable(collect) else None
+        if objective_info:
+            opt_info["objective_info"] = objective_info
 
-    result = _dij.compute_result_ct_grid(
+    result = _dij.compute_result(
         fluence, num_of_fractions=_pln.result_dose_factor, scenarios=scenarios
     )
     result.info = _summarize_solver_info(result_info)

@@ -2,7 +2,7 @@
 // help, log console, dark mode, UI mode, splash) against the mock backend. Starts its own Vite dev
 // server on port 5203; screenshots go to e2e/screenshots/menus-*.png.
 // Usage: npm run e2e:menus [-- --headed] [-- --chromium]
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
@@ -80,7 +80,7 @@ const closeTopDialog = async () => {
   await page.waitForTimeout(80);
 };
 
-/** Phantoms are opened from File > Open Example Phantom, as in the Qt GUI. */
+/** Phantoms are opened from File > Open Example Case, as in the Qt GUI. */
 async function openPhantom(name) {
   await clickItem("file", "phantoms");
   await tid(`menu-item-phantom:${name}`).click();
@@ -169,15 +169,13 @@ try {
   await openMenu("file");
   expect(await disabled("menu-item-save_pln"), "Save Plan disabled without a plan");
   expect(await disabled("menu-item-save_workspace"), "Save Workspace disabled without a CT");
-  expect(await disabled("menu-item-load_folder"), "Load Folder is a stub");
-  const folderTip = (await tid("menu-item-load_folder").getAttribute("title")) ?? "";
-  expect(folderTip.includes("SimpleITK"), `Load Folder tooltip carries the capability reason: ${folderTip.split("\n").pop()}`);
+  expect(!(await disabled("menu-item-load_folder")), "Load Folder imports DICOM folders");
   await tid("menu-item-phantoms").hover();
   await tid("submenu-phantoms").waitFor();
   await tid("menu-item-phantoms").click();
   expect((await tid("submenu-phantoms").count()) === 1, "clicking a submenu opened by hovering keeps it open");
-  expect((await hinted("menu-item-phantoms")) && (await hinted("menu-item-phantom:TG119")), "nothing loaded: Open Example Phantom > TG119 is highlighted");
-  expect(!(await hinted("menu-item-load_file")), "only the example phantom path is highlighted");
+  expect((await hinted("menu-item-phantoms")) && (await hinted("menu-item-phantom:TG119")), "nothing loaded: Open Example Case > TG119 is highlighted");
+  expect(!(await hinted("menu-item-load_file")), "only the example case path is highlighted");
   await shot("file-menu-empty");
   await page.keyboard.press("Escape");
 
@@ -293,6 +291,26 @@ try {
   await shot("image-load-refused");
   await tid("msg-ok").click();
 
+  await tid("file-input").setInputFiles({ name: "synth105.dos", mimeType: "application/octet-stream", buffer: bytes("x") });
+  await tid("message-box").waitFor();
+  const dosNote = (await tid("message-box").textContent()) ?? "";
+  expect(dosNote.includes("Load Folder") && dosNote.includes("Current CT"), "a single .dos file points to Load Folder and Current CT");
+  await tid("msg-ok").click();
+
+  // The mock backend cannot read Voxelplan folders: a folder of their files without DICOM says so instead of falling back to the DICOM import.
+  const voxelplanFolder = join(shots, "menus-voxelplan-folder");
+  mkdirSync(voxelplanFolder, { recursive: true });
+  writeFileSync(join(voxelplanFolder, "synth000.hed"), "modality ct\n");
+  const chooser = page.waitForEvent("filechooser");
+  await tid("btn-load-folder").click();
+  await tid("local-folder-choose").click();
+  await (await chooser).setFiles(voxelplanFolder);
+  await tid("folder-none-warning").waitFor();
+  const folderNote = (await tid("folder-none-warning").textContent()) ?? "";
+  expect(folderNote.includes("Voxelplan / KonRad folders are not supported by this backend"), "Load Folder explains that this backend has no Voxelplan support");
+  await shot("folder-voxelplan-unsupported");
+  await tid("msg-ok").click();
+
   await chooseFile(() => tid("btn-load-dij").click(), { name: "nodij.mat", mimeType: "application/octet-stream", buffer: bytes("MATLAB") });
   await tid("message-box").waitFor();
   expect(((await tid("message-box").textContent()) ?? "").includes("No dose-influence matrix found"), "Load Dij warns when the file holds no dij");
@@ -360,6 +378,8 @@ try {
   // ------------------------------------------------------------------ settings
   await clickItem("settings", "preferences");
   await tid("preferences-dialog").waitFor();
+  const notes = await tid("preferences-note").allTextContents();
+  expect(notes.length >= 1 && notes[0].startsWith("Result grid: where a plan result keeps its quantities."), "General explains result_grid below the form, as the Qt Preferences do");
   await shot("preferences-general");
   await tid("preferences-tab-xp").click();
   await shot("preferences-xp");

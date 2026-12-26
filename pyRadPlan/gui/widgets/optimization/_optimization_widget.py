@@ -95,7 +95,7 @@ class OptimizationWidget(WorkspaceWidget):
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(workspace, parent)
-        self._available = list(get_available_objectives().keys())
+        self._available = list(get_available_objectives(selectable_only=True))
         self._setup_ui()
         self.initialize()
 
@@ -257,8 +257,13 @@ class OptimizationWidget(WorkspaceWidget):
         self._table.setItem(row, self._COL_VOI, voi_item)
 
         cmb = CompactComboBox(self._OBJECTIVE_CHARACTERS)
-        cmb.addItems(self._available)
-        cmb.setCurrentText(obj.name)
+        if type(obj).selectable:
+            cmb.addItems(self._available)
+            cmb.setCurrentText(obj.name)
+        else:
+            cmb.addItem(obj.name)
+            cmb.setEnabled(False)
+            cmb.setToolTip(f"{obj.name} is set up in code; its type cannot be changed here.")
         cmb.currentTextChanged.connect(
             lambda text, v=voi_idx, o=obj_idx: self._on_objective_changed(v, o, text)
         )
@@ -542,7 +547,9 @@ class OptimizationWidget(WorkspaceWidget):
         if isinstance(dose, tuple):
             dose = dose[0]
         try:
-            return QICollection.from_structure_set(cst, dose), True
+            # On the CT grid, whatever grid the result stores its quantities on, as the planning
+            # agent judges its plans.
+            return QICollection.from_structure_set(cst, dose, grid="ct"), True
         except (ValueError, TypeError) as exc:
             self._set_status(f"Could not compute QIs from '{label}': {exc}")
             return None, True

@@ -9,13 +9,16 @@ the Qt Third-party Licenses dialog (``gui/menus/_help.py``), ``app.settings`` /
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from importlib import metadata
+from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
 from ._forms import build_form, jsonable, validate_values
 from ._io import (
+    dicom_import_missing,
     export_formats,
     import_formats,
     module_missing,
@@ -25,12 +28,14 @@ from ._io import (
 from ._profiles import default_profile, running_in_pyodide
 from ._session import PreconditionError
 
+logger = logging.getLogger(__name__)
+
 #: Shown when the optional AI dependencies are missing (the Qt tooltip ``AI_MISSING_TIP``).
 AI_MISSING = "Install the optional 'ai' dependencies (pydantic-ai) to use this"
 #: Shown when no AI provider key is configured (the Qt tooltip ``AI_NO_MODEL_TIP``).
 AI_NO_MODEL = (
     "No AI model available: set a provider API key (e.g. ANTHROPIC_API_KEY,"
-    " OPENAI_API_KEY) in the environment or a .env file"
+    " OPENAI_API_KEY) or OLLAMA_BASE_URL in the environment or a .env file"
 )
 
 _NO_HOST_FILES = "The browser runtime has no access to the files of this computer"
@@ -70,8 +75,7 @@ def feature_reasons(allow_pickle: bool = True) -> dict[str, Optional[str]]:
     pyodide = running_in_pyodide()
     return {
         "image_file_io": sitk_missing("ReadImage", "WriteImage"),
-        "dicom_import": sitk_missing("ImageSeriesReader", "ReadImage")
-        or module_missing("pydicom"),
+        "dicom_import": dicom_import_missing(),
         "dicom_export": module_missing("pydicom", "contourpy"),
         "ai": ai_disabled_reason(),
         "ipopt": IPOPT_DISABLED_REASON,
@@ -288,15 +292,105 @@ def _section_model(section: str) -> tuple[type, Any]:
     raise ValueError(f"Unknown settings section {section!r}; use one of {list(SECTION_TITLES)}")
 
 
-def _locked_reason(section: str, name: str) -> Optional[str]:
+#: Settings saved to the per-user ``.env`` file when the user changes them, per section.
+#: Deliberately a short list: other values may have been filled in by the runtime, such as
+#: the base data folder the desktop app appends to ``base_data_path``.
+PERSISTED = {"gui": ("check_for_updates",), "general": ("result_grid",)}
+
+
+def _override_reason(section: str, name: str) -> Optional[str]:
+    """Why a saved value of a persisted setting would have no effect, ``None`` if it has."""
+    from dotenv import dotenv_values  # noqa: PLC0415
+
+    from pyRadPlan._settings import ENV_FILE, EXTERNAL_ENV, user_env_file  # noqa: PLC0415
+
+    model_cls, _ = _section_model(section)
+    variable = env_names(model_cls, name)[0]
+    if variable in EXTERNAL_ENV:
+        return f"Set by the environment variable {variable}"
+    local = Path(ENV_FILE)
+    if local.is_file() and local.resolve() != user_env_file().resolve():
+        if variable in (key.upper() for key in dotenv_values(local, encoding="utf-8")):
+            return f"Set in {local.resolve()}, which takes precedence over your saved choice"
+    return None
+
+
+def persist_settings_values(section: str, values: Mapping[str, Any]) -> None:
+    """Save the persisted ones among *values* to the per-user ``.env`` file.
+
+    Only the lines of these settings are touched. Pass only what the user changed: every
+    value written here overrides the defaults of all pyRadPlan installations of the user.
+
+    Raises
+    ------
+    OSError
+        If the file cannot be written.
+    """
+    names = [name for name in values if name in PERSISTED.get(section, ())]
+    if not names:
+        return
+    from dotenv import set_key  # noqa: PLC0415
+
+    from pyRadPlan._settings import user_env_file  # noqa: PLC0415
+
+    path = user_env_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    model_cls, _ = _section_model(section)
+    for name in names:
+        set_key(
+            path,
+            env_names(model_cls, name)[0],
+            str(jsonable(values[name])).lower(),
+            quote_mode="never",
+            encoding="utf-8",
+        )
+
+
+def locked_reason(section: str, name: str) -> Optional[str]:
     """Why a settings field cannot be changed in this runtime, ``None`` if it can."""
-    if section == "general" and name == "base_data_path":
+    if section == "gui" and name == "check_for_updates":
+        if running_in_pyodide():
+            return "The browser version is updated on the server"
+        return _override_reason(section, name)
+    if section == "general" and name in ("base_data_path", "provided_phantoms_path"):
         return _NO_HOST_FILES if running_in_pyodide() else None
+    if section == "general" and name == "result_grid":
+        return _override_reason(section, name)
     if section == "xp" and _gpu_reason() and module_missing("numba"):
         return "This runtime computes with numpy only (no GPU array backend, no numba)"
     if section == "ai":
         return AI_MISSING if module_missing("pydantic_ai") else None
     return None
+
+
+#: Explanations of the settings of a section, shown below its form (``notes``). The Qt
+#: Preferences dialog (``gui/menus/_settings.py``) shows the same text below its General tab.
+GENERAL_HELP = {
+    "result_grid": (
+        "Result grid: where a plan result keeps its quantities.\n"
+        "dose_grid (default): on the grid of the dose calculation, which is far smaller than "
+        "the CT grid; the viewer and the analyses compute CT-grid values when they need them.\n"
+        "ct_grid: resampled onto the CT grid when the result is created, as before.\n"
+        "both: keeps both, at the memory of both.\n"
+        "Applies to results computed from now on."
+    )
+}
+
+_SECTION_HELP = {"general": GENERAL_HELP}
+
+
+def _section_notes(section: str, locked: Mapping[str, tuple[str, str]]) -> list[str]:
+    """Return the explanations of the settings of *section*, and why a persisted one is locked.
+
+    *locked* maps the name of a locked setting to its label and the reason.
+    """
+    notes = []
+    for name, text in _SECTION_HELP.get(section, {}).items():
+        notes.append(text)
+        if name in locked and name in PERSISTED.get(section, ()):
+            label, reason = locked[name]
+            notes.append(f"{label} cannot be changed here: {reason}.")
+    return notes
 
 
 def _section_form(section: str) -> dict[str, Any]:
@@ -310,11 +404,14 @@ def _section_form(section: str) -> dict[str, Any]:
         values={name: getattr(target, name) for name in names},
         exclude=exclude,
     )
+    locked = {}
     for descriptor in form["fields"]:
-        reason = _locked_reason(section, descriptor["name"])
+        reason = locked_reason(section, descriptor["name"])
         if reason is not None:
             descriptor["editable"] = False
             descriptor["reason"] = reason
+            locked[descriptor["name"]] = (descriptor["label"], reason)
+    form["notes"] = _section_notes(section, locked)
     return form
 
 
@@ -392,11 +489,16 @@ def settings_set(section: str, values: Mapping[str, Any]) -> dict[str, Any]:
     locked = {
         name: reason
         for name in values
-        if name in model_cls.model_fields and (reason := _locked_reason(section, name)) is not None
+        if name in model_cls.model_fields and (reason := locked_reason(section, name)) is not None
     }
     if locked:
         text = "; ".join(f"{name}: {reason}" for name, reason in locked.items())
         raise PreconditionError(f"Cannot change {text}", "locked")
     validated = validate_values(model_cls, values, exclude=exclude)
+    changed = {name: value for name, value in validated.items() if getattr(target, name) != value}
     apply_settings_values(model_cls, target, validated, render=_render_json)
+    try:
+        persist_settings_values(section, changed)
+    except OSError as exc:
+        logger.warning("The setting applies to this session only, it could not be saved: %s", exc)
     return settings_sections()
