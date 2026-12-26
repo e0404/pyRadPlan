@@ -87,7 +87,7 @@ def log_run_usage(result: Any, model: str, operation: Optional[str] = None) -> N
 
 def _estimate_cost(model: str, usage: Any) -> str:
     """Estimate the USD cost of a run, returning ``"n/a"`` if it cannot be priced."""
-    # pydantic-ai model strings may be "provider:model" (e.g. "openai:gpt-4o").
+    # pydantic-ai model strings may be "provider:model" (e.g. "openai:gpt-6.2-sol").
     if ":" in model:
         provider_id, model_ref = model.split(":", 1)
     else:

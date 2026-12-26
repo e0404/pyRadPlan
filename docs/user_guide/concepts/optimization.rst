@@ -427,6 +427,10 @@ neither loses voxels to the other structures nor takes voxels from them:
     result = fluence_optimization(ct, cst, stf, dij, pln, opt_info=opt_info)
     ntcp_history = opt_info["objective_info"][0]["history"]
 
+A workspace file keeps only the reference to the model (its name or folder), as loading a model
+can run its code. After loading a workspace, call ``load_model()`` on the objective if you trust
+that model; an optimization with a model that is not loaded stops with an error.
+
 A feature-based objective is set up the same way, e.g.
 ``OutcomeLR(priority=100.0, model="path/to/pyanno4rt/snapshot")`` on a helper VOI over the union
 of its segments. Segment names are matched to the VOI names ignoring case; ``segment_map``

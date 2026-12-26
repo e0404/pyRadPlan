@@ -7,6 +7,7 @@ computed in closed form.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import pickle
@@ -801,3 +802,65 @@ def test_sklearn_objective_rejects_models_without_probabilities():
     spec = OutcomeModelSpec(label="test", features=_features())
     with pytest.raises(ValidationError, match="predict_proba"):
         OutcomeSklearn(model=(object(), spec))
+
+
+@pytest.fixture
+def described_model(tmp_path):
+    """Description of an objective as a file holds it, and the folder of its model."""
+    config, _ = _write_snapshot(tmp_path, _logistic([0.1] * 4), JSON_COLUMNS, None)
+    return {"name": "Outcome LR", "model": str(config.parent), "priority": 3.0}
+
+
+def test_description_from_data_does_not_load_the_model(described_model, monkeypatch):
+    """Reading a file must not unpickle an estimator from a path the file names."""
+    from pyRadPlan.optimization.objectives import get_objective
+    from pyRadPlan.optimization.objectives.outcome import _feature_outcome
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("the model must not be loaded")
+
+    monkeypatch.setattr(_feature_outcome, "load_pyanno4rt_model", _boom)
+    objective = get_objective(described_model)
+    objective.num_of_fractions = 30
+    copied = copy.deepcopy(objective)
+
+    for obj in (objective, copied):
+        assert not obj.is_loaded
+        assert obj.model == described_model["model"] and obj.num_of_fractions == 30
+        with pytest.raises(RuntimeError, match="load_model"):
+            obj.setup(None, None)
+
+
+def test_load_model_loads_a_described_model(described_model):
+    from pyRadPlan.optimization.objectives import get_objective
+
+    objective = get_objective(described_model)
+    objective.load_model()
+
+    assert objective.is_loaded
+    assert objective.coef == pytest.approx([0.1] * 4)
+    assert objective.priority == 3.0
+    assert OutcomeLR(model=described_model["model"]).is_loaded
+
+
+@pytest.mark.parametrize("model", ["preloaded", "moved"])
+def test_workspace_with_an_unavailable_model_loads(tmp_path, described_model, model):
+    from pyRadPlan import load_tg119
+    from pyRadPlan.io import load_data, save_data
+
+    preloaded = _objective(_logistic([0.1] * 4), _features())[0]
+    objective = preloaded if model == "preloaded" else OutcomeLR(**described_model)
+    ct, cst = load_tg119()
+    cst.vois[0].objectives = [objective]
+    file = tmp_path / "workspace.h5"
+    save_data(file_name=file, ct=ct, cst=cst)
+    if model == "moved":
+        for path in sorted(tmp_path.rglob("*"), reverse=True):
+            if path.is_file() and path != file:
+                path.unlink()
+
+    data = load_data(file)
+    (loaded,) = data["cst"].vois[0].objectives
+    assert loaded.model == objective.model and not loaded.is_loaded
+    with pytest.raises(ValueError):
+        loaded.load_model()

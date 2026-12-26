@@ -1,4 +1,5 @@
 import logging
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -262,3 +263,39 @@ def test_sequencing_a_dose_grid_result_with_a_dij_on_the_ct_grid_follows_the_res
 
     assert same_grid(result_seq.grid, result.grid)
     assert same_grid(result_seq.quantities["physical_dose_sequenced"].values, result.grid)
+
+
+@pytest.mark.parametrize("bixel_width", [1.1, 3.3, 4.4, 5.0, 7.7])
+def test_every_ray_gets_its_own_fluence_cell(bixel_width):
+    """Widths without an exact float representation must not merge neighbouring rays."""
+    from pyRadPlan.sequencing._bev import native_fluence_map
+
+    n = 12
+    steps = (np.arange(n) - n // 2) * bixel_width
+    rays = [
+        SimpleNamespace(ray_pos_bev=np.array([x, 0.0, z]), beamlets=[None])
+        for z in steps
+        for x in steps
+    ]
+    beam = SimpleNamespace(rays=rays, bixel_width=bixel_width)
+    weights = np.arange(1.0, n * n + 1)
+
+    grid, _ = native_fluence_map(beam, weights, "X")
+    np.testing.assert_array_equal(grid, weights.reshape(n, n))
+
+
+@pytest.mark.parametrize("bixel_width", [3.3, 5.0])
+def test_sequenced_fluence_follows_the_optimized_one(bixel_width):
+    from pyRadPlan import PhotonPlan, generate_stf, load_tg119
+    from pyRadPlan.result import PlanResult
+
+    ct, cst = load_tg119()
+    pln = PhotonPlan(machine="Generic")
+    pln.prop_stf = {"gantry_angles": [0.0], "couch_angles": [0.0], "bixel_width": bixel_width}
+    pln.prop_seq = {"sequencer": "siochi", "num_of_levels": 20}
+    stf = generate_stf(ct, cst, pln)
+    pos = np.array([ray.ray_pos_bev for ray in stf.beams[0].rays])
+    fluence = 1.0 + np.cos(pos[:, 0] / 20.0) * np.cos(pos[:, 2] / 20.0)
+
+    sequenced = run_sequencing(PlanResult(fluence=fluence), pln, stf)
+    np.testing.assert_allclose(sequenced.sequence.fluence, fluence, atol=0.06 * fluence.max())

@@ -1,16 +1,16 @@
 """Base class for outcome objectives on dose and geometry features."""
 
 from abc import abstractmethod
-from typing import Any, Optional
+from typing import Any, ClassVar, Optional
 
 import array_api_compat
 import numpy as np
-from pydantic import Field, PrivateAttr, model_validator
+from pydantic import Field, PrivateAttr
 
 from pyRadPlan.ai.modelhub import OutcomeModelSpec, load_pyanno4rt_model
 
 from ._features import FeatureExtractor
-from ._outcome import OutcomeObjective
+from ._outcome import PRELOADED, OutcomeObjective
 
 
 class FeatureOutcomeObjective(OutcomeObjective):
@@ -40,6 +40,8 @@ class FeatureOutcomeObjective(OutcomeObjective):
     unless the plan uses the total-dose convention, see :class:`OutcomeObjective`.
     """
 
+    _loaded_field: ClassVar[Optional[str]] = "spec"
+
     model: str = Field(description="pyanno4rt snapshot folder, or preloaded objects.")
     component: Optional[str] = Field(default=None)
     segment_map: Optional[dict[str, str]] = Field(default=None)
@@ -51,18 +53,10 @@ class FeatureOutcomeObjective(OutcomeObjective):
 
     model_config = {"arbitrary_types_allowed": True}
 
-    @model_validator(mode="before")
     @classmethod
-    def _load(cls, data: Any) -> Any:
-        """Load the estimator and its feature specification."""
-        if not isinstance(data, dict) or data.get("spec") is not None:
-            return data
-
-        model = data.get("model")
-        if model is None:
-            return data
-
-        data = dict(data)
+    def _load_handles(cls, data: dict) -> dict:
+        model = data["model"]
+        handles = {}
         if isinstance(model, str):
             try:
                 estimator, spec = load_pyanno4rt_model(model, component=data.get("component"))
@@ -74,7 +68,7 @@ class FeatureOutcomeObjective(OutcomeObjective):
             and isinstance(model[1], OutcomeModelSpec)
         ):
             estimator, spec = model
-            data["model"] = "<preloaded>"
+            handles["model"] = PRELOADED
         else:
             raise ValueError(
                 f"{cls.__name__} 'model' must be a pyanno4rt snapshot folder or a preloaded "
@@ -83,9 +77,8 @@ class FeatureOutcomeObjective(OutcomeObjective):
         if spec.outcome_type != "NTCP":
             raise ValueError(f"{cls.__name__} minimises NTCP, got a {spec.outcome_type} model.")
 
-        cls._check_estimator(estimator, data)
-        data["estimator"], data["spec"] = estimator, spec
-        return data
+        cls._check_estimator(estimator, handles)
+        return {**handles, "estimator": estimator, "spec": spec}
 
     @classmethod
     def _check_estimator(cls, estimator: Any, data: dict) -> None:

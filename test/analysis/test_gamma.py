@@ -148,6 +148,15 @@ def test_evaluated_dose_on_another_grid(ev_resolution, ev_offset):
     np.testing.assert_allclose(result.values(), 0.0, atol=1e-6)
 
 
+@pytest.mark.parametrize("offset", [(0.0, 0.0, 0.0), (0.0, 2.0, 0.0)])
+def test_offset_can_be_a_numpy_vector(gaussian, offset):
+    results = [
+        gamma_index(gaussian, gaussian, (2.0, 2.0, 2.0), evaluated_offset=o, interp_fraction=3)
+        for o in (offset, np.array(offset))
+    ]
+    np.testing.assert_array_equal(results[0].gamma, results[1].gamma)
+
+
 def test_grouped_and_pointwise_search_agree(gaussian, monkeypatch):
     ev = 1.02 * gaussian[::2, ::2, ::2]
     kwargs = {"evaluated_resolution": (4.0, 4.0, 4.0), "evaluated_offset": (0.0, 2.0, 0.0)}
@@ -316,3 +325,11 @@ def test_array_backends_match_numpy(backend, gaussian, case):
     np.testing.assert_allclose(to_numpy(result.gamma), expected.gamma, rtol=1e-12, atol=1e-12)
     assert np.array_equal(np.isnan(to_numpy(result.gamma)), np.isnan(expected.gamma))
     assert result.pass_rate() == expected.pass_rate()
+
+
+@pytest.mark.parametrize("max_gamma", [0.0, 0.5, float("nan")])
+def test_search_radius_must_reach_the_dta(max_gamma):
+    """A shorter search would count passing voxels as failures."""
+    dose = np.ones((3, 3, 3))
+    with pytest.raises(ValueError, match="max_gamma"):
+        gamma_index(dose, dose, (1.0, 1.0, 1.0), max_gamma=max_gamma)

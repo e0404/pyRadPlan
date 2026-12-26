@@ -220,6 +220,29 @@ def test_cache_follows_replaced_quantities(dij, weights):
     np.testing.assert_allclose(_array(after), _array(before) + 1.0, rtol=1e-5, atol=1e-5)
 
 
+def test_replacing_a_quantity_drops_its_ct_copy(dij, weights):
+    result = dij.compute_result(weights, grid="both")
+    name = next(iter(result.beam_quantities))
+    for other in set(result.beam_quantities) - {name}:
+        del result.beam_quantities[other], result.ct_beam_quantities[other]
+
+    result.add_beam_quantity(name, result.beam_quantities[name][:1])
+
+    assert len(result.beam_quantities[name]) == 1
+    assert name not in result.ct_beam_quantities
+
+
+def test_rejected_replacement_keeps_the_ct_copy(dij, weights):
+    result = dij.compute_result(weights, grid="both")
+    stored, copy_ = result.quantities["physical_dose"], result.ct_quantities["physical_dose"]
+
+    with pytest.raises(ValueError, match="share one grid"):
+        result.add_quantity("physical_dose", copy_)
+
+    assert result.quantities["physical_dose"] is stored
+    assert result.ct_quantities["physical_dose"] is copy_
+
+
 def test_cache_is_bounded(dij, weights, monkeypatch):
     result = dij.compute_result(weights, grid="dose_grid")
     nbytes = CT_GRID.num_voxels * 4

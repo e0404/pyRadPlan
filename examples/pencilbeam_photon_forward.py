@@ -239,7 +239,7 @@ for beam in stf.beams:
         for beamlet in ray.beamlets:
             beamlet.weight *= weights
 
-# Forward dose calculation, which directly returns the result on the CT grid
+# Forward dose calculation, which directly returns the result on the dose grid
 result = calc_dose_forward(ct, cst, stf, pln)
 
 

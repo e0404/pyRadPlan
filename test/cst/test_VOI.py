@@ -1482,3 +1482,14 @@ def test_recreate_voi_keeps_an_explicit_color(generic_input_3d):
 
     recolored = recreate_voi(voi, color=(1, 2, 3))
     assert recolored.color == (1, 2, 3)
+
+
+def test_voi_pickled_without_overlap_handling_gets_the_default(generic_input_3d):
+    """pyRadPlan 0.10 pickled VOIs without the field."""
+    name, ct, mask, _, _ = generic_input_3d
+    voi = OAR(name=name, ct_image=ct, mask=mask)
+    state = voi.__getstate__()
+    del state["__dict__"]["overlap_handling"]
+    restored = OAR.__new__(OAR)
+    restored.__setstate__(state)
+    assert restored.overlap_handling == "cut"

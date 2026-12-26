@@ -372,13 +372,13 @@ function settingsSections(runtime: MockRuntime): MockSettingsSection[] {
       id: "ai",
       title: "AI",
       fields: [
-        { name: "agents_model", label: "Agents model", type: "str", default: "claude-sonnet-4-5", ...locked(BROWSER_REASONS.ai) },
+        { name: "agents_model", label: "Agents model", type: "str", default: "anthropic:claude-sonnet-5-6", ...locked(BROWSER_REASONS.ai) },
         { name: "agents_display_usage", label: "Agents display usage", type: "bool", default: true, ...locked(BROWSER_REASONS.ai) },
         { name: "modelhub_hf_org", label: "Modelhub hf org", type: "str", default: "DKFZ-RadOpt", ...locked(BROWSER_REASONS.ai) },
         { name: "modelhub_offline", label: "Modelhub offline", type: "bool", default: false, ...locked(BROWSER_REASONS.ai) },
         { name: "modelhub_device", label: "Modelhub device", type: "str", default: "cpu", ...locked(BROWSER_REASONS.ai) },
       ],
-      values: { agents_model: "claude-sonnet-4-5", agents_display_usage: true, modelhub_hf_org: "DKFZ-RadOpt", modelhub_offline: false, modelhub_device: "cpu" },
+      values: { agents_model: "anthropic:claude-sonnet-5-6", agents_display_usage: true, modelhub_hf_org: "DKFZ-RadOpt", modelhub_offline: false, modelhub_device: "cpu" },
     },
     {
       id: "gui",

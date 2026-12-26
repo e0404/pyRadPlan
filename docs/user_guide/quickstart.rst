@@ -29,7 +29,7 @@ with just a few lines of code — mirroring the experience of matRad's ``matRad.
     # 4. Compute the dose influence matrix
     dij = calc_dose_influence(ct, cst, stf, pln)
 
-    # 5. Optimize beamlet fluences, which returns the result on the CT grid
+    # 5. Optimize beamlet fluences, which returns the result on the dose grid
     result = fluence_optimization(ct, cst, stf, dij, pln)
 
     # 6. Visualize

@@ -65,7 +65,7 @@ The module exposes two high-level helper functions, a planning agent and a setti
 Model selection
 ---------------
 
-The default model is ``claude-sonnet-4-5``.  You can override it globally via the
+The default model is ``anthropic:claude-sonnet-5-6``.  You can override it globally via the
 environment variable ``PYRADPLAN_AI_AGENTS_MODEL`` (before importing pyRadPlan) or the
 settings singleton, or per-call via the ``model=`` keyword:
 
@@ -74,17 +74,16 @@ settings singleton, or per-call via the ``model=`` keyword:
     import pyRadPlan
     from pyRadPlan.ai import agents as ai_agents
 
-    pyRadPlan.settings.ai.agents_model = "openai:gpt-4o-mini"
+    pyRadPlan.settings.ai.agents_model = "openai:gpt-6-luna"
 
     # Check effective settings
-    print(pyRadPlan.settings.ai.agents_model)   # openai:gpt-4o-mini
+    print(pyRadPlan.settings.ai.agents_model)   # openai:gpt-6-luna
 
     # Override for a single call
-    pln = ai_agents.generate_beam_angles(pln, "prostate", model="gemini-2.0-flash")
+    pln = ai_agents.generate_beam_angles(pln, "prostate", model="google:gemini-4-neon")
 
-pydantic-ai uses the provider prefix (``openai:``, ``anthropic:``, ``google-gla:``, …)
-to select the backend automatically.  When no prefix is given the model string is passed
-to the Anthropic backend.
+pydantic-ai uses the provider prefix (``openai:``, ``anthropic:``, ``google:``, …)
+to select the backend, so a model name needs its prefix.
 
 Generating beam angles
 ----------------------
@@ -586,7 +585,7 @@ is first converted to EQD2 and then to the plan. The result is written per fract
 total dose, depending on ``per_fraction``. Three cases are worth knowing:
 
 * For ``V<d>Gy`` the dose threshold is converted and the metric renamed (``V50Gy`` in EQD2
-  becomes ``V2.341Gy`` per fraction for 20 fractions and an :math:`lpha/eta` of 3 Gy), while the volume stays.
+  becomes ``V2.341Gy`` per fraction for 20 fractions and an :math:`\alpha/\beta` of 3 Gy), while the volume stays.
 * ``%Rx`` values refer to the prescription of the plan and are not converted.
 * The conversion of a mean dose is approximate, and above 6 Gy per fraction the
   linear-quadratic model is unreliable. Both are stated in the notes.
@@ -618,8 +617,8 @@ Every optimization adds a :class:`~pyRadPlan.ai.agents.PlanRecord` to ``state.pl
 when a later plan is better and when the run ends early. A record holds
 
 * ``index``: the plan number, counted from 1,
-* ``result``: the :class:`~pyRadPlan.result.PlanResult` with the dose on the CT grid and the
-  fluence (``record.dose`` and ``record.fluence`` are shortcuts),
+* ``result``: the :class:`~pyRadPlan.result.PlanResult` with the dose and the fluence
+  (``record.dose``, which is on the CT grid, and ``record.fluence`` are shortcuts),
 * ``beams``: the gantry and couch angles,
 * ``cst`` and ``objectives``: the structures and objectives the plan was optimized with,
 * ``evaluation``: the goal evaluation.

@@ -110,7 +110,7 @@ Parameters
      - Dose that the global dose difference and the threshold are relative to, e.g. the
        prescription. Defaults to the maximum of the reference.
    * - ``max_gamma``
-     - Search radius in units of ``dta`` (default 2). Gamma values up to ``max_gamma`` are
+     - Search radius in units of ``dta`` (default 2, at least 1). Gamma values up to ``max_gamma`` are
        exact; larger values are only upper bounds.
    * - ``interp_fraction``
      - The search step is ``dta / interp_fraction`` (default 10, as in pymedphys).

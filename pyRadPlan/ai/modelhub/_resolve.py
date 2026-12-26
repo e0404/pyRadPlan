@@ -20,6 +20,7 @@ These helpers centralize four concerns the rest of the package relies on:
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,6 +40,10 @@ REQUIRED_FILES = (
 
 #: Name of the marker written into a ``local_dir`` pyRadPlan downloads into.
 METADATA_FILENAME = ".pyradplan_model.json"
+
+# HuggingFace ids: letters, digits and "-_.", no separator or drive of any platform
+_SEGMENT = r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?"
+_REPO_ID = re.compile(rf"{_SEGMENT}(?:/{_SEGMENT})?")
 
 _DOWNLOADING = "downloading"
 _COMPLETE = "complete"
@@ -77,12 +82,12 @@ def repo_subpath(repo_id: str) -> Path:
     Raises
     ------
     ValueError
-        If a segment is empty or would escape the base directory.
+        If it is no HuggingFace repository id, e.g. a path that leaves the base directory
+        or names a subfolder of a model.
     """
-    parts = repo_id.split("/")
-    if not all(part and part not in (".", "..") for part in parts):
-        raise ValueError(f"Invalid repository id '{repo_id}'.")
-    return Path(*parts)
+    if not _REPO_ID.fullmatch(repo_id):
+        raise ValueError(f"Invalid repository id '{repo_id}', expected '<org>/<repo>'.")
+    return Path(*repo_id.split("/"))
 
 
 def is_valid_model_dir(path: Union[str, Path]) -> bool:
@@ -185,6 +190,11 @@ def _hf_cache_repo_id(path: Path) -> Optional[str]:
     return None
 
 
+def _in_download(path: Path) -> bool:
+    """Return whether ``path`` lies below a folder pyRadPlan downloaded a model into."""
+    return any((folder / METADATA_FILENAME).exists() for folder in path.resolve().parents)
+
+
 def _in_hf_cache(path: Path) -> bool:
     """Return whether ``path`` lies inside a HuggingFace cache (symlinks resolved)."""
     if _hf_cache_repo_id(path) is not None:
@@ -199,7 +209,8 @@ FolderKind = Literal["missing", "empty", "marked", "cache", "user", "foreign"]
 def _classify(path: Path) -> FolderKind:
     """Classify a model folder by where its content came from.
 
-    ``"marked"`` and ``"cache"`` folders were filled by a download, ``"user"``
+    ``"marked"`` and ``"cache"`` folders (also those inside a marked one) were filled by a
+    download, ``"user"``
     folders hold a complete model pyRadPlan did not download, and ``"foreign"``
     ones hold something else, which pyRadPlan neither loads nor downloads over.
     """
@@ -209,6 +220,8 @@ def _classify(path: Path) -> FolderKind:
         return "cache"
     if not path.is_dir():
         return "foreign"
+    if _in_download(path):
+        return "cache"
     # exists() rather than is_file(): whatever occupies the name still marks a download
     if (path / METADATA_FILENAME).exists():
         return "marked"
@@ -384,7 +397,7 @@ def _resolve_model(  # noqa: C901, PLR0912 - one decision per kind of folder
         if kind == "cache":
             if not is_valid_model_dir(target):
                 raise FileNotFoundError(
-                    f"'{target}' in the HuggingFace cache is missing required files "
+                    f"'{target}' in a downloaded folder is missing required files "
                     f"{REQUIRED_FILES}."
                 )
             return ResolvedModel(

@@ -129,12 +129,12 @@ def native_fluence_map(beam: Beam, values: np.ndarray, device_orientation: str) 
 
     min_travel, max_travel = travel_pos.min(), travel_pos.max()
     min_stack, max_stack = stack_pos.min(), stack_pos.max()
-    dim_travel = int((max_travel - min_travel) / bw + 1)
-    dim_stack = int((max_stack - min_stack) / bw + 1)
+    dim_travel = round((max_travel - min_travel) / bw) + 1
+    dim_stack = round((max_stack - min_stack) / bw) + 1
 
     grid = np.full((dim_stack, dim_travel), np.nan)
-    travel_idx = ((travel_pos - min_travel) / bw).astype(int)
-    stack_idx = ((stack_pos - min_stack) / bw).astype(int)
+    travel_idx = np.rint((travel_pos - min_travel) / bw).astype(int)
+    stack_idx = np.rint((stack_pos - min_stack) / bw).astype(int)
     grid[stack_idx, travel_idx] = values
 
     window = [

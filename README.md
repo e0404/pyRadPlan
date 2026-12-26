@@ -80,7 +80,7 @@ stf = generate_stf(ct, cst, pln)
 # Calculate Dose Influence Matrix ("dij")
 dij = calc_dose_influence(ct, cst, stf, pln)
 
-# Fluence Optimization (objectives loaded from "cst"), returns the result on the CT grid
+# Fluence Optimization (objectives loaded from "cst"), returns the result on the dose grid
 result = fluence_optimization(ct, cst, stf, dij, pln)
 ```
 

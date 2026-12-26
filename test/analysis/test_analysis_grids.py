@@ -181,3 +181,18 @@ def test_gamma_resamples_structures_onto_the_reference_grid(case):
     for name, mask in result.voi_masks.items():
         np.testing.assert_array_equal(mask, sitk.GetArrayFromImage(manual[name]).astype(bool))
     assert set(result.voi_pass_rates()) == set(manual)
+
+
+@pytest.mark.filterwarnings("ignore:Resampling created an empty structure")
+def test_structure_outside_the_dose_grid_gets_no_dvh(caplog):
+    ct, cst = load_tg119()
+    dose = sitk.Cast(ct.cube_hu, sitk.sitkFloat64) * 0.0 + 1.0
+    body = sitk.GetArrayFromImage(next(v for v in cst.vois if v.name == "BODY").mask)
+    _, y, x = (int(i) for i in np.argwhere(body)[0])
+    corner = dose[max(x - 5, 0) : x + 5, max(y - 5, 0) : y + 5, :]
+
+    with caplog.at_level("WARNING", logger="pyRadPlan.analysis._dvh"):
+        collection = DVHCollection.from_structure_set(cst, corner)
+
+    assert [dvh.name for dvh in collection.dvhs] == ["BODY"]
+    assert "OuterTarget" in caplog.text

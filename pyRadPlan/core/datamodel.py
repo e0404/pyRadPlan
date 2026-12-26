@@ -434,6 +434,16 @@ class PyRadPlanBaseModel(BaseModel):
         """
         return json.dumps(self.model_dump(mode="json", **kwargs), indent=indent, allow_nan=False)
 
+    def __setstate__(self, state: dict[Any, Any]) -> None:
+        """Restore a pickled model, with the defaults of fields its pickle does not have."""
+        super().__setstate__(state)
+        # Unpickling validates nothing, so the pickle of an earlier version lacks newer fields
+        for name, field in type(self).model_fields.items():
+            if name not in self.__dict__ and not field.is_required():
+                self.__dict__[name] = field.get_default(
+                    call_default_factory=True, validated_data=self.__dict__
+                )
+
     def __eq__(self, other: Any) -> bool:
         """
         Compare two models by content.

@@ -8,12 +8,25 @@ import numpy as np
 import pydicom
 import pytest
 import SimpleITK as sitk
+from scipy.io import loadmat
 
 from pyRadPlan import validate_ct
 from pyRadPlan.app import PreconditionError, Session
-from pyRadPlan.app._export import export_bundle, export_options, selection_defaults
+from pyRadPlan.app._export import (
+    binary_files,
+    export_bundle,
+    export_options,
+    selection_defaults,
+)
 from pyRadPlan.cst import validate_cst
-from pyRadPlan.app._io import binary_folder_files
+from pyRadPlan.ct._dicom_info import DicomInfo
+from pyRadPlan.app._io import (
+    EXPORT_FORMATS,
+    _dicom_plan,
+    _result_folders,
+    _write_result,
+    binary_folder_files,
+)
 
 
 @pytest.fixture(scope="module")
@@ -537,6 +550,36 @@ def test_binary_export_round_trips_through_binary_import(pipeline, tmp_path):
         )
 
 
+def test_binary_export_keeps_doses_whose_names_give_the_same_file(tmp_path):
+    image = sitk.Image(2, 2, 2, sitk.sitkFloat32)
+    doses = {f"{name}/physical_dose": image + i for i, name in enumerate(["a:1", "a_1", "A_1"])}
+    choice = {"parts": ["doses"], "options": {"format": "nrrd"}}
+    files = binary_files(choice, {"doses": doses}, str(tmp_path))
+    assert [os.path.basename(path) for path in files] == [
+        "a_1_physical_dose.nrrd",
+        "a_1_physical_dose_2.nrrd",
+        "A_1_physical_dose_3.nrrd",
+    ]
+    assert list(files.values()) == list(doses.values())
+
+
+def test_save_result_keeps_doses_whose_names_give_the_same_file(tmp_path):
+    images = {}
+    for i, name in enumerate(["a:1", "a_1"]):
+        images[f"{name}/physical_dose"] = sitk.Image(2, 2, 2, sitk.sitkFloat32) + i
+    formats = {e.format: e for e in EXPORT_FORMATS if e.object == "result"}
+
+    written = _write_result(formats["nrrd"], images, str(tmp_path / "nrrd"))
+    assert [sitk.GetArrayFromImage(sitk.ReadImage(p)).max() for p in written] == [0, 1]
+
+    _write_result(formats["mat"], images, str(tmp_path / "doses.mat"))
+    result_gui = loadmat(tmp_path / "doses.mat", simplify_cells=True)["resultGUI"]
+    assert sorted(np.max(cube) for cube in result_gui.values()) == [0, 1]
+
+    folders = _result_folders(str(tmp_path), ["a:1", "a_1"], None)
+    assert len(set(folders.values())) == 2
+
+
 def test_workspace_export_of_chosen_parts(pipeline, tmp_path):
     from pyRadPlan import load_data
 
@@ -622,3 +665,17 @@ def test_bundle_through_the_protocol(pipeline):
     assert response["result"]["filename"] == "workspace.h5"
     response = client.call("export.bundle", {"kind": "binary", "parts": []})
     assert response["error"]["code"] == "no_data"
+
+
+def test_rt_plan_is_left_out_for_other_patient_positions(pipeline, tmp_path, monkeypatch):
+    _, session = pipeline
+    ct = session.workspace.ct
+    info = (ct.dicom_info or DicomInfo()).model_copy(update={"patient_position": "HFP"})
+    monkeypatch.setitem(ct.__dict__, "dicom_info", info)
+
+    plan = next(p for p in _kind(session, "dicom")["parts"] if p["id"] == "plan")
+    assert not plan["available"] and "HFP" in plan["reason"]
+    target, _ = _export(session, tmp_path, selection_defaults(_kind(session, "dicom")))
+    assert not (target / "RTPLAN.dcm").exists()
+    with pytest.warns(UserWarning, match="leaves out the RT plan"):
+        assert "stf" not in _dicom_plan(session.workspace)

@@ -133,7 +133,8 @@ def get_objective(objective_desc: Union[str, dict, Objective]):
     Returns
     -------
     Objective
-        A objective instance
+        A objective instance. An outcome objective created from a dictionary only keeps the
+        name of its model; its ``load_model()`` loads it.
     """
     if isinstance(objective_desc, str):
         objective = OBJECTIVES[objective_desc]()
@@ -149,7 +150,8 @@ def get_objective(objective_desc: Union[str, dict, Objective]):
             objective_name = objective_desc["name"]
 
         objective_model = OBJECTIVES[objective_name]
-        objective = objective_model.model_validate(objective_desc)
+        # A dictionary may come from a file, which must not decide that a model's code runs
+        objective = objective_model.model_validate(objective_desc, context={"load_model": False})
     elif isinstance(objective_desc, Objective):
         objective = objective_desc
     else:

@@ -3,7 +3,7 @@
 Installation
 ============
 
-pyRadPlan requires **Python 3.10 – 3.13**.  Earlier versions are not supported.
+pyRadPlan requires **Python 3.10 – 3.14**.  Earlier versions are not supported.
 
 .. contents:: On this page
    :local:
@@ -309,7 +309,7 @@ Verify the installation:
    pre-commit --version
    pytest test
 
-The test suite targets Python 3.10–3.13.  Run with coverage:
+The test suite targets Python 3.10–3.14.  Run with coverage:
 
 .. code-block:: bash
 

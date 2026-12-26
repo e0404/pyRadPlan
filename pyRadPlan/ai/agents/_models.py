@@ -9,17 +9,23 @@ from pyRadPlan._settings import get_settings
 
 from ._settings import load_ai_env
 
+_GOOGLE_MODELS = (
+    "google:gemini-4-neon",
+    "google:gemini-4-carbon",
+    "google:gemini-3.5-flash-lite",
+)
+
 # Provider API-key env var -> a few suggested pydantic-ai model names. These are
 # suggestions only; callers may type any model string the backend understands.
 _PROVIDER_MODELS: dict[str, tuple[str, ...]] = {
     "ANTHROPIC_API_KEY": (
-        "anthropic:claude-opus-4-8",
-        "anthropic:claude-sonnet-4-6",
-        "anthropic:claude-haiku-4-5",
+        "anthropic:claude-opus-5-6",
+        "anthropic:claude-sonnet-5-6",
+        "anthropic:claude-haiku-5-5",
     ),
-    "OPENAI_API_KEY": ("openai:gpt-4o", "openai:gpt-4o-mini"),
-    "GEMINI_API_KEY": ("google-gla:gemini-2.0-flash", "google-gla:gemini-1.5-pro"),
-    "GOOGLE_API_KEY": ("google-gla:gemini-2.0-flash", "google-gla:gemini-1.5-pro"),
+    "OPENAI_API_KEY": ("openai:gpt-6.2-sol", "openai:gpt-6.3-astra", "openai:gpt-6-luna"),
+    "GEMINI_API_KEY": _GOOGLE_MODELS,
+    "GOOGLE_API_KEY": _GOOGLE_MODELS,
     # Local Ollama server: needs no API key, only its OpenAI-compatible base URL
     # (e.g. ``http://localhost:11434/v1``).
     "OLLAMA_BASE_URL": ("ollama:gpt-oss:20b",),
@@ -35,11 +41,11 @@ def _default_model_available(model: str) -> bool:
         elif model.startswith(("gpt", "chatgpt", "o1", "o3", "o4")):
             provider = "openai"
         elif model.startswith("gemini"):
-            provider = "google-gla"
+            provider = "google"
     keys = {
         "anthropic": ("ANTHROPIC_API_KEY",),
         "openai": ("OPENAI_API_KEY",),
-        "google-gla": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+        "google": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
         "ollama": ("OLLAMA_BASE_URL",),
     }.get(provider)
     return keys is None or any(os.environ.get(key) for key in keys)
