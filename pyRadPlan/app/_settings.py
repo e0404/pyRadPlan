@@ -278,7 +278,7 @@ def licenses(name: Optional[str] = None) -> Any:
 # ----------------------------------------------------------------------
 
 SECTION_TITLES = {"general": "General", "xp": "XP (Backend)", "ai": "AI", "gui": "GUI"}
-_NESTED = ("xp", "ai", "gui")
+_NESTED = ("xp", "ai", "gui", "sparse_mkl")
 
 
 def _section_model(section: str) -> tuple[type, Any]:

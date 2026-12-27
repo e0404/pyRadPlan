@@ -339,6 +339,45 @@ class GuiSettings(_PyRadPlanBaseSettings):
     )
 
 
+class SparseMklSettings(_PyRadPlanBaseSettings):
+    """Configuration of the optional oneMKL sparse product path (:mod:`pyRadPlan.core.sparse_mkl`).
+
+    Values are read from environment variables prefixed with ``PYRADPLAN_SPARSE_MKL_``
+    or from the ``.env`` files described in the module docstring. The force-disable
+    switch is ``PYRADPLAN_USE_SPARSE_MKL`` (see :attr:`enabled`).
+
+    Attributes
+    ----------
+    enabled : bool
+        Whether scipy sparse dose products of fluence optimization may use oneMKL
+        (via ``sparse-dot-mkl``, extra ``sparse-mkl``) when it is installed and oneMKL
+        can be loaded. ``False`` forces the default sparse products.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="PYRADPLAN_SPARSE_MKL_",
+        env_file=ENV_FILE,
+        env_file_encoding="utf-8",
+        extra="ignore",
+        validate_assignment=True,
+    )
+
+    enabled: bool = Field(
+        default=True,
+        # The documented switch comes first, so it wins when both variables are set.
+        # PYRADPLAN_SPARSE_MKL_ENABLED is the prefixed name the settings editors write
+        # (see pyRadPlan.app._settings.env_names); "enabled" keeps keyword construction
+        # working. A validation alias replaces the prefixed name, so it is listed here.
+        validation_alias=AliasChoices(
+            "PYRADPLAN_USE_SPARSE_MKL",
+            "PYRADPLAN_SPARSE_MKL_ENABLED",
+            "enabled",
+        ),
+        description="Use oneMKL for scipy sparse dose products when available. "
+        "Set PYRADPLAN_USE_SPARSE_MKL=false to force the default sparse products.",
+    )
+
+
 class PyRadPlanSettings(_PyRadPlanBaseSettings):
     """Top-level pyRadPlan configuration.
 
@@ -394,6 +433,10 @@ class PyRadPlanSettings(_PyRadPlanBaseSettings):
     gui: GuiSettings = Field(
         default_factory=GuiSettings,
         description="GUI sub-configuration (PYRADPLAN_GUI_* variables).",
+    )
+    sparse_mkl: SparseMklSettings = Field(
+        default_factory=SparseMklSettings,
+        description="Optional oneMKL sparse product path (PYRADPLAN_USE_SPARSE_MKL).",
     )
     base_data_path: str = Field(
         default="",

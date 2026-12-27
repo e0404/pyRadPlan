@@ -7,6 +7,7 @@ import numpy as np
 import array_api_compat
 
 from ..core.xp_utils.typing import Array, ArrayNamespace
+from ..core.sparse_mkl import sparse_vecmat
 
 
 import pint
@@ -453,8 +454,10 @@ class FluenceDependentQuantity(RTQuantity, ABC):
             # JAX sparse matrices do not implement __rmatmul__
             product = (matrix.T @ d_quantity.T).T
         else:
-            # Called on the matrix so scipy accepts array_api_strict operands
-            product = matrix.__rmatmul__(d_quantity)
+            # Called on the matrix so scipy accepts array_api_strict operands.
+            # sparse_vecmat uses oneMKL for scipy sparse matrices on numpy arrays when
+            # available and otherwise is exactly matrix.__rmatmul__(d_quantity).
+            product = sparse_vecmat(d_quantity, matrix)
         return self.array_backend.asarray(product, copy=False)
 
     @abstractmethod
