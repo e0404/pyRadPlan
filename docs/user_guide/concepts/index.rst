@@ -14,6 +14,7 @@ in :ref:`quickstart`.
     plan
     biological_models
     biological_base_data
+    photon_beam_model
     patient_data
     voxelplan
     steering

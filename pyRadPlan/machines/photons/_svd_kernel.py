@@ -1,4 +1,5 @@
 import warnings
+from collections.abc import Mapping
 from typing import Any
 from typing_extensions import Self
 import numpy as np
@@ -69,6 +70,39 @@ class PhotonSVDKernel(PyRadPlanBaseModel):
     )
 
     primary_fluence: NDArray[Shape["1-*,2"], np.float64] = Field(description="Primary fluence")
+
+    @classmethod
+    def from_matrad(cls, data: Mapping[str, Any]) -> Self:
+        """
+        Create a kernel from the kernel fields of matRad's photon ``machine.data``.
+
+        matRad stores the lateral kernels as struct ``kernel`` with the fields ``SSD`` and
+        ``kernel1``, ``kernel2``, ..., which become ``kernel_ssds`` and ``kernel_data``.
+
+        Parameters
+        ----------
+        data : mapping
+            Kernel fields, including ``energy``; it is not changed.
+
+        Returns
+        -------
+        PhotonSVDKernel
+        """
+        data = dict(data)
+        if "kernel" in data and "kernel_data" not in data:
+            try:
+                kernel = dict(data.pop("kernel"))
+                data["kernel_ssds"] = np.asarray(kernel.pop("SSD"), dtype=np.float64)
+                components = [
+                    np.asarray(kernel.pop(f"kernel{i}"), dtype=np.float64)
+                    for i in range(1, len(kernel) + 1)
+                ]
+                data["kernel_data"] = np.ascontiguousarray(
+                    np.moveaxis(np.asarray(components), 0, 1)
+                )
+            except Exception as exc:
+                raise ValueError("Could not parse matRad kernel data") from exc
+        return cls.model_validate(data)
 
     @computed_field(return_type=int)
     @property

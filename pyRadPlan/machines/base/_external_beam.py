@@ -34,6 +34,7 @@ class ExternalBeamMachine(Machine):
         if isinstance(data, dict):
             if "meta" in data and "data" in data:
                 # looks like we loaded a matRad machine from a mat file
+                data = dict(data)  # parsing must not change the caller's dictionary
 
                 # assign meta fields to base dict
                 for key, value in data["meta"].items():
@@ -54,6 +55,8 @@ class ExternalBeamMachine(Machine):
 
                 # prepare data structure for validation
                 tabulated_energy_data = data.pop("data")
+                if isinstance(tabulated_energy_data, dict):
+                    tabulated_energy_data = dict(tabulated_energy_data)
 
                 # Lets make sure that np.arrays are converted to lists
                 # Might happen when using scipy.io.savemat for the machine file.
