@@ -4,6 +4,12 @@ import { UI_MODES, type UiMode } from "../../store/uiMode";
 
 export type SettingsValues = Record<string, unknown>;
 
+/** The values without those of read-only fields, which the backend refuses to set. */
+export function editableValues(section: SettingsSection, values: SettingsValues): SettingsValues {
+  const locked = new Set(section.form.fields.filter((f) => f.editable === false).map((f) => f.name));
+  return Object.fromEntries(Object.entries(values).filter(([name]) => !locked.has(name)));
+}
+
 /** Qt tab order of the Preferences dialog. */
 export const SECTION_ORDER: SettingsSectionId[] = ["general", "xp", "ai", "gui"];
 

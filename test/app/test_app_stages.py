@@ -17,6 +17,7 @@ from pyRadPlan.app._stages import (
     tissue_signature,
 )
 from pyRadPlan.app._workspace import WORKSPACE_KEYS
+from pyRadPlan.core import ProgressLevel
 
 
 class Tracked:
@@ -372,6 +373,8 @@ def test_nested_fraction_and_detail():
     assert nested_fraction([outer, inner]) == pytest.approx(0.75)
     assert nested_fraction([level(name="Load", current=3, total=None, fraction=None)]) is None
     assert progress_detail([outer, inner]) == "Beam 1/2 · Ray 50/100"
+    assert progress_detail([ProgressLevel("Got", 12_400_000, 66_100_000, "B")]) == "Got 12/66 MB"
+    assert progress_detail([ProgressLevel("Got", 12_400_000, None, "B")]) == "Got 12 MB"
 
 
 #: What each product is computed from; ``"tissue"`` is the structures' tissue properties.

@@ -7,12 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Example datasets that are downloaded on demand: Load Example Case… (GUI and web version) shows each dataset as a group of its own, with description, license, citation and size, and downloads the chosen case when it is first loaded. In scripts, `pyRadPlan.datasets.download_case("CORT/PROSTATE")` downloads a case and returns the file for `load_patient`. Each file is checked against its SHA-256 and kept in `~/.pyradplan/datasets/<dataset>/<version>`. The web version downloads the cases in the browser, directly from HuggingFace, and keeps them until the page is closed
+- Base Data → Example Datasets… (GUI and web version) lists the datasets, shows which cases are on this computer, and downloads or removes single cases or a whole dataset, with a progress bar. Loading such a case shows the progress of its download as well
+- The CORT dataset (https://huggingface.co/datasets/DKFZ-RadOpt/CORT) as the first of them: its TG-119, prostate, liver and head and neck cases on the original CT grid (`CORT/PROSTATE`) and on matRad's coarser grid (`CORT/PROSTATE_LOWRES`)
+- `pyRadPlan.datasets` describes the datasets (`ExampleDataset`, `ExampleCase`) and downloads them from HuggingFace or a web server (`HuggingFaceSource`, `WebSource`). `docs/development/example_datasets.md` explains how to contribute a dataset
+- Settings > AI (GUI and web version) explains each setting in a tooltip. "Offline mode" (`settings.ai.modelhub_offline`) also stops the download of example datasets, and can be changed in the web version too
+
 ### Changed
 
 - ipax 0.14 is supported (`ipax>=0.13.0,<0.15`), and the web version uses it. It refuses invalid solver options, e.g. a misspelled `hessian`, which were ignored before
 
 ### Fixed
 
+- Web version: Preferences can be applied again on tabs with locked settings, e.g. to change "Result grid". The dialog also sent the locked ones, which the backend refused
+- DICOM CTs with unevenly spaced slices are interpolated to evenly spaced ones on import, and structures and doses follow. Before, the slices were placed at their mean spacing, which shifted anatomy (by up to 2 cm in a head and neck CT) and put contours on the wrong slices
+- matRad can optimize with the objectives of `.mat` files exported by pyRadPlan: their parameters are written as a cell array, not as a numeric array
+- `.mat` files exported by pyRadPlan and saved again in MATLAB can be loaded: MATLAB stores integer-valued vectors such as the image direction as integers, which raised a `TypeError`
 - ipax solver reports the correct `num_iter` with ipax 0.14 as well, whose `n_iter` no longer counts the starting point
 
 ## [0.11.0] - 2026-12-26

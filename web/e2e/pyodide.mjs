@@ -644,7 +644,11 @@ try {
     await tid("preferences-dialog").waitFor();
     await tid("preferences-tab-xp").click();
     await shot("preferences-xp", tid("preferences-dialog"));
-    await tid("preferences-cancel").click();
+    await tid("preferences-tab-ai").click();
+    await tid("settings-ai-modelhub_offline").click();
+    await tid("preferences-ok").click();
+    await tid("preferences-dialog").waitFor({ state: "detached" });
+    expect(true, "Offline mode can be switched on next to locked settings");
     await clickItem("help", "licenses");
     await tid("licenses-dialog").waitFor();
     await tid("license-row-numpy").waitFor({ timeout: 60000 });

@@ -22,6 +22,7 @@ import type {
   BaseDataKind,
   BaseDataList,
   BaseDataRow,
+  ExampleDataset,
   ExportChoice,
   ExportDose,
   ExportKind,
@@ -30,6 +31,7 @@ import type {
   ExportPart,
   LicenseDetail,
   LicenseRow,
+  ProvidedPhantom,
   SettingsSection,
   SettingsSectionId,
 } from "../protocol/io";
@@ -60,6 +62,7 @@ export const BROWSER_REASONS = {
   image_file_io: "Image files need SimpleITK file IO, which the browser runtime does not provide.",
   dicom_import: "DICOM import needs pydicom, which is not installed.",
   ai: "The AI features need pydantic_ai, which is not installed in the browser runtime.",
+  ai_models: "AI models cannot run in the browser version",
   ipopt: "IPOPT (ipyopt) is not available in the browser runtime.",
   gpu: "The browser runtime has no GPU array backend.",
   numba: "numba is not available in the browser runtime.",
@@ -271,7 +274,7 @@ const logCounters = new Map<string, number>();
  * Number a `log` event, keep it for `session.history` and drop it below the session's level.
  * Other events pass through.
  */
-export function recordLogEvent<E extends { event: string; session?: string }>(event: E): E | null {
+export function recordLogEvent<E extends { event: string; session?: string | null }>(event: E): E | null {
   if (event.event !== "log" || !event.session) return event;
   const e = event as unknown as { session: string; level: LogLevel; message: string; logger?: string; seq?: number };
   const floor = LEVEL_ORDER[logLevels.get(e.session) ?? "info"];
@@ -288,6 +291,9 @@ export function recordLogEvent<E extends { event: string; session?: string }>(ev
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
+
+const OFFLINE_BLOCKED = "Offline mode is enabled in the AI settings, so nothing is downloaded.";
+const OFFLINE_NOTE = "Offline mode is enabled in the AI settings: example cases that must be downloaded first are not listed.";
 
 interface MockSettingsSection {
   id: SettingsSectionId;
@@ -372,11 +378,46 @@ function settingsSections(runtime: MockRuntime): MockSettingsSection[] {
       id: "ai",
       title: "AI",
       fields: [
-        { name: "agents_model", label: "Agents model", type: "str", default: "anthropic:claude-sonnet-5-6", ...locked(BROWSER_REASONS.ai) },
-        { name: "agents_display_usage", label: "Agents display usage", type: "bool", default: true, ...locked(BROWSER_REASONS.ai) },
-        { name: "modelhub_hf_org", label: "Modelhub hf org", type: "str", default: "DKFZ-RadOpt", ...locked(BROWSER_REASONS.ai) },
-        { name: "modelhub_offline", label: "Modelhub offline", type: "bool", default: false, ...locked(BROWSER_REASONS.ai) },
-        { name: "modelhub_device", label: "Modelhub device", type: "str", default: "cpu", ...locked(BROWSER_REASONS.ai) },
+        {
+          name: "agents_model",
+          label: "Agents model",
+          type: "str",
+          default: "anthropic:claude-sonnet-5-6",
+          description: "Language model the planning agents query, as '<provider>:<model>', e.g. 'openai:gpt-6-luna'. Needs the API key of the provider in the environment.",
+          ...locked(BROWSER_REASONS.ai),
+        },
+        {
+          name: "agents_display_usage",
+          label: "Agents display usage",
+          type: "bool",
+          default: true,
+          description: "Write the tokens an agent used and their estimated cost to the log.",
+          ...locked(BROWSER_REASONS.ai),
+        },
+        {
+          name: "modelhub_hf_org",
+          label: "Modelhub hf org",
+          type: "str",
+          default: "DKFZ-RadOpt",
+          description: "HuggingFace organization whose AI models are offered, and in which a model given by its name only is looked up.",
+          ...locked(BROWSER_REASONS.ai_models),
+        },
+        {
+          name: "modelhub_offline",
+          label: "Offline mode",
+          type: "bool",
+          default: false,
+          description:
+            "Download nothing from HuggingFace or other sources: neither AI models nor the cases of the example datasets. What was downloaded before can still be used.",
+        },
+        {
+          name: "modelhub_device",
+          label: "Modelhub device",
+          type: "str",
+          default: "cpu",
+          description: "Device AI models run on, e.g. 'cpu' or 'cuda'.",
+          ...locked(BROWSER_REASONS.ai_models),
+        },
       ],
       values: { agents_model: "anthropic:claude-sonnet-5-6", agents_display_usage: true, modelhub_hf_org: "DKFZ-RadOpt", modelhub_offline: false, modelhub_device: "cpu" },
     },
@@ -464,6 +505,35 @@ function initialBaseData(): Record<BaseDataKind, BaseDataRow[]> {
       removable: false,
     })),
   };
+}
+
+function initialDatasets(): ExampleDataset[] {
+  const folder = `${USER_ROOT}/datasets/CORT/v1.0`;
+  const citation = "D. Craft et al. GigaScience 3, 37 (2014). https://doi.org/10.1186/2047-217X-3-37";
+  const example = (label: string, size: number, license = "CC0-1.0") => ({
+    name: `CORT/${label}`,
+    label,
+    description: `${label} of the mock dataset`,
+    license,
+    citation,
+    size,
+    downloaded: false,
+    path: `${folder}/mat/${label}.mat`,
+  });
+  return [
+    {
+      name: "CORT",
+      description: "Four cases of the CORT dataset",
+      license: "CC0-1.0",
+      citation,
+      homepage: "https://huggingface.co/datasets/DKFZ-RadOpt/CORT",
+      source: "HuggingFace",
+      version: "v1.0",
+      folder,
+      blocked: null,
+      cases: [example("TG119", 25619302, "CC-BY-4.0"), example("LIVER", 66137680), example("PROSTATE", 31268716)],
+    },
+  ];
 }
 
 function folders(kind: BaseDataKind): BaseDataFolder[] {
@@ -759,7 +829,7 @@ function stem(filename: string): string {
 }
 
 function formSchema(section: MockSettingsSection, values: Record<string, unknown>): FormSchema {
-  return { id: `settings:${section.id}`, title: `${section.title} settings`, fields: section.fields, values: { ...values }, explicit: [], notes: section.notes ?? [] };
+  return { id: `settings:${section.id}`, title: `${section.title} settings`, fields: section.fields, values: { ...values }, explicit: Object.keys(values), notes: section.notes ?? [] };
 }
 
 const IMAGE_EXTENSIONS = /\.(nii|nii\.gz|nrrd|mha|mhd|dcm)$/i;
@@ -772,6 +842,8 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
   const web = runtime === "pyodide";
   const settings = new Map(settingsSections(runtime).map((s) => [s.id, { ...s.values }]));
   const baseData = initialBaseData();
+  const datasets = initialDatasets();
+  const offline = () => settings.get("ai")?.modelhub_offline === true;
 
   const settingsResult = (): { sections: SettingsSection[] } => ({
     sections: settingsSections(runtime).map((s) => ({
@@ -1015,12 +1087,26 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
       return { state: ctx.publish(s), tag };
     },
 
-    "data.provided_phantoms": () => ({
-      phantoms: [
-        { name: "TG119", source: "bundled", location: "local", path: `${BUNDLED_ROOT}/phantoms/TG119.mat` },
-        { name: "BOXPHANTOM", source: "provided", location: "local", path: "/opt/pyradplan/data/phantoms/BOXPHANTOM.mat" },
-      ],
-    }),
+    "data.provided_phantoms": () => {
+      const phantoms: ProvidedPhantom[] = [
+        { name: "TG119", source: "bundled", location: "local", path: `${BUNDLED_ROOT}/phantoms/TG119.mat`, group: "Shipped with pyRadPlan" },
+        { name: "BOXPHANTOM", source: "provided", location: "local", path: "/opt/pyradplan/data/phantoms/BOXPHANTOM.mat", group: "Provided with this installation" },
+        {
+          name: "CORT/LIVER",
+          source: "dataset",
+          location: "download",
+          path: "https://huggingface.co/datasets/DKFZ-RadOpt/CORT",
+          size: 66137698,
+          group: "CORT",
+          description: "Liver, stereotactic, 1.27 x 1.27 x 2.5 mm",
+          license: "CC0-1.0",
+          citation: "D. Craft et al. GigaScience 3, 37 (2014). https://doi.org/10.1186/2047-217X-3-37",
+          homepage: "https://huggingface.co/datasets/DKFZ-RadOpt/CORT",
+        },
+      ];
+      if (!offline()) return { phantoms, note: null };
+      return { phantoms: phantoms.filter((p) => p.location === "local"), note: OFFLINE_NOTE };
+    },
 
     "base_data.list": (params) => {
       const kind = String(params.kind) as BaseDataKind;
@@ -1090,6 +1176,37 @@ export function createIoHandlers(runtime: MockRuntime = mockRuntime()): MockHand
       rows.splice(rows.indexOf(row), 1);
       baseDataRevision += 1;
       if (ctx.request.session) ctx.publish(ctx.session());
+      return {};
+    },
+
+    "datasets.list": () => ({ datasets: structuredClone(datasets).map((d) => ({ ...d, blocked: offline() ? OFFLINE_BLOCKED : d.blocked })) }),
+
+    "datasets.download": async (params, ctx) => {
+      for (const dataset of datasets) {
+        const found = dataset.cases.find((c) => c.name === params.name);
+        if (!found) continue;
+        if (!found.downloaded && offline()) throw precondition(OFFLINE_BLOCKED, "not_available");
+        const megabytes = (size: number) => (size / 1e6).toFixed(0);
+        for (let step = 1; step <= 10 && !found.downloaded; step++) {
+          await ctx.sleep(150);
+          ctx.emit({
+            event: "progress",
+            session: null,
+            label: `Downloading ${found.name}`,
+            fraction: step / 10,
+            detail: `Downloaded ${megabytes((found.size * step) / 10)}/${megabytes(found.size)} MB`,
+          });
+        }
+        found.downloaded = true;
+        return { ...found };
+      }
+      throw new MethodError("FileNotFoundError", `No example dataset or case named ${String(params.name)}`);
+    },
+
+    "datasets.remove": (params) => {
+      const removed = datasets.flatMap((d) => (d.name === params.name ? d.cases : d.cases.filter((c) => c.name === params.name)));
+      if (!removed.length) throw new MethodError("FileNotFoundError", `No example dataset or case named ${String(params.name)}`);
+      for (const c of removed) c.downloaded = false;
       return {};
     },
 

@@ -12,7 +12,12 @@ from pydicom.encaps import encapsulate
 from pydicom.uid import JPEGLosslessSV1, RLELossless, generate_uid
 
 from pyRadPlan.io.dicom import DicomDecoderMissingError
-from pyRadPlan.io.dicom._pixels import read_dose, read_series, sort_slices
+from pyRadPlan.io.dicom._pixels import (
+    even_slice_positions,
+    read_dose,
+    read_series,
+    sort_slices,
+)
 
 DICOM_DIR = Path(__file__).resolve().parents[1] / "data" / "dicom"
 ANGLE = np.deg2rad(10.0)
@@ -116,13 +121,64 @@ def test_read_rle_compressed_series(series, tmp_path):
     _assert_same(read_series(files), read_series(compressed))
 
 
-def test_uneven_spacing_warns_and_uses_the_mean(tmp_path):
-    files = sort_slices(
-        [str(f) for f in _write_series(tmp_path, z_positions=[0, 2.5, 5, 7.5, 10, 13])]
-    )
-    with pytest.warns(UserWarning, match="Uneven slice spacing"):
+@pytest.mark.parametrize("reverse", [False, True])
+def test_uneven_slices_are_interpolated(tmp_path, reverse):
+    old = np.array([0, 2.5, 5, 10, 15, 20])
+    files = sort_slices([str(f) for f in _write_series(tmp_path, z_positions=old)])
+    slices = np.stack([sitk.GetArrayFromImage(read_series([f]))[0] for f in files])
+    if reverse:
+        files.reverse()
+    with pytest.warns(UserWarning, match="Uneven slice spacing.*to 9 every 2.5 mm"):
         image = read_series(files)
-    assert image.GetSpacing()[2] == pytest.approx(13 / 5)
+
+    assert image.GetSpacing()[2] == pytest.approx(2.5)
+    values = sitk.GetArrayFromImage(image)
+    normal = np.array(DIRECTION[2::3])
+    for k in range(9):
+        # Where a voxel is in space decides its value, whatever the order of the slices
+        z = np.dot(np.array(image.TransformIndexToPhysicalPoint((0, 0, k))), normal) + 7.5
+        upper = max(int(np.searchsorted(old, z - 1e-4)), 1)
+        w = (z - old[upper - 1]) / (old[upper] - old[upper - 1])
+        expected = (1 - w) * slices[upper - 1] + w * slices[upper]
+        np.testing.assert_allclose(values[k], expected, atol=5e-2)
+
+
+@pytest.mark.parametrize(
+    ("positions", "expected"),
+    [
+        ([0, 3, 6, 9], None),
+        ([0, 1.2, 2.5, 3.7, 5.0], None),  # rounded to 0.1 mm
+        ([0, 3], None),
+        ([0, 5, 10, 13, 16, 19, 24, 29], np.arange(1, 29, 3)),
+        ([0, 3, 6, 12, 15, 18], np.arange(0, 19, 3)),  # a slice is missing
+        ([0, 3, 6, 6.5, 9, 12, 15, 18, 21, 24, 27, 30], np.arange(0, 31, 3)),  # an extra one
+        ([0, 3, 3, 6, 9], np.arange(0, 10, 3)),  # a slice twice
+        ([0, 0.1, 0.2, 0.3, 0.5], np.arange(6) / 10),
+    ],
+)
+def test_even_slice_positions(positions, expected):
+    even = even_slice_positions(np.array(positions, dtype=float))
+    if expected is None:
+        assert even is None
+    else:
+        np.testing.assert_allclose(even, expected, atol=1e-6)
+
+
+def test_uneven_dose_frames_are_interpolated(tmp_path):
+    ds = pydicom.dcmread(sorted(DICOM_DIR.glob("RTDose_*.dcm"))[0])
+    frames = ds.pixel_array[:4]
+    ds.PixelData = frames.tobytes()
+    ds.NumberOfFrames = 4
+    ds.GridFrameOffsetVector = [0, 2, 4, 8]
+    path = tmp_path / "dose.dcm"
+    ds.save_as(path)
+    with pytest.warns(UserWarning, match="Uneven dose frame spacing"):
+        dose = read_dose(str(path))
+    assert dose.GetSize()[2] == 5 and dose.GetSpacing()[2] == pytest.approx(2)
+    values = sitk.GetArrayFromImage(dose)
+    scaled = frames * float(ds.DoseGridScaling)
+    np.testing.assert_allclose(values[[0, 1, 2, 4]], scaled, rtol=1e-5)
+    np.testing.assert_allclose(values[3], scaled[2:].mean(axis=0), rtol=1e-5)
 
 
 @pytest.mark.parametrize("path", sorted(DICOM_DIR.glob("RTDose_*.dcm")), ids=lambda p: p.name)

@@ -121,6 +121,15 @@ def reorient_to_lps(image: sitk.Image) -> sitk.Image:
     return _image(array, origin, spacing[order], *(direction * signs)[:, order].T)
 
 
+def slice_offsets(datasets: Sequence[pydicom.Dataset]) -> np.ndarray:
+    """Return the positions of slices along the normal of the first one, relative to it."""
+    if not datasets:
+        return np.zeros(0)
+    _, _, normal = _orientation(datasets[0])
+    start = _position(datasets[0])
+    return np.array([np.dot(normal, _position(ds) - start) for ds in datasets])
+
+
 def pixel_array(ds: pydicom.Dataset, path: Optional[str] = None) -> np.ndarray:
     """Decode the stored pixel values of *ds* (see :func:`check_decodable`)."""
     check_decodable(ds, path)
@@ -163,6 +172,80 @@ def sort_slices(
     return sorted(selected, key=key)
 
 
+def even_slice_positions(positions: np.ndarray) -> Optional[np.ndarray]:
+    """Return evenly spaced positions for unevenly spaced slices, ``None`` for even ones.
+
+    Deviations up to 0.1 mm (at most a tenth of the spacing), e.g. from rounded positions,
+    count as even. The new spacing is the finest one the series uses regularly, and the new
+    positions coincide with the slices of the longest section that has it: a CT with slices
+    every 3 mm around the target and every 5 mm elsewhere gets slices every 3 mm. They stay
+    within the range of the old ones.
+
+    Parameters
+    ----------
+    positions : np.ndarray
+        Increasing slice positions in mm.
+    """
+    positions = np.asarray(positions, dtype=float)
+    if len(positions) < 3:
+        return None
+    even = np.linspace(positions[0], positions[-1], len(positions))
+    tolerance = min(0.1, 0.1 * (even[1] - even[0]))
+    # The margin is for decimal positions, which binary floats do not represent exactly
+    if np.max(np.abs(positions - even)) <= tolerance + 1e-6:
+        return None
+
+    gaps = np.diff(positions)
+    candidates = np.sort(gaps[gaps > tolerance])
+    counts = [np.count_nonzero(np.abs(gaps - gap) <= 0.15 * gap) for gap in candidates]
+    # Regularly: a single odd pair of slices must not set the spacing
+    regular = np.flatnonzero(np.array(counts) >= max(2, 0.1 * len(gaps)))
+    finest = candidates[regular[0] if len(regular) else 0]
+    is_fine = np.abs(gaps - finest) <= 0.15 * finest
+    spacing = round(float(gaps[is_fine].mean()), 6)
+    edges = np.flatnonzero(np.diff(np.concatenate([[False], is_fine, [False]])))
+    starts, stops = edges[::2], edges[1::2]
+    anchor = positions[starts[np.argmax(stops - starts)]]
+    first = np.ceil((positions[0] - anchor) / spacing - 1e-6)
+    last = np.floor((positions[-1] - anchor) / spacing + 1e-6)
+    return anchor + spacing * np.arange(first, last + 1)
+
+
+def _stack_slices(
+    slices: Sequence[np.ndarray], offsets: np.ndarray, what: str
+) -> tuple[np.ndarray, float, float]:
+    """Stack slices at *offsets* along the normal, interpolating uneven ones to even spacing.
+
+    Returns the volume, the offset of its first slice and the signed slice spacing.
+    """
+    extent = offsets[-1] - offsets[0]
+    if extent == 0:
+        raise ValueError(f"All {what}s have the same position.")
+    sign = np.sign(extent)
+    order = np.argsort(sign * offsets, kind="stable")
+    positions = (sign * offsets)[order]
+    new_positions = even_slice_positions(positions)
+    if new_positions is None:
+        return np.stack(slices), offsets[0], extent / (len(slices) - 1)
+
+    gaps = np.diff(positions)
+    distinct = np.concatenate([[True], gaps > 1e-6])
+    order, positions = order[distinct], positions[distinct]
+    spacing = new_positions[1] - new_positions[0]
+    warnings.warn(
+        f"Uneven {what} spacing ({gaps.min():.4g} to {gaps.max():.4g} mm); interpolated the "
+        f"{len(slices)} {what}s to {len(new_positions)} every {spacing:.4g} mm.",
+        stacklevel=3,
+    )
+    volume = np.empty((len(new_positions), *slices[0].shape), dtype=np.float32)
+    upper = np.clip(np.searchsorted(positions, new_positions), 1, len(positions) - 1)
+    weights = (new_positions - positions[upper - 1]) / (positions[upper] - positions[upper - 1])
+    for k, (u, weight) in enumerate(zip(upper, weights)):
+        w = np.float32(min(max(weight, 0.0), 1.0))
+        volume[k] = (1 - w) * slices[order[u - 1]] + w * slices[order[u]]
+    return volume, sign * new_positions[0], sign * spacing
+
+
 def read_series(
     files: Sequence[str], on_slice: Optional[Callable[[int], None]] = None
 ) -> sitk.Image:
@@ -171,7 +254,8 @@ def read_series(
     The slices are stacked in the given order, as SimpleITK's ``ImageSeriesReader`` does with
     ``SetFileNames``. ``RescaleSlope`` / ``RescaleIntercept`` are applied per slice. The slice
     spacing is the distance of the first and last slice along the normal over the number of
-    gaps; uneven spacing gives a warning (SimpleITK warns too).
+    gaps. Unevenly spaced slices are interpolated linearly to even spacing with a warning (see
+    :func:`even_slice_positions`); SimpleITK would misplace them.
     """
     if not files:
         raise ValueError("No slices provided.")
@@ -204,21 +288,14 @@ def read_series(
     sx, sy = _pixel_spacing(first)
     if len(files) > 1:
         offsets = np.array([np.dot(normal, p - positions[0]) for p in positions])
-        dz = offsets[-1] / (len(files) - 1)
-        gaps = np.diff(offsets)
-        if dz == 0:
-            raise ValueError("All slices have the same position.")
-        if np.max(np.abs(gaps - dz)) > 1e-3 * abs(dz) + 1e-4:
-            warnings.warn(
-                f"Uneven slice spacing ({gaps.min():.4g} to {gaps.max():.4g} mm); "
-                f"using the mean {abs(dz):.4g} mm.",
-                stacklevel=2,
-            )
+        volume, start, dz = _stack_slices(slices, offsets, "slice")
+        origin = positions[0] + start * normal
         z = normal if dz > 0 else -normal
         sz = abs(dz)
     else:
+        volume, origin = np.stack(slices), positions[0]
         z, sz = normal, _slice_thickness(first)
-    return _image(np.stack(slices), positions[0], (sx, sy, sz), x, y, z)
+    return _image(volume, origin, (sx, sy, sz), x, y, z)
 
 
 def read_dose(path: str) -> sitk.Image:
@@ -226,7 +303,8 @@ def read_dose(path: str) -> sitk.Image:
 
     The frames lie at ``GridFrameOffsetVector`` along the slice normal, relative to
     ``ImagePositionPatient`` (or as absolute positions when the first offset equals the
-    position along the normal).
+    position along the normal). Unevenly spaced frames are interpolated as in
+    :func:`read_series`.
     """
     ds = pydicom.dcmread(path)
     values = pixel_array(ds, path)
@@ -242,16 +320,8 @@ def read_dose(path: str) -> sitk.Image:
         start = offsets[0]
         if abs(start) > 1e-6 and abs(start - np.dot(normal, origin)) > 1e-3:
             origin = origin + start * normal
-        dz = (offsets[-1] - offsets[0]) / (frames - 1)
-        gaps = np.diff(offsets)
-        if dz == 0:
-            raise ValueError(f"{os.path.basename(path)}: all dose frames have the same offset.")
-        if np.max(np.abs(gaps - dz)) > 1e-3 * abs(dz) + 1e-4:
-            warnings.warn(
-                f"{os.path.basename(path)}: uneven dose frame spacing; using the mean "
-                f"{abs(dz):.4g} mm.",
-                stacklevel=2,
-            )
+        values, shift, dz = _stack_slices(values, offsets - offsets[0], "dose frame")
+        origin = origin + shift * normal
         z, sz = (normal if dz > 0 else -normal), abs(dz)
     else:
         z, sz = normal, _slice_thickness(ds)

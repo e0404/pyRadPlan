@@ -5,6 +5,7 @@ import itertools
 import numpy as np
 import SimpleITK as sitk
 import pytest
+from scipy import io
 
 from pyRadPlan.ct import CT
 from pyRadPlan.cst import StructureSet
@@ -18,6 +19,7 @@ from pyRadPlan.io import (
 )
 from pyRadPlan.io.matlab import MatlabImporter, MatlabExporter
 from pyRadPlan.io.matlab import _matfile as matfile
+from pyRadPlan.optimization.objectives import MaxDVH, SquaredOverdosing
 
 
 def _ct_arrays_close(a: CT, b: CT, atol=1e-6) -> bool:
@@ -334,3 +336,19 @@ def test_matlab_export_puts_a_bare_dose_on_the_ct_grid(tmp_path):
     save_data(dose=dose, file_name=str(out))
     z, y, x = sitk.GetArrayFromImage(dose).shape
     assert matfile.load(out)["resultGUI"]["physicalDose"].shape == (y, x, z)
+
+
+def test_matlab_export_writes_objective_parameters_as_cells(tmp_path, tg119_path):
+    ct, cst = load_patient(tg119_path)
+    cst.vois[0].objectives = [SquaredOverdosing(d_max=25.0), MaxDVH(d=20.0, v_max=30.0)]
+    path = tmp_path / "patient.mat"
+    save_data(ct=ct, cst=cst, file_name=path)
+
+    # matRad reads the parameters with obj.parameters{i}
+    cst_cell = io.loadmat(path, struct_as_record=False)["cst"]
+    parameters = [objective[0, 0].parameters for objective in cst_cell[0, 5].ravel()]
+    assert [p.dtype for p in parameters] == [object, object]
+    assert [[v.item() for v in p.ravel()] for p in parameters] == [[25.0], [20.0, 30.0]]
+
+    objectives = load_patient(path)[1].vois[0].objectives
+    assert [o.parameters for o in objectives] == [[25.0], [20.0, 30.0]]

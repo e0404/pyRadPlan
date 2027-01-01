@@ -424,8 +424,12 @@ def nested_fraction(levels: Iterable[Any]) -> Optional[float]:
 
 
 def progress_detail(levels: Iterable[Any]) -> str:
-    """``"Beam 1/3 · Ray 20/121"`` for the levels of a progress report."""
-    return " · ".join(
-        f"{lvl.name} {lvl.current}/{lvl.total}" if lvl.total else f"{lvl.name} {lvl.current}"
-        for lvl in levels
-    )
+    """``"Beam 1/3 · Ray 20/121"`` for the levels of a progress report, bytes in MB."""
+
+    def describe(level: Any) -> str:
+        counts = [level.current, level.total] if level.total else [level.current]
+        if getattr(level, "unit", "") != "B":
+            return f"{level.name} {'/'.join(str(count) for count in counts)}"
+        return f"{level.name} {'/'.join(f'{count / 1e6:.0f}' for count in counts)} MB"
+
+    return " · ".join(describe(level) for level in levels)

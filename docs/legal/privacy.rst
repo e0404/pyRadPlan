@@ -10,7 +10,7 @@ This policy explains which personal data are processed when you visit the pyRadP
 documentation, use the browser version of pyRadPlan or let the desktop GUI check for updates, as
 required by Articles 13 and 14 of the EU General Data Protection Regulation (GDPR).
 
-*Last updated: 17 December 2026*
+*Last updated: 31 December 2026*
 
 Controller
 ==========
@@ -96,6 +96,14 @@ it needs (numpy, scipy and others) from the jsDelivr content delivery network (c
 jsDelivr receives your IP address, the names of the requested files and the address of the site as
 referrer. Nothing is downloaded from jsDelivr before you have acknowledged the notice.
 
+Example datasets
+----------------
+
+If you load or download a case of an example dataset (for example CORT), or open a link that loads
+one, the app downloads it from Hugging Face, Inc., USA (huggingface.co and its file servers under
+hf.co). Hugging Face receives your IP address and the usual request data, such as the requested file
+and the address of the site. Nothing is downloaded from Hugging Face otherwise.
+
 Your planning data
 ------------------
 
@@ -122,6 +130,7 @@ Further information
 - GitHub privacy statement:
   https://docs.github.com/en/site-policy/privacy-policies/github-privacy-statement
 - jsDelivr privacy policy: https://www.jsdelivr.com/terms/privacy-policy-jsdelivr-net
+- Hugging Face privacy policy: https://huggingface.co/privacy
 
 Update check of the desktop GUI
 ===============================
@@ -143,7 +152,7 @@ in providing the documentation and the browser version (Art. 6 (1) (f) GDPR). St
 information on your device happens only where it is strictly necessary to provide the service you
 requested (§ 25 (2) no. 2 TDDDG).
 
-Read the Docs, Cloudflare and GitHub are based in the USA, so your data may be processed there.
+Read the Docs, Cloudflare, GitHub and Hugging Face are based in the USA, so your data may be processed there.
 Transfers to the USA rely on the EU-U.S. Data Privacy Framework where the recipient is certified
 under it, and otherwise on the standard contractual clauses of the European Commission.
 

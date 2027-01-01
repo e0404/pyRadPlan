@@ -2,7 +2,8 @@
 
 Lists and manages the base data files (machines, RBE tables, stopping power tables)
 shipped with pyRadPlan, added by the user or in shared folders (see
-:mod:`pyRadPlan.core._base_data`). Phantoms are base data too; they are listed in the
+:mod:`pyRadPlan.core._base_data`), and downloads example datasets
+(:mod:`pyRadPlan.gui.menus._datasets`). Phantoms are base data too; they are listed in the
 File menu instead.
 Added files are found by name like the shipped ones, e.g. in the plan editor's machine
 and biological model selections.
@@ -47,6 +48,8 @@ from pyRadPlan.core import (
     shared_base_data_dirs,
     user_base_data_dir,
 )
+
+from ._datasets import DatasetTab
 
 _SOURCE_LABELS = {"bundled": "pyRadPlan", "user": "User", "shared": "Shared"}
 
@@ -324,7 +327,7 @@ class _KindTab(QWidget):
 
 
 class BaseDataDialog(QDialog):
-    """Overview of the available base data, one tab per kind.
+    """Overview of the available base data, one tab per kind, and of the example datasets.
 
     Lists the files shipped with pyRadPlan and those added by the user, and offers
     adding files, removing added ones and opening the user's folder of each kind.
@@ -350,6 +353,8 @@ class BaseDataDialog(QDialog):
             tab.changed.connect(self._on_changed)
             self.kind_tabs[view.kind] = tab
             self.tabs.addTab(tab, view.title)
+        self.dataset_tab = DatasetTab(open_folder_in_browser)
+        self.tabs.addTab(self.dataset_tab, "Example Datasets")
         layout.addWidget(self.tabs, 1)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -388,6 +393,11 @@ class BaseDataMenu(QMenu):
             "and added by you"
         )
         self._act_show.triggered.connect(lambda checked=False: self.show_base_data())
+        self._act_datasets = self.addAction("Example Datasets…")
+        self._act_datasets.setToolTip(
+            "Open patient datasets: see which cases are on this computer and download them"
+        )
+        self._act_datasets.triggered.connect(lambda checked=False: self.show_datasets())
 
         self.addSeparator()
         self._act_add_machine = self.addAction("Add Machine File…")
@@ -421,7 +431,15 @@ class BaseDataMenu(QMenu):
 
     def show_base_data(self) -> BaseDataDialog:
         """Open the base data overview (modal)."""
+        return self._show(BaseDataDialog(self.parentWidget()))
+
+    def show_datasets(self) -> BaseDataDialog:
+        """Open the overview on the example datasets (modal)."""
         dialog = BaseDataDialog(self.parentWidget())
+        dialog.tabs.setCurrentWidget(dialog.dataset_tab)
+        return self._show(dialog)
+
+    def _show(self, dialog: BaseDataDialog) -> BaseDataDialog:
         dialog.base_data_changed.connect(self.base_data_changed)
         dialog.exec()
         return dialog

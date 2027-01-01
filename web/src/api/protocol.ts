@@ -586,7 +586,8 @@ export interface StateEvent {
 
 export interface ProgressEvent {
   event: "progress";
-  session: string;
+  /** `null` for a request without a session (`datasets.download`). */
+  session: string | null;
   label: string;
   fraction: number | null;
   detail?: string | null;

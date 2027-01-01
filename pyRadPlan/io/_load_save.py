@@ -12,6 +12,7 @@ import SimpleITK as sitk
 from pyRadPlan.core import BaseDataFile, get_base_data_kind, list_base_data
 from pyRadPlan.ct import CT
 from pyRadPlan.cst import StructureSet
+from pyRadPlan.datasets import DownloadableCase, available_datasets, downloadable_cases
 from pyRadPlan.result import PlanResult, validate_result
 
 from .base import ANY_OBJECT, BaseExporter
@@ -73,20 +74,44 @@ class ProvidedPhantom:
     Attributes
     ----------
     name : str
-        Name of the phantom, its file name without the ending.
-    path : Traversable or Path
-        Location of the file.
-    source : {"bundled", "provided"}
-        Whether it ships with pyRadPlan or is in a folder of
-        ``pyRadPlan.settings.provided_phantoms_path``.
+        Name to load it by: its file name without the ending, or ``"<dataset>/<case>"``.
+    path : Traversable, Path or str
+        Location of the file, or the web page of the dataset if it must be downloaded first.
+    source : {"bundled", "provided", "dataset"}
+        Whether it ships with pyRadPlan, is in a folder of
+        ``pyRadPlan.settings.provided_phantoms_path`` or belongs to an example dataset
+        (:mod:`pyRadPlan.datasets`).
     location : {"local", "download"}
-        Whether the file is on this computer or must be downloaded first (none yet).
+        Whether the file is on this computer or must be downloaded first.
+    size : int, optional
+        Size of the download in bytes.
+    group : str
+        Heading to list it under: the name of its dataset for those of a dataset.
+    description, license, citation, homepage : str
+        What it is, its license, what to cite and its web page. Empty if unknown.
     """
 
     name: str
     path: Any
-    source: Literal["bundled", "provided"]
+    source: Literal["bundled", "provided", "dataset"]
     location: Literal["local", "download"] = "local"
+    size: Optional[int] = None
+    group: str = ""
+    description: str = ""
+    license: str = ""
+    citation: str = ""
+    homepage: str = ""
+
+    @property
+    def label(self) -> str:
+        """Name within its group, e.g. ``"PROSTATE"`` for ``"CORT/PROSTATE"``."""
+        return self.name.removeprefix(f"{self.group}/")
+
+
+_LOCAL_GROUPS = {
+    "bundled": "Shipped with pyRadPlan",
+    "provided": "Provided with this installation",
+}
 
 
 def provided_phantoms_dirs() -> list[Path]:
@@ -98,14 +123,42 @@ def provided_phantoms_dirs() -> list[Path]:
 
 
 def provided_phantoms() -> list[ProvidedPhantom]:
-    """Return the curated phantoms: those shipped with pyRadPlan, then the provided ones.
+    """Return the curated phantoms: the shipped, the provided and the downloadable ones.
 
     The provided phantoms are the ``.mat`` and ``.npz`` files directly in the folders of
     ``pyRadPlan.settings.provided_phantoms_path`` (``PYRADPLAN_PROVIDED_PHANTOMS_PATH``), each
     folder sorted by name, e.g. the datasets of a standalone installation for teaching. Unlike
     :func:`list_phantoms`, the user's and the shared phantom folders are not included. A file
     named like one listed before it is skipped, whatever its ending.
+
+    The downloadable phantoms are the cases of the example datasets
+    (:func:`pyRadPlan.datasets.available_datasets`). Listing them touches no network:
+    :func:`pyRadPlan.datasets.download_case` downloads a case. With
+    ``pyRadPlan.settings.ai.modelhub_offline`` only those downloaded before are listed.
     """
+    phantoms = _local_provided_phantoms()
+    for case in downloadable_cases():
+        cached = case.cached()
+        dataset = case.dataset
+        phantoms.append(
+            ProvidedPhantom(
+                name=case.name,
+                path=dataset.homepage if cached is None else cached,
+                source="dataset",
+                location="download" if cached is None else "local",
+                size=case.size if cached is None else None,
+                group=dataset.name,
+                description=case.case.description or dataset.description,
+                license=case.license,
+                citation=case.citation,
+                homepage=dataset.homepage,
+            )
+        )
+    return phantoms
+
+
+def _local_provided_phantoms() -> list[ProvidedPhantom]:
+    """Return the phantoms shipped with pyRadPlan and those of the provided folders."""
     endings = get_base_data_kind("phantoms").endings
     phantoms: list[ProvidedPhantom] = []
     seen: set[str] = set()
@@ -114,7 +167,7 @@ def provided_phantoms() -> list[ProvidedPhantom]:
         stem = os.path.splitext(name)[0]
         if stem.casefold() not in seen:
             seen.add(stem.casefold())
-            phantoms.append(ProvidedPhantom(stem, path, source))
+            phantoms.append(ProvidedPhantom(stem, path, source, group=_LOCAL_GROUPS[source]))
 
     for entry in list_base_data("phantoms", source="bundled"):
         add(entry.name, entry.path, "bundled")
@@ -131,18 +184,43 @@ def provided_phantoms() -> list[ProvidedPhantom]:
     return phantoms
 
 
+def find_phantom(name: str) -> Any:
+    """
+    Find a phantom like :func:`phantom_path`, also one that was not downloaded yet.
+
+    Returns
+    -------
+    Traversable or DownloadableCase
+        The phantom file, or the case of an example dataset (its ``download()`` returns the
+        file).
+    """
+    stem, ending = os.path.splitext(name)
+    if ending.lower() not in get_base_data_kind("phantoms").endings:
+        stem = name
+    candidates = [(p.name, p.path) for p in _local_provided_phantoms()]
+    candidates += [(os.path.splitext(e.name)[0], e.path) for e in list_phantoms()]
+    candidates += [(c.name, c) for dataset in available_datasets() for c in dataset.downloadable()]
+    for candidate, found in candidates:
+        if candidate.casefold() == stem.casefold():
+            return found
+    names = ", ".join(dict.fromkeys(candidate for candidate, _ in candidates))
+    raise FileNotFoundError(f"No phantom named {name!r}; available: {names}")
+
+
 def phantom_path(name: str) -> Any:
     """
     Resolve a phantom by name (see :func:`provided_phantoms` and :func:`list_phantoms`).
 
     The phantoms shipped with pyRadPlan come first, then the provided ones, then those of the
-    user's and the shared phantom folders.
+    user's and the shared phantom folders, then the cases of the example datasets that were
+    downloaded before. Nothing is downloaded: :func:`pyRadPlan.datasets.download_case` does that.
 
     Parameters
     ----------
     name : str
         Phantom name, case-insensitive, with or without its file ending
-        (``"TG119"``, ``"tg119.mat"``).
+        (``"TG119"``, ``"tg119.mat"``). A case of an example dataset is named by both
+        (``"CORT/PROSTATE"``).
 
     Returns
     -------
@@ -153,18 +231,17 @@ def phantom_path(name: str) -> Any:
     Raises
     ------
     FileNotFoundError
-        If no phantom has that name.
+        If no phantom has that name or it was not downloaded yet.
     """
-    stem, ending = os.path.splitext(name)
-    if ending.lower() not in get_base_data_kind("phantoms").endings:
-        stem = name
-    candidates = [(p.name, p.path) for p in provided_phantoms()]
-    candidates += [(os.path.splitext(e.name)[0], e.path) for e in list_phantoms()]
-    for candidate, path in candidates:
-        if candidate.casefold() == stem.casefold():
-            return path
-    names = ", ".join(dict.fromkeys(candidate for candidate, _ in candidates))
-    raise FileNotFoundError(f"No phantom named {name!r}; available: {names}")
+    found = find_phantom(name)
+    if not isinstance(found, DownloadableCase):
+        return found
+    if found.cached() is None:
+        raise FileNotFoundError(
+            f"{found.name!r} was not downloaded yet. Download it with "
+            f"pyRadPlan.datasets.download_case({found.name!r})."
+        )
+    return found.download()  # only checks the file
 
 
 def load_tg119() -> tuple[CT, StructureSet]:

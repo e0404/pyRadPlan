@@ -152,7 +152,8 @@ class AiSettings(_PyRadPlanBaseSettings):
         HuggingFace cache location (or ``HF_HOME``).
     modelhub_offline : bool
         Force offline mode (``local_files_only``). When ``True``, no network
-        access is attempted and only cached / local files are used.
+        access is attempted and only cached / local files are used. Also applies to
+        the example datasets (:mod:`pyRadPlan.datasets`).
     modelhub_trust_remote_code : bool
         Trust the code of every model pyRadPlan downloads: loading one executes the
         ``model.py`` and ``preprocessor.py`` shipped with it, arbitrary Python from
@@ -190,22 +191,49 @@ class AiSettings(_PyRadPlanBaseSettings):
     # the names these settings shipped under up to 0.4.1.
     agents_model: str = Field(
         default="anthropic:claude-sonnet-5-6",
+        description="Language model the planning agents query, as '<provider>:<model>', e.g. "
+        "'openai:gpt-6-luna'. Needs the API key of the provider in the environment.",
         validation_alias=AliasChoices("PYRADPLAN_AI_AGENTS_MODEL", "PYRADPLAN_AI_MODEL"),
     )
     agents_display_usage: bool = Field(
         default=True,
+        description="Write the tokens an agent used and their estimated cost to the log.",
         validation_alias=AliasChoices(
             "PYRADPLAN_AI_AGENTS_DISPLAY_USAGE",
             "PYRADPLAN_AI_DISPLAY_USAGE",
         ),
     )
 
-    modelhub_hf_org: str = "DKFZ-RadOpt"
-    modelhub_local_models_dir: Optional[Path] = Field(default_factory=_default_ai_models_dir)
-    modelhub_cache_dir: Optional[Path] = None
-    modelhub_offline: bool = False
-    modelhub_trust_remote_code: bool = False
-    modelhub_device: str = "cpu"
+    modelhub_hf_org: str = Field(
+        default="DKFZ-RadOpt",
+        description="HuggingFace organization whose AI models are offered, and in which a model "
+        "given by its name only is looked up.",
+    )
+    modelhub_local_models_dir: Optional[Path] = Field(
+        default_factory=_default_ai_models_dir,
+        description="Folder AI models are downloaded to and loaded from, as "
+        "<organization>/<model>. Empty: only the HuggingFace cache is used.",
+    )
+    modelhub_cache_dir: Optional[Path] = Field(
+        default=None,
+        description="Folder of the HuggingFace cache. Empty: the default of HuggingFace.",
+    )
+    modelhub_offline: bool = Field(
+        default=False,
+        title="Offline mode",
+        description="Download nothing from HuggingFace or other sources: neither AI models nor "
+        "the cases of the example datasets. What was downloaded before can still be used.",
+    )
+    modelhub_trust_remote_code: bool = Field(
+        default=False,
+        description="Trust the Python code of every AI model that is downloaded. Such code can "
+        "do anything on this computer. If disabled, a downloaded model is refused until it is "
+        "trusted with pyRadPlan.ai.modelhub.trust_model.",
+    )
+    modelhub_device: str = Field(
+        default="cpu",
+        description="Device AI models run on, e.g. 'cpu' or 'cuda'.",
+    )
 
     @field_validator("modelhub_local_models_dir", "modelhub_cache_dir", mode="before")
     @classmethod

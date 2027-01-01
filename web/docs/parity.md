@@ -203,6 +203,7 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | Add Machine File… (validate, name, clash dialogs, copy as `<mode>_<name>.mat`) | `_base_data.py:406-410,120-211` | verified on Pyodide | impl (`dry_run` for the name/clash dialog) | `base_data.add {kind:"machines"}` |
 | Add RBE Table… | `_base_data.py:411-415,213-231` | done (mock e2e) | impl | `base_data.add {kind:"rbe_tables"}` |
 | Open Data Folder | `_base_data.py:418-422` | stub (as Qt; reason from the real capabilities) | stub: no host file browser | – |
+| Example Datasets… → tab Example Datasets: datasets and cases with size and status, license and citation; Download, Download all (progress bar per case, Stop), Remove | `_datasets.py` | done | impl; the browser backend downloads in parts with synchronous requests of the worker and keeps the files until the page is closed | `datasets.list`, `datasets.download`, `datasets.remove` |
 | `base_data_changed` → plan widget refreshes machines | `_main_win.py:189` | done (mock e2e) | impl (refetch `plan.options` after add/remove) | `plan.options` |
 
 ## Settings menu (`menus/_settings.py`, `pyRadPlan/_settings.py`)
@@ -210,7 +211,7 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | Element | Qt | Web | Target | Methods |
 |---|---|---|---|---|
 | XP (Backend)… (prefer_gpu, preferred_cpu/gpu_array_backend, jit_backends) | `_settings.py:226-230`, `pyRadPlan/_settings.py:249-270` | stub (as Qt; reason from the real capabilities) | stub: numpy only, no GPU, no numba in Pyodide (show values read-only) | `app.settings` |
-| AI… (agents_model, display usage, modelhub_*) | `pyRadPlan/_settings.py:184-201` | stub (as Qt; reason from the real capabilities) | stub: AI not installed | `app.settings` |
+| AI… (agents_model, display usage, modelhub_*) | `pyRadPlan/_settings.py:184-201` | stub (as Qt; reason from the real capabilities), Offline mode works | Offline mode works, as it also covers the example datasets; else stub: AI not installed | `app.settings` |
 | GUI… (ui_mode) | `pyRadPlan/_settings.py:273-317` | verified on Pyodide | impl (frontend-held; same descriptor form) | `app.settings` |
 | Preferences… (tabs General / XP / AI / GUI; OK applies, red validation status) | `_settings.py:232-233,169-207` | verified on Pyodide | impl: General `base_data_path` stub (host paths), others as above | `app.settings`, `app.settings_set` |
 | Preferences… General `result_grid` (dose_grid / ct_grid / both; saved to the per-user `.env`, locked when set by an environment variable; help text below the form explains the three modes) | `_settings.py` (`_GENERAL_HELP`, `PERSISTED["general"]`) | done (mock e2e; the form schema comes from the app layer, which the Python tests cover) | impl: done. The app-layer form of the `general` section carries `notes`: `GENERAL_HELP` (the text of `_GENERAL_HELP`, a test compares the two) and, for a locked persisted setting, "<label> cannot be changed here: <reason>."; the dialog shows them below the form (`preferences-note`), the field is read-only with the reason as in Qt | `app.settings` (`form.notes`), `app.settings_set` |

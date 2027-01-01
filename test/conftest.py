@@ -24,6 +24,16 @@ settings.ai.modelhub_offline = True
 collect_ignore_glob = [] if importlib.util.find_spec("PySide6") is not None else ["gui/**/*.py"]
 
 
+@pytest.fixture(autouse=True)
+def _no_downloadable_cases():
+    """List no downloadable example cases, which depend on what the developer downloaded."""
+    # Not the monkeypatch fixture: requested here, it would be undone after the fixtures of the
+    # test modules instead of before them.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("pyRadPlan.datasets._registry._DATASETS", {})
+        yield
+
+
 def pytest_sessionfinish(session, exitstatus):
     session.config._pyradplan_exitstatus = int(exitstatus)
 
@@ -36,7 +46,9 @@ def pytest_sessionfinish(session, exitstatus):
 # On Windows, os._exit still runs the DLLs' detach handlers (ExitProcess), in which PySide6
 # faults with the QApplication alive; deleting the application first occasionally hangs instead.
 # TerminateProcess runs neither.
-@pytest.hookimpl(trylast=True)
+#
+# Runs first, as pytest's own hook collects the garbage, which faults in the same way.
+@pytest.hookimpl(tryfirst=True)
 def pytest_unconfigure(config):
     qt_widgets = sys.modules.get("PySide6.QtWidgets")
     if qt_widgets is None or qt_widgets.QApplication.instance() is None:

@@ -132,6 +132,18 @@
   flex: 1;
 }
 
+.phantom-details {
+  max-width: 460px;
+  margin-top: 8px;
+  color: var(--text-dim);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.phantom-details p {
+  margin: 4px 0;
+}
+
 .check-list {
   display: flex;
   flex-direction: column;
@@ -291,6 +303,29 @@ input.indented {
   font-size: 11px;
   user-select: text;
   word-break: break-all;
+}
+
+.base-data-table .dataset-row td:first-child {
+  font-weight: bold;
+}
+
+.base-data-table .case-row td:first-child {
+  padding-left: 18px;
+}
+
+/* The descriptions are long: cut them (the tooltip has all) so that size and status stay in view */
+.base-data-table .dataset-row td:nth-child(2),
+.base-data-table .case-row td:nth-child(2) {
+  max-width: 0;
+  width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kind-tab .phantom-details {
+  max-width: none;
+  margin-top: 0;
 }
 
 .base-data-table {

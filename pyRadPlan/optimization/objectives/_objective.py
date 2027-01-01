@@ -367,9 +367,13 @@ class Objective(PyRadPlanBaseModel):
             for name, value in zip(self.parameter_names, self.parameters)
         ]
 
+        # matRad indexes the parameters as a cell array, which savemat makes of object arrays only
+        cell = np.empty(len(parameters), dtype=object)
+        cell[:] = parameters
+
         return {
             "className": class_name,
-            "parameters": parameters,
+            "parameters": cell,
             "penalty": self.priority,
             "robustness": matrad_robustness,
         }
@@ -437,6 +441,8 @@ class Objective(PyRadPlanBaseModel):
             # original ``parameters`` list would mutate the caller's input and break
             # a second validation of the same objective definition.
             params = data.get("parameters", [])
+            if isinstance(params, np.ndarray) and params.dtype == object and params.ndim == 1:
+                params = params.tolist()  # a cell array as written by to_matrad
             if isinstance(params, list):
                 params = list(params)
             else:

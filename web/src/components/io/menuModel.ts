@@ -247,6 +247,10 @@ export function buildMenus(input: MenuInput): MenuDefinition[] {
       item("show_base_data", "Show Available Base Data…", "showBaseData", {
         tooltip: "Machines, RBE tables and stopping power tables shipped with pyRadPlan and added by you",
       }),
+      item("show_datasets", "Example Datasets…", "showDatasets", {
+        enabled: hasMethod(info, "datasets.list"),
+        tooltip: "Open patient datasets: see which cases are on this computer and download them",
+      }),
       sep("sep-add"),
       item("add_machine", "Add Machine File…", "addMachine", {
         tooltip: persistence.available

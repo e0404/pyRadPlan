@@ -158,6 +158,7 @@ export function MenuBar() {
     toggleLog: () => useApp.setState({ showLogPanel: !showLog }),
     toggleDark: () => setDarkMode(!dark),
     showBaseData: () => void openBaseDataDialog(),
+    showDatasets: () => void openBaseDataDialog("datasets"),
     addMachine: () => void chooseAndAddBaseData("machines"),
     addRbe: () => void chooseAndAddBaseData("rbe_tables"),
     settings: (section) => void openPreferences((section as SettingsSectionId | undefined) ?? null),

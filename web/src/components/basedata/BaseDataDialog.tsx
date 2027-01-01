@@ -6,6 +6,7 @@ import { addBaseDataFile, pickFile, removeBaseDataFile } from "../../store/ioAct
 import { useIo } from "../../store/ioStore";
 import { showDialog } from "../../store/dialogStore";
 import { ModalDialog } from "../forms/ModalDialog";
+import { DatasetTab } from "./DatasetTab";
 
 type ListedKind = Exclude<BaseDataKind, "phantoms">;
 
@@ -129,9 +130,14 @@ function KindTab(props: { view: KindView; listing: BaseDataList | null; onChange
   );
 }
 
-/** Qt `BaseDataDialog`: tabs for machines, RBE tables and stopping power tables. */
-export function BaseDataDialog(props: { onClose: () => void; isTop?: () => boolean }) {
-  const [tab, setTab] = useState<ListedKind>("machines");
+export type BaseDataTab = ListedKind | "datasets";
+
+/** Qt `BaseDataDialog`: tabs for machines, RBE tables, stopping power tables and the example datasets. */
+export function BaseDataDialog(props: { onClose: () => void; isTop?: () => boolean; initialTab?: BaseDataTab }) {
+  const [tab, setTab] = useState<BaseDataTab>(props.initialTab ?? "machines");
+  const info = useApp((s) => s.info);
+  const hasDatasets = !info?.methods || info.methods.includes("datasets.list");
+  const tabs: { kind: BaseDataTab; title: string }[] = [...VIEWS, ...(hasDatasets ? [{ kind: "datasets" as const, title: "Example Datasets" }] : [])];
   const [listings, setListings] = useState<Partial<Record<ListedKind, BaseDataList>>>({});
   const [error, setError] = useState<string | null>(null);
   const version = useIo((s) => s.baseDataVersion);
@@ -156,7 +162,7 @@ export function BaseDataDialog(props: { onClose: () => void; isTop?: () => boole
       title="Base Data"
       testId="base-data-dialog"
       width={760}
-      height={460}
+      height={560}
       onClose={props.onClose}
       isTop={props.isTop}
       buttons={
@@ -166,7 +172,7 @@ export function BaseDataDialog(props: { onClose: () => void; isTop?: () => boole
       }
     >
       <div className="tabs" role="tablist">
-        {VIEWS.map((v) => (
+        {tabs.map((v) => (
           <button key={v.kind} role="tab" aria-selected={tab === v.kind} className={`tab ${tab === v.kind ? "active" : ""}`} onClick={() => setTab(v.kind)} data-testid={`base-data-tab-btn-${v.kind}`}>
             {v.title}
           </button>
@@ -174,12 +180,12 @@ export function BaseDataDialog(props: { onClose: () => void; isTop?: () => boole
       </div>
       <div className="tab-panel">
         {error && <div className="form-error">{error}</div>}
-        <KindTab key={view.kind} view={view} listing={listings[view.kind] ?? null} onChanged={() => void load()} />
+        {tab === "datasets" ? <DatasetTab /> : <KindTab key={view.kind} view={view} listing={listings[view.kind] ?? null} onChanged={() => void load()} />}
       </div>
     </ModalDialog>
   );
 }
 
-export function openBaseDataDialog(): Promise<void> {
-  return showDialog<void>(({ close, isTop }) => <BaseDataDialog onClose={() => close()} isTop={isTop} />);
+export function openBaseDataDialog(initialTab?: BaseDataTab): Promise<void> {
+  return showDialog<void>(({ close, isTop }) => <BaseDataDialog onClose={() => close()} isTop={isTop} initialTab={initialTab} />);
 }

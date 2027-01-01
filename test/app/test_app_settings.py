@@ -198,6 +198,19 @@ def test_settings_locked_without_host_paths(client, restore_settings, monkeypatc
     assert restore_settings.base_data_path != "/somewhere"
 
 
+@pytest.mark.parametrize("pyodide", [False, True])
+def test_ai_settings_are_explained_and_offline_mode_is_never_locked(client, monkeypatch, pyodide):
+    monkeypatch.setattr(app_settings, "running_in_pyodide", lambda: pyodide)
+    monkeypatch.setattr(app_settings, "module_missing", lambda *names: "missing")
+    result = client.ok("app.settings", session=False)["result"]
+    fields = {f["name"]: f for f in _section(result, "ai")["form"]["fields"]}
+    assert all(field.get("description") for field in fields.values())
+    assert fields["modelhub_offline"]["label"] == "Offline mode"
+    locked = {name for name, field in fields.items() if field.get("editable") is False}
+    agents = {name for name in fields if name.startswith("agents_")}
+    assert locked == (set(fields) - {"modelhub_offline"} if pyodide else agents)
+
+
 def test_session_log_level(client):
     assert client.ok("session.log_level", {"level": "debug"})["result"] == {"level": "debug"}
     assert client.manager.get(client.session).log_level == logging.DEBUG

@@ -249,7 +249,7 @@ class ConfigFormWidget(QWidget):
         meta = field_constraints(info).get("param_meta")
         if meta is not None and meta.label:
             return meta.label
-        return f"{field_label(name)}:"
+        return f"{field_label(name, title=info.title)}:"
 
     def _create_editor(self, name: str, info) -> Optional[QWidget]:
         constraints = field_constraints(info)

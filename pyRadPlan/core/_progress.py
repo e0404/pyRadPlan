@@ -81,6 +81,8 @@ class ProgressLevel:
     name: str
     current: int
     total: Optional[int]
+    #: What is counted, as for ``tqdm``: ``"B"`` for bytes, which a GUI shows in MB.
+    unit: str = ""
 
     @property
     def fraction(self) -> Optional[float]:
@@ -235,11 +237,12 @@ def checkpoint() -> bool:
 class _ActiveLevel:
     """Mutable bookkeeping for a level currently on the stack."""
 
-    __slots__ = ("name", "total", "current")
+    __slots__ = ("name", "total", "current", "unit")
 
-    def __init__(self, name: str, total: Optional[int]) -> None:
+    def __init__(self, name: str, total: Optional[int], unit: str = "") -> None:
         self.name = name
         self.total = total
+        self.unit = unit
         self.current = 0
 
 
@@ -374,7 +377,7 @@ class ProgressReporter:
         :attr:`console_progress` on) a ``tqdm`` bar follows the handle, as :meth:`track`
         shows one for the items it iterates.
         """
-        level = _ActiveLevel(name, total)
+        level = _ActiveLevel(name, total, tqdm_kwargs.get("unit", ""))
         bar = self._console_bar(name, total, **tqdm_kwargs) if console else None
         self._progress_stack.append(level)
         self._emit_progress(force=True)
@@ -448,7 +451,8 @@ class ProgressReporter:
             return
         self._last_emit_monotonic = now
         levels = tuple(
-            ProgressLevel(lvl.name, lvl.current, lvl.total) for lvl in self._progress_stack
+            ProgressLevel(lvl.name, lvl.current, lvl.total, lvl.unit)
+            for lvl in self._progress_stack
         )
         self._dispatch(ProgressReport(levels=levels))
 
