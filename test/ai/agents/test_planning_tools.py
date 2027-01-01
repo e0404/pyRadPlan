@@ -772,9 +772,9 @@ def test_pareto_front_samples_blends_for_free(two_trade_offs):
                 assert axes[g["goal"]]["plans"][p.index] == pytest.approx(g["value"], abs=1e-3)
     assert out["front_size"] >= len(out["front"]) > 1
     assert all(e["all_hard_passed"] for e in out["front"])
-    # Max goals are convex in the blend: a little of plan 2 lowers the Core and NormalTissue
-    # max of plan 1 without costing coverage, so plan 1 is dominated by such a blend
-    assert out["dominated_plans"] == [1] and out["plans_failing_hard"] == []
+    # Whether a blend dominates plan 1 hangs on the optimizer's last digits, see
+    # test_pareto_front_reports_plans_beaten_by_a_blend for dominated_plans
+    assert out["plans_failing_hard"] == []
 
     c = out["compromise"]
     assert c["weights"] == out["front"][0]["weights"] and 0 < c["weights"][0] < 1
@@ -783,6 +783,48 @@ def test_pareto_front_samples_blends_for_free(two_trade_offs):
     blended = {g["goal"]: g["value"] for g in ev["goals"]}
     for goal, value in c["values"].items():
         assert blended[goal] == pytest.approx(value, abs=1e-3)
+
+
+@pytest.mark.parametrize(
+    "target, core, dominated",
+    [
+        # Cold and hot spots at different places average out: a blend beats both plans
+        (((1.8, 2.0), (2.0, 1.7)), ((1.2, 0.2), (0.2, 0.9)), [1, 2]),
+        # Plan 2 is better everywhere
+        (((1.7, 1.7), (2.0, 2.0)), ((1.2, 1.2), (0.6, 0.6)), [1]),
+        # Coverage only at the cost of the core: every blend lies between the plans
+        (((2.0, 2.0), (1.7, 1.7)), ((1.2, 1.2), (0.6, 0.6)), []),
+    ],
+)
+def test_pareto_front_reports_plans_beaten_by_a_blend(state, monkeypatch, target, core, dominated):
+    """Uniform doses in two halves of the target and the core, per plan."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    state.protocol = Protocol(
+        goals=[
+            Goal(voi="OuterTarget", metric="D95", op=">=", value=1.9, hard=False),
+            Goal(voi="Core", metric="max", op="<=", value=1.0, hard=False),
+        ]
+    )
+    plans = {}
+    for index, halves in enumerate(zip(target, core), start=1):
+        dose = np.full(state.ct.cube_hu.GetSize()[::-1], 0.5)
+        for voi, (first, second) in zip(("OuterTarget", "Core"), halves):
+            voxels = np.flatnonzero(geo.as_bool(state._voi(voi).mask))
+            middle = len(voxels) // 2
+            dose.flat[voxels[:middle]] = first
+            dose.flat[voxels[middle:]] = second
+        plans[index] = SimpleNamespace(index=index, beams={}, dose=dose)
+    monkeypatch.setattr(state, "_plan", plans.__getitem__)
+
+    goals = ["OuterTarget D95 >= 1.9", "Core max <= 1"]
+    out = state.pareto_front([1, 2], axes=goals)
+    assert [a["goal"] for a in out["axes"]] == goals
+    assert [a["plans"] for a in out["axes"]] == [
+        {1: pytest.approx(min(target[0])), 2: pytest.approx(min(target[1]))},
+        {1: pytest.approx(max(core[0])), 2: pytest.approx(max(core[1]))},
+    ]
+    assert out["dominated_plans"] == dominated
 
 
 def test_pareto_front_needs_a_dose_linear_in_the_fluence(two_trade_offs, monkeypatch):
