@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- matRad can optimize with the objectives of `.mat` files exported by pyRadPlan: their parameters are written as a cell array, not as a numeric array
+- `.mat` files exported by pyRadPlan and saved again in MATLAB can be loaded: MATLAB stores integer-valued vectors such as the image direction as integers, which raised a `TypeError`
+
 ## [0.11.0] - 2026-12-26
 
 ### Added

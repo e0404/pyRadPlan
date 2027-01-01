@@ -198,7 +198,8 @@ class CT(PyRadPlanBaseModel, ABC):
 
         # Apply direction
         if "direction" in data:
-            direction = data["direction"]
+            # MATLAB stores integer-valued vectors as integers, which SimpleITK rejects
+            direction = np.asarray(data["direction"], dtype=float).ravel().tolist()
             # 4D metadata of a single scenario, whose cube is a 3D image
             if not is4d and len(direction) == 16:
                 direction = np.reshape(direction, (4, 4))[:3, :3].ravel().tolist()
@@ -220,10 +221,9 @@ class CT(PyRadPlanBaseModel, ABC):
         if not all(key in resolution for key in ("x", "y", "z")):
             return
 
+        spacing = [float(resolution[key]) for key in ("x", "y", "z")]
         if is4d:
-            spacing = [resolution["x"], resolution["y"], resolution["z"], 1.0]
-        else:
-            spacing = [resolution["x"], resolution["y"], resolution["z"]]
+            spacing.append(1.0)
 
         cube_hu.SetSpacing(spacing)
 
@@ -232,7 +232,7 @@ class CT(PyRadPlanBaseModel, ABC):
         """Apply origin to the SimpleITK image using three different strategies."""
         if "origin" in data:
             # Strategy 1: Use explicitly provided origin
-            origin = tuple(data["origin"])
+            origin = tuple(np.asarray(data["origin"], dtype=float).tolist())
             if is4d and len(origin) == 3:
                 origin += (0.0,)
             elif not is4d and len(origin) == 4:

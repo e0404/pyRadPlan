@@ -131,7 +131,7 @@ def test_to_matrad_choice_parameter_roundtrip(f_diff, index):
     """Choice parameters export as matRad indices and import back unchanged."""
     obj = MeanDose(d_ref=1.0, f_diff=f_diff)
     exported = obj.to_matrad()
-    assert exported["parameters"] == [1.0, index]
+    assert exported["parameters"].tolist() == [1.0, index]
     assert get_objective(exported).f_diff == f_diff
 
 

@@ -262,6 +262,19 @@ def test_matrad_roundtrip():
     assert np.array_equal(sitk.GetArrayFromImage(ct2.cube_hu), array)
 
 
+def test_matrad_geometry_saved_as_integers():
+    """MATLAB saves integer-valued vectors as integers."""
+    ct = create_ct(cube_hu=sitk.GetImageFromArray(np.zeros((4, 3, 2))))
+    matrad_dict = ct.to_matrad()
+    matrad_dict["direction"] = np.eye(3, dtype=np.uint8).ravel()
+    matrad_dict["origin"] = np.array([-250, -250, -160], dtype=np.int16)
+    matrad_dict["resolution"] = {"x": np.uint8(3), "y": np.uint8(3), "z": np.uint8(2)}
+    ct2 = create_ct(matrad_dict)
+    assert ct2.origin == (-250.0, -250.0, -160.0)
+    assert ct2.cube_hu.GetSpacing() == (3.0, 3.0, 2.0)
+    assert ct2.cube_hu.GetDirection() == tuple(np.eye(3).ravel())
+
+
 def test_matrad_roundtrip_multiple_scenarios(two_scenario_cubes):
     ct = create_ct({"cube_hu": two_scenario_cubes})
     matrad_dict = ct.to_matrad()
