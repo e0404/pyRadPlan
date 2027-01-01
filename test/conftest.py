@@ -24,6 +24,16 @@ settings.ai.modelhub_offline = True
 collect_ignore_glob = [] if importlib.util.find_spec("PySide6") is not None else ["gui/**/*.py"]
 
 
+@pytest.fixture(autouse=True)
+def _no_downloadable_cases():
+    """List no downloadable example cases, which depend on what the developer downloaded."""
+    # Not the monkeypatch fixture: requested here, it would be undone after the fixtures of the
+    # test modules instead of before them.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("pyRadPlan.datasets._registry._DATASETS", {})
+        yield
+
+
 def pytest_sessionfinish(session, exitstatus):
     session.config._pyradplan_exitstatus = int(exitstatus)
 

@@ -191,6 +191,9 @@ with (see :func:`pyRadPlan.io.provided_phantoms`):
 
 The desktop installers and the container image set it to the phantoms of matRad they ship.
 
+After these it lists the cases of the example datasets, each dataset in a group of its own (see
+:ref:`example_datasets`).
+
 Files are added with a check of their content:
 
 .. code-block:: python

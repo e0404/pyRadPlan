@@ -25,4 +25,5 @@ Api documentation
    core
    util
    io
+   datasets
    ai

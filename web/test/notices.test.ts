@@ -55,6 +55,7 @@ describe("disclaimer and privacy notice", () => {
     const text = privacyParagraphs("https://example.org").join(" ");
     expect(text).toContain("https://example.org");
     expect(text).toContain("cdn.jsdelivr.net");
+    expect(text).toContain("huggingface.co");
     expect(text).toContain("no telemetry");
     expect(PRIVACY.join(" ")).not.toContain("https://example.org");
   });

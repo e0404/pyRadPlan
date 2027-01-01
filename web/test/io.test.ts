@@ -3,9 +3,9 @@ import { describe, expect, it } from "vitest";
 import { MockBackend } from "../src/api/mock/mockBackend";
 import { BackendError } from "../src/api/backend";
 import { ndarray } from "../src/api/codec";
-import type { AppInfo, FileResult, SessionState } from "../src/api/protocol";
+import type { AppInfo, BackendEvent, FileResult, SessionState } from "../src/api/protocol";
 import type { LicenseDetail, LicenseRow, SettingsResult, VoxelplanFiles } from "../src/api/protocol/io";
-import { mockCapabilities } from "../src/api/mock/io";
+import { createIoHandlers, mockCapabilities } from "../src/api/mock/io";
 import { crc32, zip } from "../src/api/mock/zip";
 import { exportBlockedReason, feature, folderImport, loadAccept, structureFormatOf, unavailableImport } from "../src/components/io/capabilities";
 import { defaultDicomSelection, seriesLabel } from "../src/components/io/DicomImportDialog";
@@ -15,7 +15,9 @@ import { useDialogs } from "../src/store/dialogStore";
 import type { ReactElement } from "react";
 import { describeDownload, downloadFile, safeFilename, type DownloadEnv } from "../src/components/io/download";
 import { buildMenus, canSave, findEntry, type MenuInput } from "../src/components/io/menuModel";
-import { phantomLabel, phantomTooltip } from "../src/components/io/PhantomDialog";
+import type { ExampleCase, ExampleDataset } from "../src/api/protocol/io";
+import { findSelection, missingCases, sizeText, totalSize } from "../src/components/basedata/DatasetTab";
+import { phantomGroups, phantomLabel, phantomTooltip } from "../src/components/io/PhantomDialog";
 import { baseNameOf, formatLogLine, sanitizeTag, splashPhase, statusWithFurtherResults, visibleLogs } from "../src/components/io/models";
 import { orderSections } from "../src/components/settings/model";
 import { lockedByUiMode } from "../src/store/uiMode";
@@ -243,8 +245,49 @@ describe("menu model", () => {
   it("labels the curated phantoms of Load Example Case… with their location", async () => {
     const backend = new MockBackend({ speed: 0 });
     const { phantoms } = await backend.request("data.provided_phantoms", {});
-    expect(phantoms.map(phantomLabel)).toEqual(["TG119 (local)", "BOXPHANTOM (local)"]);
-    expect(phantoms.map(phantomTooltip)).toEqual(["Shipped with pyRadPlan", "/opt/pyradplan/data/phantoms/BOXPHANTOM.mat"]);
+    expect(phantoms.map(phantomLabel)).toEqual(["TG119 (local)", "BOXPHANTOM (local)", "LIVER (download, 66 MB)"]);
+    expect(phantoms.map(phantomTooltip)).toEqual([
+      "Shipped with pyRadPlan",
+      "/opt/pyradplan/data/phantoms/BOXPHANTOM.mat",
+      "https://huggingface.co/datasets/DKFZ-RadOpt/CORT",
+    ]);
+  });
+
+  it("groups the curated phantoms by dataset, also those of an older backend", async () => {
+    const { phantoms } = await new MockBackend({ speed: 0 }).request("data.provided_phantoms", {});
+    expect(phantomGroups(phantoms).map((g) => [g.group, g.phantoms.map((p) => p.name)])).toEqual([
+      ["Shipped with pyRadPlan", ["TG119"]],
+      ["Provided with this installation", ["BOXPHANTOM"]],
+      ["CORT", ["CORT/LIVER"]],
+    ]);
+    const old = phantoms.map(({ name, source, location, path }) => ({ name, source, location, path }));
+    expect(phantomGroups(old)).toEqual([{ group: "", phantoms: old }]);
+  });
+
+  it("downloads example datasets case by case and removes them", async () => {
+    const handlers = createIoHandlers("native");
+    const events: BackendEvent[] = [];
+    const context = { sleep: async () => {}, emit: (event: BackendEvent) => events.push(event) };
+    const request = async (method: string, params: Record<string, unknown> = {}) => handlers[method](params, context as never) as never;
+    const list = async () => (await (request("datasets.list") as Promise<{ datasets: ExampleDataset[] }>)).datasets;
+    const [before] = await list();
+    expect(missingCases(before)).toHaveLength(3);
+    expect(sizeText(totalSize(before.cases))).toBe("123 MB");
+    expect(sizeText(2.5e9)).toBe("2.5 GB");
+    expect(findSelection([before], "CORT").single).toBeNull();
+    expect(findSelection([before], "CORT/LIVER").single?.label).toBe("LIVER");
+    expect(findSelection([before], "nope").dataset).toBeNull();
+
+    expect((await (request("datasets.download", { name: "CORT/LIVER" }) as Promise<ExampleCase>)).downloaded).toBe(true);
+    expect(events.at(-1)).toMatchObject({ session: null, fraction: 1, detail: "Downloaded 66/66 MB" });
+    expect(missingCases((await list())[0]).map((c) => c.label)).toEqual(["TG119", "PROSTATE"]);
+    await request("datasets.remove", { name: "CORT" });
+    expect(missingCases((await list())[0])).toHaveLength(3);
+    await expect(request("datasets.download", { name: "CORT/NOPE" })).rejects.toMatchObject({ type: "FileNotFoundError" });
+
+    const browser = new MockBackend({ speed: 0 });
+    expect((await browser.request("datasets.list", {})).datasets[0].blocked).toBeNull();
+    expect((await browser.request("datasets.download", { name: "CORT/LIVER" })).downloaded).toBe(true);
   });
 
   it("checks the UI mode, dark mode and log panel entries", () => {

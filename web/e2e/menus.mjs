@@ -366,6 +366,12 @@ try {
   await tid("base-data-row-photons_MyLinac.mat").waitFor({ state: "detached" });
   expect(await tid("base-data-open-machines").isDisabled(), "Open folder is a stub in the browser");
   await closeTopDialog();
+  await clickItem("base_data", "show_datasets");
+  await tid("dataset-row-CORT/LIVER").waitFor();
+  expect(!(await tid("dataset-download-all").isDisabled()), "the browser runtime downloads example datasets");
+  expect(((await tid("dataset-note").textContent()) ?? "").includes("until the page is closed"), "the dataset tab says how long they last");
+  await shot("base-data-datasets");
+  await closeTopDialog();
   await chooseFile(() => clickItem("base_data", "add_rbe"), { name: "my_rbe.mat", mimeType: "application/octet-stream", buffer: bytes("MATLAB") });
   await tid("base-data-added").waitFor();
   expect(((await tid("base-data-added").textContent()) ?? "").includes("my_rbe.mat"), "Add RBE Table confirms the added file");
@@ -510,6 +516,24 @@ try {
 
   // ------------------------------------------------------------------ native runtime: image import, no stubs
   await fresh("?backend=mock&speed=0&runtime=native");
+  await clickItem("base_data", "show_datasets");
+  const caseStatus = async (name) => (await tid(`dataset-row-${name}`).locator("td").last().textContent()) ?? "";
+  await tid("dataset-row-CORT/LIVER").click();
+  await tid("dataset-download").click();
+  await page.waitForFunction(() => /finished/.test(document.querySelector('[data-testid="dataset-status"]')?.textContent ?? ""));
+  expect((await caseStatus("CORT/LIVER")) === "Downloaded" && (await caseStatus("CORT")) === "1 of 3 downloaded", "Download fetches the selected case");
+  await shot("base-data-datasets-native");
+  expect((await tid("dataset-progress").count()) === 0, "The progress bar is gone after the download");
+  await tid("dataset-download-all").click();
+  await page.waitForFunction(() => /3 of 3/.test(document.querySelector('[data-testid="dataset-row-CORT"]')?.textContent ?? ""));
+  expect(await tid("dataset-download-all").isDisabled(), "Download all fetches the missing cases");
+  await tid("dataset-row-CORT").click();
+  await tid("dataset-remove").click();
+  await tid("remove-dialog").waitFor();
+  await tid("msg-yes").click();
+  await page.waitForFunction(() => /0 of 3/.test(document.querySelector('[data-testid="dataset-row-CORT"]')?.textContent ?? ""));
+  expect(true, "Remove deletes all cases of the dataset");
+  await closeTopDialog();
   await openPhantom("TG119");
   await waitIdle();
   await tid("file-input").setInputFiles({ name: "ct_dose.nii.gz", mimeType: "application/gzip", buffer: bytes("x") });

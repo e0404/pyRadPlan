@@ -790,9 +790,22 @@ class Session(SessionEditorsMixin):
         return prepare_import_voxelplan(self, **params)
 
     def _prepare_load_phantom(self, name: str) -> Operation:
-        from pyRadPlan.io import phantom_path  # noqa: PLC0415
+        from pyRadPlan.datasets import DownloadableCase  # noqa: PLC0415
+        from pyRadPlan.io._load_save import find_phantom  # noqa: PLC0415
 
-        return self._prepare_load_path(phantom_path(name), label=f"Loading {name}")
+        from ._io import load_path_data  # noqa: PLC0415
+
+        found = find_phantom(name)
+        if not isinstance(found, DownloadableCase):
+            return self._prepare_load_path(found, label=f"Loading {name}")
+        # Downloaded by the operation, which hosts run in the background
+        verb = "Loading" if found.cached() is not None else "Downloading"
+        return Operation(
+            "load_path",
+            f"{verb} {name}",
+            lambda: load_path_data(found.fetch(), self.allow_pickle),
+            self._commit_loaded,
+        )
 
     def _prepare_load_file(self, filename: str, data: Any, kind: str = "auto") -> Operation:
         from ._io import prepare_load_file  # noqa: PLC0415
@@ -800,7 +813,7 @@ class Session(SessionEditorsMixin):
         return prepare_load_file(self, filename, data, kind)
 
     def load_phantom(self, name: str) -> None:
-        """Load a bundled phantom (see :func:`pyRadPlan.io.available_phantoms`)."""
+        """Load a phantom by name, downloading it if needed (see :func:`pyRadPlan.io.phantom_path`)."""
         self.execute(self.prepare("load_phantom", name=name))
 
     def load_path(self, path: Any) -> None:

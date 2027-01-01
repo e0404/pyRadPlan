@@ -175,6 +175,9 @@ leave the browser only through the user's own downloads ("Save"). Precisely:
 - Pages sees the visitor's IP and the files requested (GitHub documents that IPs are logged).
 - jsDelivr sees the IP, the package file names and the origin as referrer. Vendoring the packages
   removes it.
+- Hugging Face (`huggingface.co`, redirecting to file servers under `hf.co`) sees the IP, the file
+  and the origin, but only when the user loads or downloads a case of an example dataset
+  (`pyRadPlan/datasets/_sources.py`, a request of the Python worker).
 - Static links (GitHub, documentation) are plain anchors and only load on click.
 - **URL overrides.** `?pyodide=`, `?packages=` and `?pyrp=` accept any URL, so a crafted link could
   make the app run foreign code in a tab holding a user's data. Harmless on localhost; for a public

@@ -18,6 +18,7 @@ export const PRIVACY_TITLE = "Your data and privacy";
 export const PRIVACY = [
   "Everything runs in this browser tab: pyRadPlan computes in WebAssembly (Pyodide) on this computer, and the CT, structures, plans and results you load or create stay in the tab's memory. Nothing is uploaded; data leaves the browser only when you save a file.",
   "The app downloads only its own files from this site ({origin}) and the Python packages it needs (numpy, scipy and others) from the jsDelivr CDN (cdn.jsdelivr.net). Like any web server, both see your IP address and which files are requested.",
+  "Only if you load or download a case of an example dataset, e.g. CORT, or open a link to one, the app fetches it from Hugging Face (huggingface.co and hf.co), which then sees the same.",
   "There is no telemetry, analytics, tracking or cookies. Besides the browser's normal cache, the app stores only your acknowledgement of this notice (local storage) and, where the Stop button needs a service worker (GitHub Pages), that worker and a per-tab reload flag.",
 ];
 

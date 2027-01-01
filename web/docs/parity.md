@@ -203,6 +203,7 @@ What was checked, natively with the Pyodide SimpleITK shim on `sys.path`
 | Add Machine File… (validate, name, clash dialogs, copy as `<mode>_<name>.mat`) | `_base_data.py:406-410,120-211` | verified on Pyodide | impl (`dry_run` for the name/clash dialog) | `base_data.add {kind:"machines"}` |
 | Add RBE Table… | `_base_data.py:411-415,213-231` | done (mock e2e) | impl | `base_data.add {kind:"rbe_tables"}` |
 | Open Data Folder | `_base_data.py:418-422` | stub (as Qt; reason from the real capabilities) | stub: no host file browser | – |
+| Example Datasets… → tab Example Datasets: datasets and cases with size and status, license and citation; Download, Download all (progress bar per case, Stop), Remove | `_datasets.py` | done | impl; the browser backend downloads in parts with synchronous requests of the worker and keeps the files until the page is closed | `datasets.list`, `datasets.download`, `datasets.remove` |
 | `base_data_changed` → plan widget refreshes machines | `_main_win.py:189` | done (mock e2e) | impl (refetch `plan.options` after add/remove) | `plan.options` |
 
 ## Settings menu (`menus/_settings.py`, `pyRadPlan/_settings.py`)

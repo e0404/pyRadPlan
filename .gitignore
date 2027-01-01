@@ -187,7 +187,7 @@ pyRadPlan/optimization/solvers/IpoptMUMPS
 .idea
 token.txt
 
-Datasets/
+/Datasets/
 
 # Assembled GitHub Pages site and release checkout (web/scripts/assemble_pages.mjs)
 _site/

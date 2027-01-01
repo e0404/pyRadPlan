@@ -21,6 +21,57 @@ The most common entry point is :func:`~pyRadPlan.load_patient`, which reads a ma
     tg119_path = resources.files("pyRadPlan.data.phantoms").joinpath("TG119.mat")
     ct, cst = load_patient(tg119_path)
 
+.. _example_datasets:
+
+Example datasets
+----------------
+
+*Load Example Case…* in the GUIs also lists cases of open datasets, each dataset in a group of
+its own. pyRadPlan downloads a case when it is first loaded, checks its content and keeps it for
+later. The dialog shows the size of the download, the license and what to cite. In a script,
+load a case by the name of its dataset and its own:
+
+.. code-block:: python
+
+    from pyRadPlan import PhotonPlan
+    from pyRadPlan.io import load_patient, phantom_path
+
+    ct, cst = load_patient(phantom_path("CORT/PROSTATE_LOWRES"))
+    pln = PhotonPlan(machine="Generic", num_of_fractions=34, dose_convention="total")
+
+Downloaded files are kept in the data directory (``~/.pyradplan`` unless ``PYRADPLAN_DATA_DIR``
+names another one), by dataset and version. You can delete them at any time:
+
+.. code-block:: text
+
+    ~/.pyradplan/datasets/CORT/v1.0/mat/PROSTATE_LOWRES.mat
+
+*Base Data → Example Datasets…* in the GUIs lists all datasets and shows which cases are on this
+computer. There you can download single cases or a whole dataset in advance, e.g. before working
+offline, and remove them again.
+
+:func:`~pyRadPlan.datasets.available_datasets` returns the datasets with their descriptions and
+cases. With ``pyRadPlan.settings.ai.modelhub_offline`` nothing is downloaded, and *Load Example
+Case…* lists only cases downloaded before. The version that runs entirely in the browser keeps
+downloaded cases only until the page is closed. Prefer the ``_LOWRES`` cases there, as the memory of
+the browser is limited.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 15 85
+
+   * - Dataset
+     - Cases
+   * - `CORT <https://huggingface.co/datasets/DKFZ-RadOpt/CORT>`_
+     - TG-119 C-shape, prostate, liver, and head and neck of the CORT dataset, on the original CT
+       grid (``CORT/PROSTATE``) and on the coarser grid of matRad's phantoms
+       (``CORT/PROSTATE_LOWRES``). The objectives are total doses, hence
+       ``dose_convention="total"`` above; the plans of the GUI use it by default. The page of the
+       dataset lists the number of fractions each case is meant for.
+
+You can contribute further datasets with a pull request, see `Contributing example datasets
+<https://github.com/e0404/pyRadPlan/blob/develop/docs/development/example_datasets.md>`_.
+
 Importing structures from DICOM
 -------------------------------
 
@@ -41,6 +92,13 @@ This is validated in two ways:
 * against label maps produced by `MITK <https://www.mitk.org/>`_ Workbench's segmentation
   contour-to-mask algorithm. For a 512x512x297 CT with four structures, the two agreed to
   three voxels out of 17.6 million, with two structures voxel-identical.
+
+If the CT slices are not evenly spaced, e.g. closer together around the target, the CT is
+interpolated linearly to evenly spaced slices, as all images in pyRadPlan have a constant
+spacing. The spacing is the finest one the series uses regularly, so that the slices there keep
+their place, and a warning tells the result. Each new slice takes the contours of the nearest
+original slice. Segmentations (``SEG``) are treated in the same way, and doses are interpolated
+like the CT.
 
 Structures are read one contour at a time and combined, so a slice carrying several contours
 for one structure yields their union. Note that an inner contour is therefore *added* rather

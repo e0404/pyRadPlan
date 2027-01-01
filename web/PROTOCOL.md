@@ -390,7 +390,8 @@ handler on the process-wide `pyRadPlan` logger and the settings, base data and e
 variables are process-wide. `SessionManager(allow_pickle=..., allow_global_settings=...)` lets a
 host narrow it: `allow_pickle=false` refuses pickle loading (`data.load_file`, `data.load_dij`,
 `base_data.add` of a pickle phantom), `allow_global_settings=false` refuses `app.settings_set`,
-`base_data.add` and `base_data.remove` with `PreconditionError(code="not_available")`. Both default
+`base_data.add`, `base_data.remove`, `datasets.download` and `datasets.remove` with
+`PreconditionError(code="not_available")`. Both default
 to the native single-user behaviour. They are guards, not isolation between users. The flags are
 set by the host, never by a request (`session.create` `options` cannot change them).
 
@@ -421,7 +422,7 @@ default is `"total"` (`parity.md`, ambiguity 1); the web profile adopts it once 
 | Method | Cost | Params | Result |
 |---|---|---|---|
 | `data.load_file` (extended) | long | `{filename, data, kind?: "auto", name?}` | `SessionState`. Accepts `.mat`, `.npz`, `.h5`, `.hdf5` (amendment 27), `.pkl`, `.pickle` (pickles not in the browser: `PreconditionError(code="not_available")`). A file with a CT replaces all results (a workspace pickle restores all of its results and the active name; older files with `saved_result_tags` are migrated); without a CT a loaded plan result replaces only the active result and a loaded dose is added as a further result (amendment 26). The `kind`s `"ct_new"`, `"ct_replace"`, `"structures"`, `"dose"` are reserved for image files and fail with `PreconditionError(code="not_available")` without image IO; `name?` names the result of a `"dose"` import (default: the file stem) |
-| `data.provided_phantoms` | read | `{}` | `{phantoms: [{name, source: "bundled" \| "provided", location: "local" \| "download", path}]}`: the curated phantoms of Load Example Case… (`pyRadPlan.io.provided_phantoms`), shipped ones first, then those of `settings.provided_phantoms_path`; each `name` is loaded with `data.load_phantom` (amendment 40). No session |
+| `data.provided_phantoms` | read | `{}` | `{phantoms: [{name, source: "bundled" \| "provided" \| "dataset", location: "local" \| "download", path, size?, group, description, license, citation, homepage}]}`: the curated phantoms of Load Example Case… (`pyRadPlan.io.provided_phantoms`), shipped ones first, then those of `settings.provided_phantoms_path`, then the cases of the example datasets (`size` in bytes, amendment 41); each `name` is loaded with `data.load_phantom` (amendment 40). No session |
 | `data.load_dij` | long | `{filename, data}` | `SessionState`; merges `stf` + `dij` from the file (`.pkl` not in the browser); `PreconditionError(code="no_dij")` when it holds none |
 | `export.save` | long | `{object, format, quantities?: string[], structure_format?: "rtstruct" \| "seg" \| "layers", dose_grid?: boolean = true, basename?}` | `FileResult`. `quantities` (component keys of any result) for `object: "result"`, default the full quantities of all results; `dose_grid` (amendment 39, `object: "result"` only) writes them on the grid they are stored on (true) or resampled onto the CT grid (false). Workspace files (HDF5, pickle) store all results and the active name |
 
@@ -435,6 +436,9 @@ Save Plan and Save Workspace).
 | `base_data.list` | read | `{kind: "machines" \| "rbe_tables" \| "stopping_power_tables" \| "phantoms"}` | `{kind, folders: [{source: "bundled" \| "user" \| "shared", label, path}], rows: [{name, file, source, removable, radiation_mode?, model?, tissue_classes?, reference?, problem?}]}` (columns of the Qt Base Data dialog; `problem` = why a file is unreadable) |
 | `base_data.add` | write (validation may take seconds) | `{kind, filename, data, name?, radiation_mode?, overwrite?: boolean, dry_run?: boolean}` | `{row, suggested_name, radiation_mode, clash: {file, source} \| null}`; `dry_run` validates and reports without writing; a clash without `overwrite` fails with `PreconditionError(code="name_clash")` |
 | `base_data.remove` | write | `{kind, file}` | `{}`; user files only, else `PreconditionError(code="not_removable")`; `file` must be a plain file name of that kind (`ValueError` for path separators or `..`) |
+| `datasets.list` | read | `{}` | `{datasets: [{name, description, license, citation, homepage, source, version, folder, blocked, cases: [{name, label, description, license, citation, size, downloaded, path}]}]}`: the example datasets and which cases the backend has downloaded (amendment 41). `blocked` says why nothing can be downloaded (`null` if it can), `size` is in bytes. No session, no network |
+| `datasets.download` | long | `{name}` | the case (as in `datasets.list`); `name` is that of a case, `"CORT/LIVER"`. `PreconditionError(code="not_available")` in offline mode. No session |
+| `datasets.remove` | write | `{name}` | `{}`; deletes the downloaded file of a case, or those of all cases of a dataset (`"CORT"`). No session |
 
 ### Plan
 
@@ -1104,3 +1108,17 @@ All additive unless marked **changed**; `(B)` = app, files, base data, views, an
     phantoms, those shipped with pyRadPlan and those of the folders of the new General setting
     `provided_phantoms_path` (locked in the browser like `base_data_path`). `data.load_phantom`
     finds them by name, after the shipped phantoms and before the user's and the shared ones.
+41. 2026-12-27 (example datasets): `data.provided_phantoms` also lists the cases of the example
+    datasets (`pyRadPlan.datasets`), which pyRadPlan downloads, with the **new** source
+    `"dataset"` and, until they are downloaded, `location: "download"`, the web page of the
+    dataset as `path` and the **new** field `size` (bytes, `null` otherwise). Further **new**
+    fields of every phantom: `group`, the heading to list it under (the name of the dataset,
+    which is also the first part of the `name` of its cases, `"CORT/LIVER"`),
+    and `description`, `license`, `citation` and `homepage`, empty if unknown.
+    `data.load_phantom` downloads such a case as part of the load. The browser backend
+    downloads them too and keeps them until the page is closed. **New** methods `datasets.list`, `datasets.download` and
+    `datasets.remove` for the Example Datasets tab of the Base Data dialog; a frontend downloads
+    a whole dataset case by case, so that it can stop in between. `datasets.download` emits
+    `progress` events, as `data.load_phantom` does for its download, with the bytes received as
+    `fraction` and in `detail` (`"Downloaded 12/66 MB"`). As it has no session, their `session`
+    is `null`.

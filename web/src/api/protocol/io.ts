@@ -85,11 +85,51 @@ export interface BaseDataFolder {
 /** A curated phantom of `data.provided_phantoms` (Python `pyRadPlan.io.ProvidedPhantom`). */
 export interface ProvidedPhantom {
   name: string;
-  /** Shipped with pyRadPlan, or in a folder of `settings.provided_phantoms_path`. */
-  source: "bundled" | "provided";
-  /** On this computer, or to be downloaded first (none yet). */
+  /** Shipped with pyRadPlan, in a folder of `settings.provided_phantoms_path`, or of an example dataset. */
+  source: "bundled" | "provided" | "dataset";
+  /** On the computer of the backend, or to be downloaded by it first. */
   location: "local" | "download";
+  /** The file, or the web page of the dataset if it must be downloaded first. */
   path: string;
+  /** Size of the download in bytes. This and the fields below are absent before amendment 41. */
+  size?: number | null;
+  /** Heading to list it under, e.g. the name of the dataset. */
+  group?: string;
+  description?: string;
+  license?: string;
+  citation?: string;
+  homepage?: string;
+}
+
+/** A case of `datasets.list` (Python `pyRadPlan.datasets.DownloadableCase`). */
+export interface ExampleCase {
+  /** `"<dataset>/<label>"`, for `datasets.download`, `datasets.remove` and `data.load_phantom`. */
+  name: string;
+  label: string;
+  description: string;
+  license: string;
+  citation: string;
+  /** Bytes. */
+  size: number;
+  /** Whether the backend has the file. */
+  downloaded: boolean;
+  path: string;
+}
+
+/** An example dataset of `datasets.list` (Python `pyRadPlan.datasets.ExampleDataset`). */
+export interface ExampleDataset {
+  name: string;
+  description: string;
+  license: string;
+  citation: string;
+  homepage: string;
+  /** Kind of source, e.g. `"HuggingFace"`. */
+  source: string;
+  version: string;
+  folder: string;
+  /** Why nothing can be downloaded, `null` if it can. */
+  blocked: string | null;
+  cases: ExampleCase[];
 }
 
 export interface BaseDataRow {
@@ -267,6 +307,9 @@ export interface IoMethods {
   "base_data.list": { params: { kind: BaseDataKind }; result: BaseDataList };
   "base_data.add": { params: BaseDataAddParams; result: BaseDataAddResult };
   "base_data.remove": { params: { kind: BaseDataKind; file: string }; result: Record<string, never> };
+  "datasets.list": { params: Record<string, never>; result: { datasets: ExampleDataset[] } };
+  "datasets.download": { params: { name: string }; result: ExampleCase };
+  "datasets.remove": { params: { name: string }; result: Record<string, never> };
   "session.log_level": { params: { level: Exclude<LogLevel, "critical"> }; result: { level: string } };
   "workflow.snapshot": { params: { tag?: string }; result: { state: SessionState; tag: string } };
 }

@@ -266,10 +266,51 @@ def test_phantom_dialog_lists_the_curated_phantoms(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "provided_phantoms_path", str(tmp_path))
     dialog = PhantomDialog()
     labels = [dialog._combo.itemText(i) for i in range(dialog._combo.count())]
-    assert labels == ["TG119 (local)", "Course (local)"]
-    tips = [dialog._combo.itemData(i, Qt.ItemDataRole.ToolTipRole) for i in range(2)]
+    assert labels == [
+        "Shipped with pyRadPlan",
+        "TG119 (local)",
+        "Provided with this installation",
+        "Course (local)",
+    ]
+    headings = [not dialog._combo.model().item(i).isEnabled() for i in range(4)]
+    assert headings == [True, False, True, False]
+    tips = [dialog._combo.itemData(i, Qt.ItemDataRole.ToolTipRole) for i in (1, 3)]
     assert tips == ["Shipped with pyRadPlan", str(tmp_path / "Course.npz")]
     assert dialog.phantom() == "TG119"
+
+
+def test_phantom_dialog_shows_license_and_citation_of_a_dataset(qapp):
+    from pyRadPlan.gui.widgets.workflow._phantom_dialog import PhantomDialog
+    from pyRadPlan.io import ProvidedPhantom
+
+    phantoms = [
+        ProvidedPhantom("TG119", "TG119.mat", "bundled", group="Shipped with pyRadPlan"),
+        ProvidedPhantom(
+            "SET/A",
+            "https://example.org/set",
+            "dataset",
+            "download",
+            2_000_000,
+            group="SET",
+            license="CC0-1.0",
+            citation="A & B, 2020",
+            homepage="https://example.org/set",
+        ),
+    ]
+    dialog = PhantomDialog(phantoms)
+    assert dialog.phantom() == "TG119" and dialog._details.isHidden()
+    dialog._combo.setCurrentIndex(dialog._combo.findText("A (download, 2 MB)"))
+    assert dialog.phantom() == "SET/A" and not dialog._details.isHidden()
+    text = dialog._details.text()
+    assert "License: CC0-1.0" in text and "Please cite: A &amp; B, 2020" in text
+    assert 'href="https://example.org/set"' in text
+
+
+def test_phantom_dialog_has_no_headings_for_a_single_group(qapp):
+    from pyRadPlan.gui.widgets.workflow._phantom_dialog import PhantomDialog
+
+    dialog = PhantomDialog()
+    assert [dialog._combo.itemText(i) for i in range(dialog._combo.count())] == ["TG119 (local)"]
 
 
 def test_phantom_dialog_without_phantoms_cannot_load(qapp):

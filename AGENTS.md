@@ -122,6 +122,7 @@ The scripts in `examples/` are jupytext percent notebooks rendered in the docs "
 - Both GUIs (Qt in `pyRadPlan/gui/`, browser in `web/`) run on the Qt-free session layer `pyRadPlan/app` (`docs/development/app_layer.md`); frontends hold presentation only.
 - Dose engines are modality-specific; photon and proton engines live under `pyRadPlan/engines/`.
 - The Array API abstraction (`array_api_compat`) lets algorithms run on numpy, cupy, or torch without code changes — keep new numerical code array-backend-agnostic where possible.
+- Example datasets that are downloaded on demand are described in `pyRadPlan/datasets`, one module per dataset (`docs/development/example_datasets.md`).
 - DICOM I/O via **pydicom**; matRad interop via HDF5 (**h5py**).
 
 ## Project-Specific Coding Rules

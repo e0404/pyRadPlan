@@ -8,9 +8,12 @@ import platform
 import traceback
 from typing import Any, Callable, Optional
 
-from . import _analysis, _basedata, _io, _settings
+from pyRadPlan.core import ProgressReport, observe_reports
+
+from . import _analysis, _basedata, _datasets, _io, _settings
 from ._codec import decode, encode
 from ._session import EventListener, PreconditionError, Session
+from ._stages import nested_fraction, progress_detail
 
 
 class UnknownSessionError(KeyError):
@@ -39,9 +42,9 @@ class SessionManager:
     allow_pickle
         Whether sessions may load pickle files, which run code (never under Pyodide).
     allow_global_settings
-        Whether requests may change what is shared by the whole process: ``app.settings_set``
-        and ``base_data.add`` / ``base_data.remove``. A host serving several users turns
-        this off.
+        Whether requests may change what is shared by the whole process: ``app.settings_set``,
+        ``base_data.add`` / ``base_data.remove`` and ``datasets.download`` /
+        ``datasets.remove``. A host serving several users turns this off.
 
     Notes
     -----
@@ -109,7 +112,7 @@ class SessionManager:
 
 
 #: Method name -> (handler, needs a session). Handlers take the manager, the session (or
-#: ``None``) and the decoded params as keyword arguments.
+#: ``None``) and the decoded params as keyword arguments, those without a session also ``emit``.
 _METHODS: dict[str, tuple[Callable[..., Any], bool]] = {}
 
 
@@ -191,7 +194,18 @@ def _provided_phantoms() -> dict:
 
     return {
         "phantoms": [
-            {"name": p.name, "source": p.source, "location": p.location, "path": str(p.path)}
+            {
+                "name": p.name,
+                "source": p.source,
+                "location": p.location,
+                "path": str(p.path),
+                "size": p.size,
+                "group": p.group,
+                "description": p.description,
+                "license": p.license,
+                "citation": p.citation,
+                "homepage": p.homepage,
+            }
             for p in provided_phantoms()
         ]
     }
@@ -527,6 +541,40 @@ def _base_data_remove(manager: SessionManager, kind: str, file: str) -> dict:
     return _basedata.remove(kind, file)
 
 
+@method("datasets.list", session=False)
+def _datasets_list() -> dict:
+    return _datasets.list_datasets()
+
+
+@method("datasets.download", session=False)
+def _datasets_download(
+    manager: SessionManager, name: str, emit: Optional[EventListener] = None
+) -> dict:
+    _require_global_settings(manager)
+
+    def observe(report: Any) -> None:
+        if emit is not None and isinstance(report, ProgressReport) and report.levels:
+            emit(
+                {
+                    "event": "progress",
+                    "session": None,
+                    "label": f"Downloading {name}",
+                    "fraction": nested_fraction(report.levels),
+                    "detail": progress_detail(report.levels),
+                }
+            )
+
+    with observe_reports(observe):
+        return _datasets.download(name)
+
+
+@method("datasets.remove", session=False)
+def _datasets_remove(manager: SessionManager, name: str) -> dict:
+    _require_global_settings(manager)
+    _refuse_while_busy(manager)
+    return _datasets.remove(name)
+
+
 @method("view.beams")
 def _view_beams(session: Session, draft: Optional[dict] = None) -> dict:
     from ._views import beam_geometry  # noqa: PLC0415
@@ -592,8 +640,14 @@ def default_manager() -> SessionManager:
     return _default_manager
 
 
-def _call(handler: Callable, manager: SessionManager, session: Optional[Session], params: dict):
-    context = {"manager": manager, "session": session}
+def _call(
+    handler: Callable,
+    manager: SessionManager,
+    session: Optional[Session],
+    params: dict,
+    emit: Optional[EventListener] = None,
+):
+    context = {"manager": manager, "session": session, "emit": emit}
     reserved = set(params) & set(context)
     if reserved:
         raise TypeError(f"Reserved parameter name(s): {sorted(reserved)}")
@@ -678,7 +732,7 @@ def dispatch(
             with session.listening(emit):
                 result = _call(handler, manager, session, params)
         else:
-            result = _call(handler, manager, None, params)
+            result = _call(handler, manager, None, params, emit)
             if name == "session.create" and emit is not None:
                 created = manager.get(result["session"])
                 emit({"event": "state", "session": created.id, "state": created.state()})

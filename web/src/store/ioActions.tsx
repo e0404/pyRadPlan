@@ -758,6 +758,42 @@ export async function removeBaseDataFile(kind: Exclude<BaseDataKind, "phantoms">
   return true;
 }
 
+/**
+ * Download example cases one after the other. `next` is told each case before it starts and ends the
+ * run by returning false. Resolves with the error that stopped it, else `null`.
+ */
+export async function downloadCases(names: string[], next: (name: string, index: number) => boolean): Promise<string | null> {
+  let error: string | null = null;
+  const run = await runIo(
+    "Downloading example data",
+    async () => {
+      for (const [index, name] of names.entries()) {
+        if (!next(name, index)) return;
+        useApp.setState({ progress: { label: `Downloading ${name}`, fraction: null } });
+        await call("datasets.download", { name });
+      }
+    },
+    (err) => {
+      error = errorText(err);
+      return true;
+    },
+  );
+  return run.ok ? null : (error ?? "Another task is running.");
+}
+
+/** Delete the downloaded files of a case or dataset *name*, after asking (Qt `DatasetTab.remove_selected`). */
+export async function removeExampleData(name: string, count: number, size: string): Promise<boolean> {
+  const what = count === 1 ? `'${name}'` : `${count} cases of '${name}'`;
+  if (!(await askYesNo("Remove Example Data", `Delete the downloaded files of ${what} (${size})?\nThey can be downloaded again.`, "remove-dialog"))) return false;
+  try {
+    await call("datasets.remove", { name });
+  } catch (err) {
+    await showCritical("Remove Example Data", errorText(err));
+    return false;
+  }
+  return true;
+}
+
 /** Fetch the phantom list for the File menu (a v0 backend falls back to `info.phantoms`). */
 export async function refreshPhantoms(): Promise<void> {
   const { backend, session, info } = useApp.getState();
