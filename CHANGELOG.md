@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- ipax solver reports the correct `num_iter` with ipax 0.14 as well, whose `n_iter` no longer counts the starting point
+
 ## [0.11.0] - 2026-12-26
 
 ### Added

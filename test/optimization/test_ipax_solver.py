@@ -211,7 +211,7 @@ def test_cpu_inner_solve_keeps_the_input_cuda_device():
 
 
 def test_ipax_num_iter_counts_iterations_not_iterates():
-    """Regression: ipax's `n_iter` includes the starting point, so `num_iter` was one too high."""
+    """`num_iter` excludes the starting point, which ipax's `n_iter` counts before 0.14."""
     solver = get_solver("ipax")
     x0 = build_quadratic_problem(solver)
     solver.max_iter = 2
