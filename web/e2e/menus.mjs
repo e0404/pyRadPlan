@@ -390,6 +390,8 @@ try {
   await tid("preferences-tab-xp").click();
   await shot("preferences-xp");
   await tid("preferences-tab-ai").click();
+  expect(await tid("settings-ai-agents_model").isDisabled(), "AI settings other than Offline mode are read-only in the browser");
+  await tid("settings-ai-modelhub_offline").click();
   await tid("preferences-tab-gui").click();
   await tid("settings-gui-ui_mode").click();
   await page.getByRole("option", { name: "educational" }).click();
@@ -400,6 +402,13 @@ try {
   await tid("menu-item-ui_mode").hover();
   expect((await tid("menu-item-ui_mode:educational").getAttribute("aria-checked")) === "true", "Preferences GUI tab switches the UI mode");
   await tid("menu-item-ui_mode:default").click();
+  await tid("btn-load-phantom").click();
+  expect(((await tid("phantom-dialog-note").textContent()) ?? "").includes("Offline mode"), "Load Example Case… says that offline mode hides cases");
+  await page.keyboard.press("Escape");
+  await clickItem("settings", "settings_ai");
+  await tid("settings-ai-modelhub_offline").click();
+  await tid("preferences-ok").click();
+  await tid("preferences-dialog").waitFor({ state: "detached" });
   await clickItem("settings", "settings_xp");
   await tid("preferences-dialog").waitFor();
   expect(((await tid("preferences-dialog").locator(".title > span").first().textContent()) ?? "") === "XP (Backend) Settings", "XP quick link opens the single-section dialog");

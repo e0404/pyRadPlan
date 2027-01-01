@@ -829,7 +829,7 @@ function stem(filename: string): string {
 }
 
 function formSchema(section: MockSettingsSection, values: Record<string, unknown>): FormSchema {
-  return { id: `settings:${section.id}`, title: `${section.title} settings`, fields: section.fields, values: { ...values }, explicit: [], notes: section.notes ?? [] };
+  return { id: `settings:${section.id}`, title: `${section.title} settings`, fields: section.fields, values: { ...values }, explicit: Object.keys(values), notes: section.notes ?? [] };
 }
 
 const IMAGE_EXTENSIONS = /\.(nii|nii\.gz|nrrd|mha|mhd|dcm)$/i;

@@ -19,7 +19,7 @@ import type { ExampleCase, ExampleDataset } from "../src/api/protocol/io";
 import { findSelection, missingCases, sizeText, totalSize } from "../src/components/basedata/DatasetTab";
 import { phantomGroups, phantomLabel, phantomTooltip } from "../src/components/io/PhantomDialog";
 import { baseNameOf, formatLogLine, sanitizeTag, splashPhase, statusWithFurtherResults, visibleLogs } from "../src/components/io/models";
-import { orderSections } from "../src/components/settings/model";
+import { editableValues, orderSections } from "../src/components/settings/model";
 import { lockedByUiMode } from "../src/store/uiMode";
 
 function fakeEnv() {
@@ -401,6 +401,7 @@ describe("small helpers", () => {
     const ordered = orderSections([section("ai"), section("xp"), section("general")], "educational");
     expect(ordered.map((s) => s.id)).toEqual(["general", "xp", "ai", "gui"]);
     expect(ordered[3].form.values.ui_mode).toBe("educational");
+    expect(editableValues(section("ai"), { a: true, b: false })).toEqual({ a: true });
   });
 });
 

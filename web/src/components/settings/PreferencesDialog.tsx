@@ -7,7 +7,7 @@ import { chooseUiMode } from "../../store/ioActions";
 import { useUiMode } from "../../store/uiMode";
 import { ModalDialog } from "../forms/ModalDialog";
 import { showCritical } from "../io/messageBox";
-import { orderSections, type SettingsValues } from "./model";
+import { editableValues, orderSections, type SettingsValues } from "./model";
 import { SettingsForm } from "./SettingsForm";
 
 function PreferencesView(props: {
@@ -29,8 +29,8 @@ function PreferencesView(props: {
     setBusy(true);
     try {
       for (const section of props.sections) {
-        const changes = edits[section.id];
-        if (!changes || !Object.keys(changes).length) continue;
+        const changes = editableValues(section, edits[section.id] ?? {});
+        if (!Object.keys(changes).length) continue;
         if (section.id === "gui") {
           const mode = changes.ui_mode;
           if (mode === "default" || mode === "educational") await chooseUiMode(mode);
