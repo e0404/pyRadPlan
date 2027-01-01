@@ -61,7 +61,7 @@ dependencies = [
     "array_api_strict<3",
     "array_api_extra<0.12",
     "types-array-api<2",
-    "ipax>=0.13.0,<0.14",
+    "ipax>=0.13.0,<0.15",
     "pymatreader>=1.0.0,<2",
     "h5py>=3.11.0,<4",
     "regex>=2024.5.15",

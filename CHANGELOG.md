@@ -15,12 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pyRadPlan.datasets` describes the datasets (`ExampleDataset`, `ExampleCase`) and downloads them from HuggingFace or a web server (`HuggingFaceSource`, `WebSource`). `docs/development/example_datasets.md` explains how to contribute a dataset
 - Settings > AI (GUI and web version) explains each setting in a tooltip. "Offline mode" (`settings.ai.modelhub_offline`) also stops the download of example datasets, and can be changed in the web version too
 
+### Changed
+
+- ipax 0.14 is supported (`ipax>=0.13.0,<0.15`), and the web version uses it. It refuses invalid solver options, e.g. a misspelled `hessian`, which were ignored before
+
 ### Fixed
 
 - Web version: Preferences can be applied again on tabs with locked settings, e.g. to change "Result grid". The dialog also sent the locked ones, which the backend refused
 - DICOM CTs with unevenly spaced slices are interpolated to evenly spaced ones on import, and structures and doses follow. Before, the slices were placed at their mean spacing, which shifted anatomy (by up to 2 cm in a head and neck CT) and put contours on the wrong slices
 - matRad can optimize with the objectives of `.mat` files exported by pyRadPlan: their parameters are written as a cell array, not as a numeric array
 - `.mat` files exported by pyRadPlan and saved again in MATLAB can be loaded: MATLAB stores integer-valued vectors such as the image direction as integers, which raised a `TypeError`
+- ipax solver reports the correct `num_iter` with ipax 0.14 as well, whose `n_iter` no longer counts the starting point
 
 ## [0.11.0] - 2026-12-26
 

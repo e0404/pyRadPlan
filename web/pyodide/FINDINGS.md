@@ -37,7 +37,7 @@ with the commands in [README.md](README.md).
 | 1 | SimpleITK: not in the Pyodide 314.0.8 distribution (357 packages); no pyodide/emscripten/wasm32 wheel on PyPI (newest 2.5.7). `sitk.Image` stores CT, masks and dose (53 modules). | numpy/scipy shim, installed only in Pyodide as the separate wheel `pyradplan-sitk-shim` (import name `SimpleITK`). | `shims/SimpleITK`, `tests/` |
 | 2 | micropip dependency resolution of pyRadPlan fails (`Can't find a pure Python 3 wheel for: simpleitk`) and would pull in `pydantic_ai`, `huggingface_hub` and `safetensors`. | Install with `deps=False` from an explicit pinned list (`PURE_WHEELS`, vendored by `build.py`) plus Pyodide-built `PYODIDE_PACKAGES`. | `bootstrap.js`, `build.py` |
 | 3 | matplotlib was imported eagerly by `cst/_voi.py` (only color names), `analysis/_dvh.py` and `_qi.py` (only plotting); contourpy by `io/dicom/_export_cst.py` (only RTSTRUCT export). | Imports moved into the functions that use them (4 small edits). The pipeline, io, analysis and app import without matplotlib, saving 10.3 MB. Plotting still works with `plotting: true` (Agg, `plot_slice` to PNG verified). | 4 pyRadPlan files |
-| 4 | IPOPT is unavailable. The default `solver = "ipopt"` falls back, with a warning, to the first registered solver (ipax). | No change. ipax 0.13.0 (pure wheel) and SciPy work. The app should choose the solver explicitly. | — |
+| 4 | IPOPT is unavailable. The default `solver = "ipopt"` falls back, with a warning, to the first registered solver (ipax). | No change. ipax 0.14.0 (pure wheel) and SciPy work. The app should choose the solver explicitly. | — |
 | 5 | numba is unavailable. | The import was already guarded; `jit_backends = ""` is set anyway. | `bootstrap.js` |
 | 6 | Threads: the tqdm monitor thread cannot start (a warning). | `tqdm.tqdm.monitor_interval = 0`. `KeyboardListener` does not start a thread (stdin is not a tty). The `native_output_to_logger` thread pump is used only by IPOPT. `threading.Event` works. No multiprocessing on the path. | `bootstrap.js` |
 | 7 | No GPU backends. | `PYRADPLAN_XP_PREFER_GPU=false` and `PREFERRED_CPU_ARRAY_BACKEND=numpy` before import, and settings set again after. `app.info` reports `backend: numpy`. | `bootstrap.js` |
@@ -293,6 +293,6 @@ return as an optional reader for compressed files only.
 - Shim coverage is verified for the traced TG119 photon and proton (nominal) paths and the app
   calls above. Other paths may hit missing functions; they fail loudly.
 - B-spline matches SimpleITK to 1e-5 of the range, not bit-exactly, and is not on the traced path.
-- Pins follow the native environment (`numpydantic==1.10.0`, `pint==0.25.3`). `ipax==0.13.0`
-  matches pyproject's `>=0.13,<0.14`, whereas the native venv has 0.12.0. Pyodide's pydantic 2.12.5
+- Pins follow the native environment (`numpydantic==1.10.0`, `pint==0.25.3`). `ipax==0.14.0`
+  matches pyproject's `>=0.13,<0.15`, whereas the native venv has 0.12.0. Pyodide's pydantic 2.12.5
   and scipy 1.18.0 are within pyproject's bounds.
