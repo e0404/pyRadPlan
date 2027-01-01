@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- ipax 0.14 is supported (`ipax>=0.13.0,<0.15`), and the web version uses it. It refuses invalid solver options, e.g. a misspelled `hessian`, which were ignored before
+
+### Fixed
+
+- ipax solver reports the correct `num_iter` with ipax 0.14 as well, whose `n_iter` no longer counts the starting point
+
 ## [0.11.0] - 2026-12-26
 
 ### Added

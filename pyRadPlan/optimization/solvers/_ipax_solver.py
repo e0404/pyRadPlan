@@ -247,12 +247,15 @@ class OptimizerIpax(NonLinearOptimizer):
 
         result = ipax.solve(problem, x0, options=options, callback=self._callback)
 
+        # Not ``result.n_iter``: it also counts the starting point before ipax 0.14.
+        num_iter = int(result.history[-1].iteration) if result.history else 0
+
         logger.info(
             "ipax finished: status=%s objective=%.6e kkt=%.3e iters=%d route=%s",
             result.status.value,
             result.objective,
             result.kkt_error,
-            result.n_iter,
+            num_iter,
             result.routes.linear_solver if result.routes is not None else result.linear_solver,
         )
         if result.status not in _SUCCESS_STATES:
@@ -274,7 +277,7 @@ class OptimizerIpax(NonLinearOptimizer):
             "status": result.status.value,
             "message": message,
             "objective": float(objective_value),
-            "num_iter": max(int(result.n_iter) - 1, 0),  # ipax counts starting point
+            "num_iter": num_iter,
             "iterate_evaluations": list(self._iterate_evaluations),
             "kkt_error": float(kkt_error),
             "solve_time": float(result.solve_time),
