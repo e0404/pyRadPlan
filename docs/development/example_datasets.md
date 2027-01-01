@@ -4,12 +4,12 @@ orphan: true
 
 # Contributing example datasets
 
-*Load Example Case…* in both GUIs and `pyRadPlan.io.phantom_path` offer cases that pyRadPlan
-downloads when they are first loaded. They come from the datasets described in the package
-`pyRadPlan/datasets`, one module per dataset. To contribute one, add such a module in a pull
-request: its cases then appear in a group with the name of the dataset, together with their
-license, citation and size, and *Base Data → Example Datasets…* lists them for download. Nothing
-else has to change, neither in the GUIs nor in the loaders.
+*Load Example Case…* in both GUIs offers cases that pyRadPlan downloads when they are first
+loaded, and `pyRadPlan.datasets.download_case` downloads them in scripts. They come from the
+datasets described in the package `pyRadPlan/datasets`, one module per dataset. To contribute
+one, add such a module in a pull request: its cases then appear in a group with the name of the
+dataset, together with their license, citation and size, and *Base Data → Example Datasets…*
+lists them for download. Nothing else has to change, neither in the GUIs nor in the loaders.
 
 The files themselves are not part of the pull request. Host them where they stay available and
 do not change, e.g. on HuggingFace or Zenodo.
@@ -97,7 +97,7 @@ from .mydata import MYDATA
 register_dataset(MYDATA)
 ```
 
-Cases are loaded as `<dataset>/<case>`, here `MYDATA/PROSTATE`, so their names need no prefix. Keep
+Cases are named `<dataset>/<case>`, here `MYDATA/PROSTATE`, so their names need no prefix. Keep
 the name of the dataset short, as it is also the group in the GUI and the folder of the files.
 `pyRadPlan/datasets/cort.py` is a complete example.
 

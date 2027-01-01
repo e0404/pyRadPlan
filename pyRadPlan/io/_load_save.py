@@ -12,7 +12,7 @@ import SimpleITK as sitk
 from pyRadPlan.core import BaseDataFile, get_base_data_kind, list_base_data
 from pyRadPlan.ct import CT
 from pyRadPlan.cst import StructureSet
-from pyRadPlan.datasets import DownloadableCase, downloadable_cases
+from pyRadPlan.datasets import DownloadableCase, available_datasets, downloadable_cases
 from pyRadPlan.result import PlanResult, validate_result
 
 from .base import ANY_OBJECT, BaseExporter
@@ -133,7 +133,7 @@ def provided_phantoms() -> list[ProvidedPhantom]:
 
     The downloadable phantoms are the cases of the example datasets
     (:func:`pyRadPlan.datasets.available_datasets`). Listing them touches no network:
-    :func:`phantom_path` downloads a case when it is first used. With
+    :func:`pyRadPlan.datasets.download_case` downloads a case. With
     ``pyRadPlan.settings.ai.modelhub_offline`` only those downloaded before are listed.
     """
     phantoms = _local_provided_phantoms()
@@ -186,19 +186,20 @@ def _local_provided_phantoms() -> list[ProvidedPhantom]:
 
 def find_phantom(name: str) -> Any:
     """
-    Find a phantom like :func:`phantom_path`, without downloading it.
+    Find a phantom like :func:`phantom_path`, also one that was not downloaded yet.
 
     Returns
     -------
     Traversable or DownloadableCase
-        The phantom file, or the case to download (its ``fetch()`` returns the file).
+        The phantom file, or the case of an example dataset (its ``download()`` returns the
+        file).
     """
     stem, ending = os.path.splitext(name)
     if ending.lower() not in get_base_data_kind("phantoms").endings:
         stem = name
     candidates = [(p.name, p.path) for p in _local_provided_phantoms()]
     candidates += [(os.path.splitext(e.name)[0], e.path) for e in list_phantoms()]
-    candidates += [(case.name, case) for case in downloadable_cases()]
+    candidates += [(c.name, c) for dataset in available_datasets() for c in dataset.downloadable()]
     for candidate, found in candidates:
         if candidate.casefold() == stem.casefold():
             return found
@@ -211,8 +212,8 @@ def phantom_path(name: str) -> Any:
     Resolve a phantom by name (see :func:`provided_phantoms` and :func:`list_phantoms`).
 
     The phantoms shipped with pyRadPlan come first, then the provided ones, then those of the
-    user's and the shared phantom folders, then the downloadable ones. A downloadable phantom
-    is downloaded when it is first used.
+    user's and the shared phantom folders, then the cases of the example datasets that were
+    downloaded before. Nothing is downloaded: :func:`pyRadPlan.datasets.download_case` does that.
 
     Parameters
     ----------
@@ -230,10 +231,17 @@ def phantom_path(name: str) -> Any:
     Raises
     ------
     FileNotFoundError
-        If no phantom has that name or it cannot be downloaded.
+        If no phantom has that name or it was not downloaded yet.
     """
     found = find_phantom(name)
-    return found.fetch() if isinstance(found, DownloadableCase) else found
+    if not isinstance(found, DownloadableCase):
+        return found
+    if found.cached() is None:
+        raise FileNotFoundError(
+            f"{found.name!r} was not downloaded yet. Download it with "
+            f"pyRadPlan.datasets.download_case({found.name!r})."
+        )
+    return found.download()  # only checks the file
 
 
 def load_tg119() -> tuple[CT, StructureSet]:

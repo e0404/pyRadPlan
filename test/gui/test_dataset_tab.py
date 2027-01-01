@@ -35,12 +35,12 @@ def _dataset_dialog(monkeypatch, tmp_path):
         )
     )
 
-    def fetch(self):
+    def download(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_bytes(b"")
         return self.path
 
-    monkeypatch.setattr(DownloadableCase, "fetch", fetch)
+    monkeypatch.setattr(DownloadableCase, "download", download)
     return BaseDataDialog()
 
 
@@ -93,7 +93,7 @@ def test_dataset_tab_stops_between_cases_and_after_an_error(qapp, tmp_path, monk
     def fail(self):
         raise FileNotFoundError("no route to host")
 
-    monkeypatch.setattr(DownloadableCase, "fetch", fail)
+    monkeypatch.setattr(DownloadableCase, "download", fail)
     tab.download_all()
     _wait(qapp, tab)
     assert tab.status.text() == "no route to host" and tab.btn_download_all.isEnabled()
@@ -109,14 +109,14 @@ def test_dataset_tab_shows_the_progress(qapp, tmp_path, monkeypatch):
     tab = dialog.dataset_tab
     shown = threading.Event()
 
-    def fetch(self):
+    def download(self):
         with ProgressReporter().progress("Downloaded", 2_000_000, unit="B") as progress:
             progress.update(1_000_000)
             time.sleep(0.1)
             progress.update(1_000_000)
             assert shown.wait(20)
 
-    monkeypatch.setattr(DownloadableCase, "fetch", fetch)
+    monkeypatch.setattr(DownloadableCase, "download", download)
     tab.tree.setCurrentItem(tab.tree.topLevelItem(0).child(0))
     assert tab.progress.isHidden()
     tab.download_selected()

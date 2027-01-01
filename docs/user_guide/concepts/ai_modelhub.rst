@@ -182,7 +182,8 @@ directory or the per-user ``~/.pyradplan/.env``); the model-hub-related fields a
    * - ``modelhub_offline``
      - ``PYRADPLAN_AI_MODELHUB_OFFLINE``
      - ``False``
-     - Force ``local_files_only``
+     - Offline mode: force ``local_files_only``. Also stops the download of :ref:`example
+       datasets <example_datasets>`
    * - ``modelhub_trust_remote_code``
      - ``PYRADPLAN_AI_MODELHUB_TRUST_REMOTE_CODE``
      - ``False``

@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pyRadPlan.app._datasets import hidden_cases_note
 from pyRadPlan.io import ProvidedPhantom, provided_phantoms
 
 
@@ -83,6 +84,12 @@ class PhantomDialog(QDialog):
 
         if not self._phantoms:
             root.addWidget(QLabel("No example cases are available."))
+
+        if note := hidden_cases_note():
+            label = QLabel(note)
+            label.setWordWrap(True)
+            label.setObjectName("hidden_cases_note")
+            root.addWidget(label)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setText("Load")

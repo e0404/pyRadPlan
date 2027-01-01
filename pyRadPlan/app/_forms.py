@@ -183,10 +183,12 @@ def _bounds(constraints: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
-def field_label(name: str, meta: Any = None) -> str:
-    """Label of a form field: its ``param_meta`` label (without a colon), else its name."""
+def field_label(name: str, meta: Any = None, title: Optional[str] = None) -> str:
+    """Label of a form field: its ``param_meta`` label (without a colon), else title or name."""
     if meta is not None and getattr(meta, "label", None):
         return str(meta.label).rstrip(":")
+    if title:
+        return title
     return name.replace("_", " ").capitalize()
 
 
@@ -332,7 +334,7 @@ def build_form(
         if meta is not None and not meta.configurable:
             continue
         value = getattr(draft, name, None)
-        label = _label(name, meta)
+        label = _label(name, meta, info.title)
         if is_nested_instance(value):
             hidden = meta.hidden_entries if meta is not None else ()
             overrides = nested_overrides.get(name, {})

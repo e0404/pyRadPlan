@@ -9,10 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Example datasets that are downloaded on demand: Load Example Case… (GUI and web version) shows each dataset as a group of its own, with description, license, citation and size, and `pyRadPlan.io.phantom_path` finds its cases by name. A case is downloaded when it is first loaded, checked against its SHA-256 and kept in `~/.pyradplan/datasets/<dataset>/<version>`. The web version downloads the cases in the browser, directly from HuggingFace, and keeps them until the page is closed
+- Example datasets that are downloaded on demand: Load Example Case… (GUI and web version) shows each dataset as a group of its own, with description, license, citation and size, and downloads the chosen case when it is first loaded. In scripts, `pyRadPlan.datasets.download_case("CORT/PROSTATE")` downloads a case and returns the file for `load_patient`. Each file is checked against its SHA-256 and kept in `~/.pyradplan/datasets/<dataset>/<version>`. The web version downloads the cases in the browser, directly from HuggingFace, and keeps them until the page is closed
 - Base Data → Example Datasets… (GUI and web version) lists the datasets, shows which cases are on this computer, and downloads or removes single cases or a whole dataset, with a progress bar. Loading such a case shows the progress of its download as well
 - The CORT dataset (https://huggingface.co/datasets/DKFZ-RadOpt/CORT) as the first of them: its TG-119, prostate, liver and head and neck cases on the original CT grid (`CORT/PROSTATE`) and on matRad's coarser grid (`CORT/PROSTATE_LOWRES`)
 - `pyRadPlan.datasets` describes the datasets (`ExampleDataset`, `ExampleCase`) and downloads them from HuggingFace or a web server (`HuggingFaceSource`, `WebSource`). `docs/development/example_datasets.md` explains how to contribute a dataset
+- Settings > AI (GUI and web version) explains each setting in a tooltip. "Offline mode" (`settings.ai.modelhub_offline`) also stops the download of example datasets, and can be changed in the web version too
 
 ### Fixed
 

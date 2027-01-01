@@ -54,7 +54,7 @@ function PhantomDetails({ phantom }: { phantom: ProvidedPhantom }) {
   );
 }
 
-function PhantomView({ phantoms, close }: { phantoms: ProvidedPhantom[]; close: (value: string | null) => void }) {
+function PhantomView({ phantoms, note, close }: { phantoms: ProvidedPhantom[]; note?: string | null; close: (value: string | null) => void }) {
   const [name, setName] = useState(phantoms[0]?.name ?? "");
   const chosen = phantoms.find((p) => p.name === name);
   const groups = phantomGroups(phantoms);
@@ -99,11 +99,12 @@ function PhantomView({ phantoms, close }: { phantoms: ProvidedPhantom[]; close: 
         <p data-testid="phantom-dialog-empty">No example cases are available.</p>
       )}
       {chosen && <PhantomDetails phantom={chosen} />}
+      {note && <p data-testid="phantom-dialog-note">{note}</p>}
     </Dialog>
   );
 }
 
-/** The name of the chosen phantom, `null` if cancelled. */
-export function askPhantom(phantoms: ProvidedPhantom[]): Promise<string | null> {
-  return showDialog(({ close }) => <PhantomView phantoms={phantoms} close={close} />);
+/** The name of the chosen phantom, `null` if cancelled. `note` says why some are not listed. */
+export function askPhantom(phantoms: ProvidedPhantom[], note?: string | null): Promise<string | null> {
+  return showDialog(({ close }) => <PhantomView phantoms={phantoms} note={note} close={close} />);
 }

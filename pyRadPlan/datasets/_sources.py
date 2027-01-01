@@ -76,7 +76,7 @@ class DatasetSource(BaseModel, ABC):
         """Whether files can be downloaded in this installation."""
         return True
 
-    def fetch(self, file: str, target: Path, size: int, sha256: str) -> Path:
+    def download(self, file: str, target: Path, size: int, sha256: str) -> Path:
         """Return *target*, after downloading *file* to it if it does not exist.
 
         The download reports its progress in bytes (see :func:`pyRadPlan.core.observe_reports`).
@@ -98,7 +98,8 @@ class DatasetSource(BaseModel, ABC):
             return target
         if get_settings().ai.modelhub_offline:
             raise FileNotFoundError(
-                f"'{file}' was not downloaded before and offline mode is enabled."
+                f"'{file}' was not downloaded before, and nothing is downloaded in offline mode "
+                "(pyRadPlan.settings.ai.modelhub_offline)."
             )
         logger.info("Downloading %s to %s.", self.url(file), target)
         target.parent.mkdir(parents=True, exist_ok=True)

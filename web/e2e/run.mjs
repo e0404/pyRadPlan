@@ -221,7 +221,7 @@ try {
   await tid("btn-load-phantom").click();
   await tid("phantom-dialog").waitFor();
   const phantomLabels = await tid("phantom-choice").locator("option").allTextContents();
-  expect(phantomLabels.join() === "TG119 (local),BOXPHANTOM (local)", "Load Example Case… lists the curated phantoms only, as local files");
+  expect(phantomLabels.join() === "TG119 (local),BOXPHANTOM (local),LIVER (download, 66 MB)", "Load Example Case… lists the curated phantoms only, with where they are");
   await tid("phantom-choice").selectOption("TG119");
   await tid("phantom-dialog-ok").click();
   await page.waitForFunction(() => document.querySelector('[data-testid="dot-load"]')?.getAttribute("data-status") === "done");

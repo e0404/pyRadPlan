@@ -34,7 +34,7 @@ def check(name: str) -> int:
     failures = 0
     for case in dataset.downloadable():
         try:
-            ct, cst = load_patient(case.fetch())
+            ct, cst = load_patient(case.download())
         except Exception as exc:  # noqa: BLE001 - report every case
             failures += 1
             print(f"FAILED  {case.name}: {exc}")

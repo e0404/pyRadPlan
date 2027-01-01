@@ -30,6 +30,7 @@ from pyRadPlan.datasets import (
     HuggingFaceSource,
     WebSource,
     available_datasets,
+    download_case,
     downloadable_cases,
     get_dataset,
     register_dataset,
@@ -139,11 +140,11 @@ def test_a_case_is_listed_with_its_dataset_and_downloaded_once(server, tmp_path)
     assert (listed.path, listed.size) == ("https://example.org/set", len(server.content))
     assert server.requests == []
 
-    path = phantom_path("set/a.mat")
+    path = download_case("set/a")
     folder = tmp_path / "data" / "datasets" / "SET" / "v1" / "mat"
     assert path == folder / "A.mat" and list(folder.iterdir()) == [path]
     assert path.read_bytes() == server.content
-    assert phantom_path("SET/A") == path
+    assert download_case("SET/A") == path
     assert server.requests == [server.url]
     listed = provided_phantoms()[-1]
     assert (listed.location, listed.path, listed.size) == ("local", path, None)
@@ -162,7 +163,7 @@ def test_a_download_reports_the_bytes_received(server, monkeypatch):
     monkeypatch.setattr(ProgressReporter, "min_report_interval", 0)
     levels = []
     with _observe_levels(levels):
-        phantom_path("SET/A")
+        download_case("SET/A")
     size = len(server.content)
     assert {(level.total, level.unit) for level in levels} == {(size, "B")}
     received = [level.current for level in levels]
@@ -176,7 +177,7 @@ def test_a_stopped_download_leaves_nothing_behind(server, monkeypatch, tmp_path)
     stop = lambda level: control.request_stop() if level.fraction > 0.3 else None  # noqa: E731
     with observe_control(control), _observe_levels(levels, stop):
         with pytest.raises(ComputeCancelledError):
-            phantom_path("SET/A")
+            download_case("SET/A")
     assert levels[-1].fraction < 0.5
     assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
 
@@ -184,42 +185,62 @@ def test_a_stopped_download_leaves_nothing_behind(server, monkeypatch, tmp_path)
 def test_a_lost_connection_leaves_nothing_behind(server, tmp_path):
     server.lost_after = 3_000_000
     with pytest.raises(FileNotFoundError, match="connection lost"):
-        phantom_path("SET/A")
+        download_case("SET/A")
     assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
     server.lost_after = None
-    assert phantom_path("SET/A").read_bytes() == server.content
+    assert download_case("SET/A").read_bytes() == server.content
 
 
 def test_offline_only_downloaded_cases_are_offered(server, monkeypatch):
     monkeypatch.setattr(settings.ai, "modelhub_offline", True)
     assert "SET/A" not in [p.name for p in provided_phantoms()]
-    with pytest.raises(FileNotFoundError, match="No phantom named"):
-        phantom_path("SET/A")
-    dataset = get_dataset("set")
     with pytest.raises(FileNotFoundError, match="offline mode"):
-        DownloadableCase(dataset, dataset.cases[0]).fetch()
+        download_case("SET/A")
+    with pytest.raises(FileNotFoundError, match="offline mode"):
+        Session().load_phantom("SET/A")
 
     monkeypatch.setattr(settings.ai, "modelhub_offline", False)
-    path = phantom_path("SET/A")
+    path = download_case("SET/A")
     monkeypatch.setattr(settings.ai, "modelhub_offline", True)
-    assert phantom_path("SET/A") == path
+    assert download_case("SET/A") == path
     assert len(server.requests) == 1
+
+
+def test_phantom_path_finds_downloaded_cases_but_downloads_none(server):
+    with pytest.raises(FileNotFoundError, match=r"download_case\('SET/A'\)"):
+        phantom_path("set/a")
+    assert server.requests == []
+    path = download_case("SET/A")
+    assert phantom_path("set/a") == phantom_path("SET/A.mat") == path
+    assert len(server.requests) == 1
+
+
+def test_the_gui_command_downloads_a_case(server):
+    apps = pytest.importorskip("pyRadPlan.gui.apps", exc_type=ImportError)
+    assert apps._resolve_patient("SET/A").read_bytes() == server.content
+    with pytest.raises(FileNotFoundError, match="Patient dataset not found: SET/B"):
+        apps._resolve_patient("SET/B")
+
+
+def test_an_unknown_case_is_reported_with_the_known_ones(server):
+    with pytest.raises(KeyError, match="available: SET/A"):
+        download_case("SET/B")
 
 
 def test_a_file_with_another_content_is_refused(server):
     server.content = b"something else"
     with pytest.raises(ValueError, match="not the expected version"):
-        phantom_path("SET/A")
+        download_case("SET/A")
     assert provided_phantoms()[-1].location == "download"
 
 
 def test_a_changed_file_is_refused_until_deleted(server):
-    path = phantom_path("SET/A")
+    path = download_case("SET/A")
     path.write_bytes(b"something else")
     with pytest.raises(ValueError, match="Delete it"):
-        phantom_path("SET/A")
+        download_case("SET/A")
     path.unlink()
-    assert phantom_path("SET/A").read_bytes() == server.content
+    assert download_case("SET/A").read_bytes() == server.content
 
 
 def test_the_session_downloads_in_the_operation(server):
@@ -237,7 +258,7 @@ def test_a_wrong_web_download_leaves_nothing_behind(web, tmp_path, content):
     sha256 = hashlib.sha256(web.content).hexdigest()
     size, web.content = len(web.content), content
     with pytest.raises(ValueError, match="not the expected version"):
-        source.fetch("a.mat", tmp_path / "a.mat", size, sha256)
+        source.download("a.mat", tmp_path / "a.mat", size, sha256)
     assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
 
 
@@ -245,7 +266,7 @@ def test_a_web_download_must_stay_on_https(web, tmp_path):
     web.redirect = "http://example.org/a.mat"
     source = WebSource(base_url="https://example.org", version="1")
     with pytest.raises(FileNotFoundError, match="without https"):
-        source.fetch("a.mat", tmp_path / "a.mat", 10, hashlib.sha256(web.content).hexdigest())
+        source.download("a.mat", tmp_path / "a.mat", 10, hashlib.sha256(web.content).hexdigest())
     assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
 
 
@@ -255,7 +276,7 @@ def test_a_failed_download_names_the_address(web, tmp_path, monkeypatch):
 
     monkeypatch.setattr(urllib.request, "urlopen", fail)
     with pytest.raises(FileNotFoundError, match="example.org/a%20b.mat.*no route to host"):
-        WebSource(base_url="https://example.org/", version="1").fetch(
+        WebSource(base_url="https://example.org/", version="1").download(
             "a b.mat", tmp_path / "a b.mat", 1, "0" * 64
         )
 
@@ -374,8 +395,8 @@ def test_the_browser_downloads_in_parts_with_its_own_requests(browser):
     (case,) = downloadable_cases()
     received = []
     with observe_reports(lambda r: received.extend(level.current for level in r.levels)):
-        assert case.fetch().read_bytes() == browser.response
-    assert case.fetch() == case.path
+        assert case.download().read_bytes() == browser.response
+    assert case.download() == case.path
     assert browser.sent == [
         ("https://huggingface.co/datasets/org/set/resolve/v1/mat/A.mat", "bytes=0-3"),
         (browser.redirect, "bytes=4-7"),
@@ -387,7 +408,7 @@ def test_the_browser_downloads_in_parts_with_its_own_requests(browser):
 def test_the_browser_takes_a_whole_file_from_a_server_without_parts(browser):
     browser.parts = False
     (case,) = downloadable_cases()
-    assert case.fetch().read_bytes() == browser.response and len(browser.sent) == 1
+    assert case.download().read_bytes() == browser.response and len(browser.sent) == 1
 
 
 @pytest.mark.parametrize(
@@ -403,7 +424,7 @@ def test_the_browser_keeps_no_wrong_file(browser, name, value, error, match):
     setattr(browser, name, value)
     (case,) = downloadable_cases()
     with pytest.raises(error, match=match):
-        case.fetch()
+        case.download()
     assert case.cached() is None and list(case.path.parent.iterdir()) == []
 
 

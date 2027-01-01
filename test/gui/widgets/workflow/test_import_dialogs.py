@@ -306,6 +306,21 @@ def test_phantom_dialog_shows_license_and_citation_of_a_dataset(qapp):
     assert 'href="https://example.org/set"' in text
 
 
+def test_phantom_dialog_says_that_offline_mode_hides_cases(qapp, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QLabel
+
+    from pyRadPlan import datasets, settings
+    from pyRadPlan.gui.widgets.workflow._phantom_dialog import PhantomDialog
+
+    monkeypatch.setenv("PYRADPLAN_DATA_DIR", str(tmp_path))
+    datasets.register_dataset(datasets.CORT)
+    monkeypatch.setattr(settings.ai, "modelhub_offline", False)
+    assert PhantomDialog().findChild(QLabel, "hidden_cases_note") is None
+    monkeypatch.setattr(settings.ai, "modelhub_offline", True)
+    dialog = PhantomDialog()
+    assert "Offline mode" in dialog.findChild(QLabel, "hidden_cases_note").text()
+
+
 def test_phantom_dialog_has_no_headings_for_a_single_group(qapp):
     from pyRadPlan.gui.widgets.workflow._phantom_dialog import PhantomDialog
 

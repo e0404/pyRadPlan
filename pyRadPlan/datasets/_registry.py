@@ -1,5 +1,7 @@
 """The example datasets pyRadPlan knows."""
 
+from pathlib import Path
+
 from pyRadPlan._settings import get_settings
 
 from ._model import DownloadableCase, ExampleDataset
@@ -34,6 +36,40 @@ def get_dataset(name: str) -> ExampleDataset:
         if dataset.name.casefold() == name.casefold():
             return dataset
     raise KeyError(f"No dataset named {name!r}; available: {', '.join(_DATASETS)}")
+
+
+def get_case(name: str) -> DownloadableCase:
+    """Return a case by its name ``"<dataset>/<case>"``, ignoring case. Downloads nothing."""
+    cases = [case for dataset in _DATASETS.values() for case in dataset.downloadable()]
+    for case in cases:
+        if case.name.casefold() == name.casefold():
+            return case
+    raise KeyError(f"No case named {name!r}; available: {', '.join(c.name for c in cases)}")
+
+
+def download_case(name: str) -> Path:
+    """Download a case of an example dataset, unless it is already on this computer.
+
+    Parameters
+    ----------
+    name : str
+        ``"<dataset>/<case>"``, e.g. ``"CORT/PROSTATE"``, ignoring case.
+
+    Returns
+    -------
+    Path
+        The file, to be loaded with :func:`pyRadPlan.io.load_patient`.
+
+    Raises
+    ------
+    KeyError
+        If there is no such case.
+    FileNotFoundError
+        If the case cannot be downloaded, e.g. in offline mode.
+    ValueError
+        If the content of the file is not the expected one.
+    """
+    return get_case(name).download()
 
 
 def downloadable_cases() -> tuple[DownloadableCase, ...]:

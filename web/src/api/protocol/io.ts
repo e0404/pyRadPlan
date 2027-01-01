@@ -300,7 +300,7 @@ export interface IoMethods {
   "data.scan_dicom": { params: { files: DicomUploadFile[] }; result: DicomCatalog };
   "data.import_dicom": { params: DicomSelection; result: SessionState };
   "data.discard_dicom": { params: Record<string, never>; result: Record<string, never> };
-  "data.provided_phantoms": { params: Record<string, never>; result: { phantoms: ProvidedPhantom[] } };
+  "data.provided_phantoms": { params: Record<string, never>; result: { phantoms: ProvidedPhantom[]; note?: string | null } };
   "export.save": { params: ExportSaveParams; result: FileResult };
   "export.options": { params: Record<string, never>; result: { kinds: ExportKindSpec[] } };
   "export.bundle": { params: ExportSelection & { basename?: string }; result: FileResult };

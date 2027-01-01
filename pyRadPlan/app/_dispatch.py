@@ -192,7 +192,10 @@ def _load_phantom(session: Session, name: str) -> dict:
 def _provided_phantoms() -> dict:
     from pyRadPlan.io import provided_phantoms  # noqa: PLC0415
 
+    from ._datasets import hidden_cases_note  # noqa: PLC0415
+
     return {
+        "note": hidden_cases_note(),
         "phantoms": [
             {
                 "name": p.name,
@@ -207,7 +210,7 @@ def _provided_phantoms() -> dict:
                 "homepage": p.homepage,
             }
             for p in provided_phantoms()
-        ]
+        ],
     }
 
 

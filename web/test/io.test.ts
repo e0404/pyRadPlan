@@ -264,6 +264,22 @@ describe("menu model", () => {
     expect(phantomGroups(old)).toEqual([{ group: "", phantoms: old }]);
   });
 
+  it("offers only downloaded example cases in offline mode, which the browser version can change", async () => {
+    const backend = new MockBackend({ speed: 0 });
+    expect((await backend.request("data.provided_phantoms", {})).note).toBeNull();
+    const { sections } = await backend.request("app.settings_set", { section: "ai", values: { modelhub_offline: true } });
+    const fields = sections.find((s) => s.id === "ai")!.form.fields;
+    expect(fields.filter((f) => f.editable !== false).map((f) => f.name)).toContain("modelhub_offline");
+    expect(fields.every((f) => f.description)).toBe(true);
+
+    const { phantoms, note } = await backend.request("data.provided_phantoms", {});
+    expect(phantoms.map((p) => p.name)).toEqual(["TG119", "BOXPHANTOM"]);
+    expect(note).toContain("Offline mode");
+    expect((await backend.request("datasets.list", {})).datasets[0].blocked).toContain("Offline mode");
+    await expect(backend.request("datasets.download", { name: "CORT/LIVER" })).rejects.toMatchObject({ code: "not_available" });
+    await backend.request("app.settings_set", { section: "ai", values: { modelhub_offline: false } });
+  });
+
   it("downloads example datasets case by case and removes them", async () => {
     const handlers = createIoHandlers("native");
     const events: BackendEvent[] = [];

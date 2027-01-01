@@ -808,14 +808,14 @@ export async function refreshPhantoms(): Promise<void> {
 
 /** Qt `WorkflowWidget._on_load_phantom`: choose one of the curated phantoms, then load it. */
 export async function chooseAndLoadPhantom(): Promise<boolean> {
-  let phantoms;
+  let listing;
   try {
-    phantoms = (await call("data.provided_phantoms", {})).phantoms;
+    listing = await call("data.provided_phantoms", {});
   } catch (err) {
     reportError("Load Example Case", err);
     return false;
   }
-  const name = await askPhantom(phantoms);
+  const name = await askPhantom(listing.phantoms, listing.note);
   if (name === null) return false;
   return actions.loadPhantom(name);
 }

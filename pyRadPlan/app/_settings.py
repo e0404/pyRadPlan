@@ -40,6 +40,8 @@ AI_NO_MODEL = (
 
 _NO_HOST_FILES = "The browser runtime has no access to the files of this computer"
 
+_NO_AI_MODELS = "AI models cannot run in the browser version"
+
 
 def runtime() -> str:
     """``"pyodide"`` under Pyodide (Emscripten), else ``"native"``."""
@@ -358,8 +360,11 @@ def locked_reason(section: str, name: str) -> Optional[str]:
         return _override_reason(section, name)
     if section == "xp" and _gpu_reason() and module_missing("numba"):
         return "This runtime computes with numpy only (no GPU array backend, no numba)"
-    if section == "ai":
+    if section == "ai" and name.startswith("agents_"):
         return AI_MISSING if module_missing("pydantic_ai") else None
+    # Offline mode also covers the example datasets, which the browser version downloads
+    if section == "ai" and name != "modelhub_offline":
+        return _NO_AI_MODELS if running_in_pyodide() else None
     return None
 
 

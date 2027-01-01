@@ -106,6 +106,21 @@ def test_offline_lists_the_cases_but_downloads_none(client, data_dir, monkeypatc
     assert _call(client, "download", name="SET/B")["error"]["code"] == "not_available"
 
 
+def test_offline_mode_says_that_cases_are_not_listed(client, data_dir, monkeypatch):
+    def listing():
+        return client.ok("data.provided_phantoms", session=False)["result"]
+
+    assert listing()["note"] is None
+    _call(client, "download", name="SET/A")
+    monkeypatch.setattr(settings.ai, "modelhub_offline", True)
+    assert "SET/B" not in [p["name"] for p in listing()["phantoms"]]
+    assert "Offline mode" in listing()["note"]
+    monkeypatch.setattr(settings.ai, "modelhub_offline", False)
+    _call(client, "download", name="SET/B")
+    monkeypatch.setattr(settings.ai, "modelhub_offline", True)
+    assert listing()["note"] is None
+
+
 def test_a_shared_host_refuses_changes(data_dir):
     manager = SessionManager(allow_global_settings=False)
     for method in ("datasets.download", "datasets.remove"):

@@ -183,15 +183,20 @@ def _load_array_backend(splash: StartupSplash) -> None:
 
 
 def _resolve_patient(patient: str) -> str:
-    """Return the path of *patient*, a file/folder path or a bundled phantom name."""
+    """Return the path of *patient*, a file/folder path or a phantom name.
+
+    Like Load Example Case…, downloads a case of an example dataset if needed.
+    """
     import os  # noqa: PLC0415
 
-    from pyRadPlan.io import phantom_path  # noqa: PLC0415
+    from pyRadPlan.datasets import DownloadableCase  # noqa: PLC0415
+    from pyRadPlan.io._load_save import find_phantom  # noqa: PLC0415
 
     if os.path.exists(patient):
         return patient
     try:
-        return phantom_path(patient)
+        found = find_phantom(patient)
+        return found.download() if isinstance(found, DownloadableCase) else found
     except FileNotFoundError as exc:
         raise FileNotFoundError(f"Patient dataset not found: {patient}. {exc}") from None
 

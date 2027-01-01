@@ -27,17 +27,28 @@ Example datasets
 ----------------
 
 *Load Example Case…* in the GUIs also lists cases of open datasets, each dataset in a group of
-its own. pyRadPlan downloads a case when it is first loaded, checks its content and keeps it for
-later. The dialog shows the size of the download, the license and what to cite. In a script,
-load a case by the name of its dataset and its own:
+its own. The dialog shows the size of the download, the license and what to cite. In a script,
+download a case by the name of its dataset and its own, then load the file:
 
 .. code-block:: python
 
-    from pyRadPlan import PhotonPlan
-    from pyRadPlan.io import load_patient, phantom_path
+    from pyRadPlan import PhotonPlan, load_patient
+    from pyRadPlan.datasets import download_case
 
-    ct, cst = load_patient(phantom_path("CORT/PROSTATE_LOWRES"))
+    path = download_case("CORT/PROSTATE_LOWRES")
+    ct, cst = load_patient(path)
     pln = PhotonPlan(machine="Generic", num_of_fractions=34, dose_convention="total")
+
+pyRadPlan checks the content of the file and keeps it: the next call of
+:func:`~pyRadPlan.datasets.download_case` returns it without downloading it again. To download all
+cases of a dataset:
+
+.. code-block:: python
+
+    from pyRadPlan.datasets import get_dataset
+
+    for case in get_dataset("CORT").downloadable():
+        case.download()
 
 Downloaded files are kept in the data directory (``~/.pyradplan`` unless ``PYRADPLAN_DATA_DIR``
 names another one), by dataset and version. You can delete them at any time:
@@ -51,10 +62,10 @@ computer. There you can download single cases or a whole dataset in advance, e.g
 offline, and remove them again.
 
 :func:`~pyRadPlan.datasets.available_datasets` returns the datasets with their descriptions and
-cases. With ``pyRadPlan.settings.ai.modelhub_offline`` nothing is downloaded, and *Load Example
-Case…* lists only cases downloaded before. The version that runs entirely in the browser keeps
-downloaded cases only until the page is closed. Prefer the ``_LOWRES`` cases there, as the memory of
-the browser is limited.
+cases. In offline mode (*Settings → AI* or ``pyRadPlan.settings.ai.modelhub_offline``) nothing
+is downloaded, and *Load Example Case…* lists only cases downloaded before. The version that
+runs entirely in the browser keeps downloaded cases only until the page is closed. Prefer the
+``_LOWRES`` cases there, as the memory of the browser is limited.
 
 .. list-table::
    :header-rows: 1

@@ -140,9 +140,9 @@ class DownloadableCase:
         """Return the file if it was downloaded before, else ``None``."""
         return self.path if self.path.is_file() else None
 
-    def fetch(self) -> Path:
-        """Return the file, downloading it if necessary."""
-        return self.dataset.source.fetch(
+    def download(self) -> Path:
+        """Download the file, unless it was downloaded before, and return it."""
+        return self.dataset.source.download(
             self.case.file, self.path, self.case.size, self.case.sha256
         )
 

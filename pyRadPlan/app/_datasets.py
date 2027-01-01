@@ -23,6 +23,20 @@ def _blocked(dataset: Any) -> Optional[str]:
     return None
 
 
+def hidden_cases_note() -> Optional[str]:
+    """Why Load Example Case… does not list all cases of the datasets, ``None`` if it does."""
+    from pyRadPlan._settings import get_settings  # noqa: PLC0415
+    from pyRadPlan.datasets import available_datasets  # noqa: PLC0415
+
+    cases = [case for dataset in available_datasets() for case in dataset.downloadable()]
+    if not get_settings().ai.modelhub_offline or all(case.cached() for case in cases):
+        return None
+    return (
+        "Offline mode is enabled in the AI settings: example cases that must be downloaded first "
+        "are not listed."
+    )
+
+
 def _describe_case(case: Any) -> dict[str, Any]:
     return {
         "name": case.name,
@@ -81,7 +95,7 @@ def download(name: str) -> dict[str, Any]:
     case = cases[0]
     if case.cached() is None and (reason := _blocked(case.dataset)):
         raise PreconditionError(reason, "not_available")
-    case.fetch()
+    case.download()
     return _describe_case(case)
 
 

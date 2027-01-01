@@ -803,7 +803,7 @@ class Session(SessionEditorsMixin):
         return Operation(
             "load_path",
             f"{verb} {name}",
-            lambda: load_path_data(found.fetch(), self.allow_pickle),
+            lambda: load_path_data(found.download(), self.allow_pickle),
             self._commit_loaded,
         )
 
@@ -813,7 +813,7 @@ class Session(SessionEditorsMixin):
         return prepare_load_file(self, filename, data, kind)
 
     def load_phantom(self, name: str) -> None:
-        """Load a phantom by name, downloading it if needed (see :func:`pyRadPlan.io.phantom_path`)."""
+        """Load a phantom (see :func:`pyRadPlan.io.phantom_path`), downloading it if needed."""
         self.execute(self.prepare("load_phantom", name=name))
 
     def load_path(self, path: Any) -> None:
