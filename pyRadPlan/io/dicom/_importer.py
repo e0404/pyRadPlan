@@ -18,6 +18,7 @@ from ._import_ct import import_ct
 from ._import_cst import import_rtstruct, import_seg
 from ._import_dose import import_dose, _dose_descriptor
 from ._import_plan import import_ion_plan, plan_summary
+from ._pixels import even_slice_positions
 
 logger = logging.getLogger(__name__)
 
@@ -372,6 +373,27 @@ class DicomImporter(BaseImporter):
         self._ct = import_ct(directory, files, reporter=self, headers=self._headers)
         return self._ct
 
+    def _uneven_slice_positions(self, ct: CT) -> Optional[np.ndarray]:
+        """Return the z positions of the slices *ct* was read from if they are uneven.
+
+        ``None`` for evenly spaced, non-axial or unknown slices.
+        """
+        series_uid = getattr(ct.dicom_info, "series_instance_uid", None)
+        _, groups = self._classify()
+        headers = [
+            ds
+            for ds in (self._headers[f] for f in groups["CT"])
+            if str(getattr(ds, "SeriesInstanceUID", "")) == series_uid
+            and getattr(ds, "ImagePositionPatient", None) is not None
+        ]
+        orientation = getattr(headers[0], "ImageOrientationPatient", None) if headers else None
+        if orientation is not None and not np.allclose(
+            [float(orientation[2]), float(orientation[5])], 0.0, atol=1e-3
+        ):
+            return None
+        positions = np.unique([float(ds.ImagePositionPatient[2]) for ds in headers])
+        return None if even_slice_positions(positions) is None else positions
+
     def load_cst(
         self, ct: Optional[CT] = None, struct_file: Optional[str] = None
     ) -> Optional[StructureSet]:
@@ -398,10 +420,21 @@ class DicomImporter(BaseImporter):
         logger.info("Importing structure set %s.", os.path.basename(f))
         ct_3d = _first_phase(ct)
         if f in groups["RTSTRUCT"]:
-            vois = import_rtstruct(pydicom.dcmread(f), ct_3d, reporter=self)
+            vois = import_rtstruct(
+                pydicom.dcmread(f),
+                ct_3d,
+                reporter=self,
+                slice_positions=self._uneven_slice_positions(ct_3d),
+            )
         else:
             ct_datasets = [self._headers[c] for c in groups["CT"]]
-            vois = import_seg(pydicom.dcmread(f), ct_datasets, ct_3d, reporter=self)
+            vois = import_seg(
+                pydicom.dcmread(f),
+                ct_datasets,
+                ct_3d,
+                reporter=self,
+                slice_positions=self._uneven_slice_positions(ct_3d),
+            )
 
         if not vois:
             return None

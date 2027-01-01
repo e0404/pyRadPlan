@@ -912,6 +912,55 @@ def test_rtstruct_roundtrip_keeps_masks_touching_the_border(tmp_path):
     np.testing.assert_array_equal(sitk.GetArrayFromImage(cst2.vois[0].mask), mask)
 
 
+@pytest.mark.parametrize("structure_format", ["rtstruct", "seg"])
+def test_structures_stay_on_their_slices_of_an_uneven_ct(tmp_path, structure_format):
+    old = np.array([0.0, 2, 4, 6, 8, 13, 18, 23])
+    cube = np.zeros((8, 20, 20), np.float32)
+    cube += 100 * np.arange(8, dtype=np.float32)[:, None, None]
+    img = sitk.GetImageFromArray(cube)
+    img.SetSpacing((2.0, 2.0, 3.0))
+    ct = validate_ct(cube_hu=img)
+    masks = np.zeros((8, 20, 20), np.uint8)
+    for k in range(8):
+        masks[k, 3 : 6 + k, 4 : 15 - k] = 1
+    mask = sitk.GetImageFromArray(masks)
+    mask.CopyInformation(img)
+    voi = {"name": "Organ", "voi_type": "OAR", "mask": mask, "ct_image": ct}
+    DicomExporter(tmp_path, structure_format=structure_format).save(
+        ct=ct, cst=validate_cst([voi], ct)
+    )
+
+    def moved(position):
+        return [*position[:2], old[round(float(position[2]) / 3)]]
+
+    for path in tmp_path.rglob("*.dcm"):
+        ds = pydicom.dcmread(path)
+        if ds.Modality == "CT":
+            ds.ImagePositionPatient = moved(ds.ImagePositionPatient)
+        elif ds.Modality == "RTSTRUCT":
+            for contour in ds.ROIContourSequence[0].ContourSequence:
+                points = np.reshape(contour.ContourData, (-1, 3))
+                contour.ContourData = np.ravel([moved(p) for p in points]).tolist()
+        else:
+            for frame in ds.PerFrameFunctionalGroupsSequence:
+                plane = frame.PlanePositionSequence[0]
+                plane.ImagePositionPatient = moved(plane.ImagePositionPatient)
+        ds.save_as(path)
+
+    importer = DicomImporter(tmp_path)
+    with pytest.warns(UserWarning, match="Uneven slice spacing"):
+        imported = importer.load_ct()
+    cst = importer.load_cst(imported)
+
+    z = np.arange(0, 23, 2)
+    assert imported.cube_hu.GetSize()[2] == len(z)
+    assert imported.dicom_info.sop_instance_uids is None
+    values = sitk.GetArrayFromImage(imported.cube_hu)[:, 0, 0]
+    np.testing.assert_allclose(values, np.interp(z, old, 100 * np.arange(8)), atol=0.6)
+    nearest = np.abs(old[None, :] - z[:, None]).argmin(axis=1)
+    np.testing.assert_array_equal(sitk.GetArrayFromImage(cst.vois[0].mask), masks[nearest])
+
+
 # --------------------------------------------------------------------------
 # Prone and feet-first series
 # --------------------------------------------------------------------------

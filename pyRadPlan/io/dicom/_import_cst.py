@@ -47,7 +47,10 @@ def _mask_cube_to_voi(cube_xyz, name, ct, color, voi_type=None):
 
 
 def import_rtstruct(
-    structure_dataset, ct: CT, reporter: Optional[ProgressReporter] = None
+    structure_dataset,
+    ct: CT,
+    reporter: Optional[ProgressReporter] = None,
+    slice_positions: Optional[np.ndarray] = None,
 ) -> list[VOI]:
     """
     Convert an RTSTRUCT dataset to a list of pyRadPlan VOIs.
@@ -61,6 +64,10 @@ def import_rtstruct(
     reporter : ProgressReporter, optional
         Reporter used to publish the per-structure progress. Defaults to a
         private reporter, which still reaches context-scoped observers.
+    slice_positions : np.ndarray, optional
+        Increasing z positions of the slices the structures were drawn on, if these are
+        not the slices of *ct*, e.g. because it was interpolated to even slice spacing. Every
+        slice of *ct* then takes the contours of the nearest of them.
 
     Returns
     -------
@@ -97,7 +104,7 @@ def import_rtstruct(
 
         name = roi_structure.ROIName
         try:
-            cube_xyz = _compute_segment_mask(ct, roi_contour, interpolators)
+            cube_xyz = _compute_segment_mask(ct, roi_contour, interpolators, slice_positions)
             if cube_xyz is None or not cube_xyz.any():
                 logger.info("Skipping empty structure '%s'.", name)
                 continue
@@ -116,7 +123,11 @@ def import_rtstruct(
 
 
 def import_seg(
-    seg_dataset, ct_datasets: list, ct: CT, reporter: Optional[ProgressReporter] = None
+    seg_dataset,
+    ct_datasets: list,
+    ct: CT,
+    reporter: Optional[ProgressReporter] = None,
+    slice_positions: Optional[np.ndarray] = None,
 ) -> list[VOI]:
     """
     Convert a SEG dataset to a list of pyRadPlan VOIs.
@@ -134,6 +145,8 @@ def import_seg(
     reporter : ProgressReporter, optional
         Reporter used to publish the per-segment progress. Defaults to a
         private reporter, which still reaches context-scoped observers.
+    slice_positions : np.ndarray, optional
+        As for :func:`import_rtstruct`.
 
     Returns
     -------
@@ -149,7 +162,7 @@ def import_seg(
         pixel_array = pixel_array[np.newaxis]
     segments = seg_dataset.SegmentSequence
 
-    frame_targets = _seg_frame_targets(seg_dataset, ct, ct_datasets)
+    frame_targets = _seg_frame_targets(seg_dataset, ct, ct_datasets, slice_positions)
     frame_segments = [seg_num for seg_num, _ in frame_targets]
 
     reporter = reporter if reporter is not None else ProgressReporter()
@@ -191,6 +204,23 @@ def import_seg(
 # ---------------------------------------------------------------------------
 # Private helpers for RTSTRUCT conversion
 # ---------------------------------------------------------------------------
+
+
+def _ct_z_positions(ct):
+    """Return the z position of every CT slice."""
+    # Not ct.z, which ignores the direction: positions decrease on a feet-first CT
+    return np.array(
+        [ct.cube_hu.TransformIndexToPhysicalPoint((0, 0, k))[2] for k in range(ct.cube_dim[2])]
+    )
+
+
+def _nearest_slice(slice_positions, z):
+    """Return the index of the slice nearest to each *z*, -1 beyond half a gap outside."""
+    z = np.atleast_1d(np.asarray(z, dtype=float))
+    margin = 0.5 * float(np.abs(np.diff(slice_positions)).max(initial=0.0) or 1.0)
+    nearest = np.argmin(np.abs(np.asarray(slice_positions)[None, :] - z[:, None]), axis=1)
+    outside = (z < np.min(slice_positions) - margin) | (z > np.max(slice_positions) + margin)
+    return np.where(outside, -1, nearest)
 
 
 def _process_contour_points(sequence):
@@ -361,11 +391,12 @@ def _fill_polygon(vertices, x_start, x_stop, y_start, y_stop):
     return np.cumsum(deltas, axis=0)[:-1] > 0
 
 
-def _compute_segment_mask(ct, roi_contour, interpolators=None):
+def _compute_segment_mask(ct, roi_contour, interpolators=None, slice_positions=None):
     """Compute an (x, y, z) binary mask cube from RTSTRUCT contour data.
 
     *interpolators* is the ``(x, y)`` pair from :func:`_axis_interpolators`; it
     depends only on *ct*, so the caller builds it once for the whole structure set.
+    For *slice_positions* see :func:`import_rtstruct`.
     """
     if not hasattr(roi_contour, "ContourSequence") or not roi_contour.ContourSequence:
         return None
@@ -373,11 +404,12 @@ def _compute_segment_mask(ct, roi_contour, interpolators=None):
     x_interp, y_interp = interpolators if interpolators is not None else _axis_interpolators(ct)
 
     segment_cube = np.zeros(ct.cube_dim, dtype=np.uint8)
-    # Not ct.z, which ignores the direction: positions decrease on a feet-first CT
-    ct_z_positions = np.array(
-        [ct.cube_hu.TransformIndexToPhysicalPoint((0, 0, k))[2] for k in range(ct.cube_dim[2])]
-    )
-    z_margin = 0.5 * float(np.abs(np.diff(ct_z_positions)).max(initial=0.0) or 1.0)
+    ct_z_positions = _ct_z_positions(ct)
+    if slice_positions is None:
+        slice_positions = ct_z_positions
+        source_slices = np.arange(len(ct_z_positions))
+    else:
+        source_slices = _nearest_slice(slice_positions, ct_z_positions)
 
     planes = {}
     num_outside = 0
@@ -385,8 +417,7 @@ def _compute_segment_mask(ct, roi_contour, interpolators=None):
         points = _process_contour_points(sequence)
         if points is None:
             continue
-        z_pos = float(points[0, 2])
-        if z_pos < ct_z_positions.min() - z_margin or z_pos > ct_z_positions.max() + z_margin:
+        if _nearest_slice(slice_positions, points[0, 2])[0] < 0:
             num_outside += 1
             continue
         window, x_start, y_start, z_pos = _create_slice_mask(points, ct, x_interp, y_interp)
@@ -403,13 +434,14 @@ def _compute_segment_mask(ct, roi_contour, interpolators=None):
 
     for plane in planes.values():
         z_pos = next(iter(plane.values()))[0]
-        slice_idx = int(np.argmin(np.abs(ct_z_positions - z_pos)))
+        slice_idx = int(_nearest_slice(slice_positions, z_pos)[0])
         plane_mask = np.zeros(ct.cube_dim[:2], dtype=bool)
         for (x_start, y_start, shape, _), (_, window) in plane.items():
             # Contours on the same plane combine even-odd: an inner contour is a hole.
             plane_mask[x_start : x_start + shape[0], y_start : y_start + shape[1]] ^= window
         # Different planes mapping onto one slice accumulate.
-        segment_cube[:, :, slice_idx] |= plane_mask.astype(np.uint8)
+        targets = np.flatnonzero(source_slices == slice_idx)
+        segment_cube[:, :, targets] |= plane_mask.astype(np.uint8)[:, :, None]
 
     return segment_cube
 
@@ -433,7 +465,7 @@ def _functional_group_value(frame_group, shared_group, sequence_name, attribute)
     return None
 
 
-def _seg_frame_targets(seg_dataset, ct, ct_datasets):
+def _seg_frame_targets(seg_dataset, ct, ct_datasets, slice_positions=None):
     """Map every SEG frame to its segment number and a pixel-to-CT-voxel function.
 
     SEG frames are stored in image row/column order, so a pixel is placed through the
@@ -441,7 +473,8 @@ def _seg_frame_targets(seg_dataset, ct, ct_datasets):
     onto the CT grid, whatever the patient position or direction of the CT. Frames
     without a plane position take the geometry of the CT slice they derive from. Without
     that slice's dataset they are placed by its index, assuming the CT's in-plane
-    orientation.
+    orientation. With *slice_positions* (see :func:`import_rtstruct`) an axial frame fills
+    every CT slice whose nearest position is the frame's.
 
     Returns
     -------
@@ -462,6 +495,9 @@ def _seg_frame_targets(seg_dataset, ct, ct_datasets):
         for ds in ct_datasets or []
         if str(getattr(ds, "SeriesInstanceUID", "")) == series_uid
     }
+    source_slices = None
+    if slice_positions is not None:
+        source_slices = _nearest_slice(slice_positions, _ct_z_positions(ct))
     targets = []
 
     for frame_group in getattr(seg_dataset, "PerFrameFunctionalGroupsSequence", None) or []:
@@ -492,7 +528,14 @@ def _seg_frame_targets(seg_dataset, ct, ct_datasets):
                 orientation = _ct_orientation(image)
             if pixel_spacing is None:
                 pixel_spacing = [ct_spacing[1], ct_spacing[0]]
-            targets.append((seg_num, _plane_to_voxel(image, position, orientation, pixel_spacing)))
+            to_voxel = _plane_to_voxel(image, position, orientation, pixel_spacing)
+            if source_slices is not None and np.allclose(
+                [float(orientation[2]), float(orientation[5])], 0.0, atol=1e-3
+            ):
+                source = _nearest_slice(slice_positions, float(position[2]))[0]
+                slices = np.flatnonzero(source_slices == source) if source >= 0 else []
+                to_voxel = _on_slices(to_voxel, slices)
+            targets.append((seg_num, to_voxel))
             continue
 
         slice_idx = sop_uids.index(source_uid) if source_uid in sop_uids else None
@@ -534,6 +577,17 @@ def _plane_to_voxel(image, position, orientation, pixel_spacing):
         return idx[:, 0], idx[:, 1], idx[:, 2]
 
     return to_voxel
+
+
+def _on_slices(to_voxel, slices):
+    """Return *to_voxel* with the pixels repeated on each of the CT *slices*."""
+
+    def on_slices(rows, cols):
+        ii, jj, _ = to_voxel(rows, cols)
+        count = len(slices)
+        return np.tile(ii, count), np.tile(jj, count), np.repeat(slices, len(ii)).astype(int)
+
+    return on_slices
 
 
 def _derivation_source_uid(frame_group):

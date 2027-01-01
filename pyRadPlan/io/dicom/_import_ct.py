@@ -10,9 +10,20 @@ import pydicom
 from pyRadPlan.core import ProgressReporter
 from pyRadPlan.ct import validate_ct, CT, DicomInfo
 
-from ._pixels import read_series, reorient_to_lps, sort_slices
+from ._pixels import (
+    even_slice_positions,
+    read_series,
+    reorient_to_lps,
+    slice_offsets,
+    sort_slices,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _is_interpolated(ordered: list[pydicom.Dataset]) -> bool:
+    """Whether :func:`read_series` interpolates these sorted slices to even spacing."""
+    return even_slice_positions(slice_offsets(ordered)) is not None
 
 
 def import_ct(
@@ -28,7 +39,8 @@ def import_ct(
     pydicom (:func:`~pyRadPlan.io.dicom._pixels.read_series`), which sets origin, spacing
     and direction (orientation) from the DICOM headers as SimpleITK's GDCM reader does.
     The image is then reoriented to LPS (:func:`~pyRadPlan.io.dicom._pixels.reorient_to_lps`),
-    so that e.g. prone and feet-first series can be used for dose calculation.
+    so that e.g. prone and feet-first series can be used for dose calculation. Unevenly
+    spaced slices are interpolated to even spacing with a warning.
 
     Parameters
     ----------
@@ -70,7 +82,7 @@ def import_ct(
     dicom_info = DicomInfo.model_validate(ordered[0])
     # One UID per slice of the reoriented image, unless its slices are no longer the files
     slice_axis = np.reshape(image.GetDirection(), (3, 3))[:, 2]
-    if np.argmax(np.abs(slice_axis)) == 2:
+    if np.argmax(np.abs(slice_axis)) == 2 and not _is_interpolated(ordered):
         uids = [str(ds.SOPInstanceUID) for ds in ordered]
         dicom_info.sop_instance_uids = uids if slice_axis[2] > 0 else uids[::-1]
 

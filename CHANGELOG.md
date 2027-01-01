@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- DICOM CTs with unevenly spaced slices are interpolated to evenly spaced ones on import, and structures and doses follow. Before, the slices were placed at their mean spacing, which shifted anatomy (by up to 2 cm in a head and neck CT) and put contours on the wrong slices
 - matRad can optimize with the objectives of `.mat` files exported by pyRadPlan: their parameters are written as a cell array, not as a numeric array
 - `.mat` files exported by pyRadPlan and saved again in MATLAB can be loaded: MATLAB stores integer-valued vectors such as the image direction as integers, which raised a `TypeError`
 
