@@ -37,7 +37,7 @@ export const PURE_WHEELS = [
   "array-api-strict==2.6.1",
   "flexcache==0.3",
   "flexparser==0.4",
-  "ipax==0.13.0",
+  "ipax==0.14.0",
   "numpydantic==1.10.0",
   "pint==0.25.3",
   "pydantic-settings==2.15.0",
