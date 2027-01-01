@@ -345,7 +345,8 @@ A server host therefore needs one process (or worker) per user until this change
   `PreconditionError(code="not_available")`; `app.info` reports it as the unavailable
   `pickle_load` feature and `pickle` import format.
 - `allow_global_settings=False` refuses `app.settings_set`, `base_data.add`, `base_data.remove`,
-  `datasets.download` and `datasets.remove` (and with them the environment variable changes of the settings dialog).
+  `datasets.download`, `datasets.remove` and `data.load_phantom` of an example case that was not
+  downloaded yet (and with them the environment variable changes of the settings dialog).
 
 **Pickles in the browser.** Unpickling runs arbitrary code, which in the page could read the
 patient data and send it out despite the "nothing is uploaded" notice. Under Pyodide pickle

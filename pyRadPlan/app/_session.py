@@ -255,6 +255,9 @@ class Session(SessionEditorsMixin):
         events. A host with its own log handler (the Qt log panel) turns this off.
     allow_pickle
         Whether pickle files may be loaded (they run code); never under Pyodide.
+    allow_downloads
+        Whether :meth:`load_phantom` may download an example case, which is kept in the data
+        directory of the process.
     """
 
     def __init__(  # noqa: PLR0913 - keyword-only host options
@@ -271,9 +274,11 @@ class Session(SessionEditorsMixin):
         options: Optional[Mapping[str, Any]] = None,
         capture_logs: bool = True,
         allow_pickle: bool = True,
+        allow_downloads: bool = True,
     ) -> None:
         self.id = session_id
         self.allow_pickle = allow_pickle
+        self.allow_downloads = allow_downloads
         self._owns_workspace = workspace is None
         self.workspace = workspace if workspace is not None else Workspace()
         self.auto_plan = auto_plan
@@ -798,6 +803,10 @@ class Session(SessionEditorsMixin):
         found = find_phantom(name)
         if not isinstance(found, DownloadableCase):
             return self._prepare_load_path(found, label=f"Loading {name}")
+        if found.cached() is None and not self.allow_downloads:
+            raise PreconditionError(
+                f"This host does not allow downloading {found.name}", "not_available"
+            )
         # Downloaded by the operation, which hosts run in the background
         verb = "Loading" if found.cached() is not None else "Downloading"
         return Operation(

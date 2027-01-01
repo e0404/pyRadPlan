@@ -390,8 +390,8 @@ handler on the process-wide `pyRadPlan` logger and the settings, base data and e
 variables are process-wide. `SessionManager(allow_pickle=..., allow_global_settings=...)` lets a
 host narrow it: `allow_pickle=false` refuses pickle loading (`data.load_file`, `data.load_dij`,
 `base_data.add` of a pickle phantom), `allow_global_settings=false` refuses `app.settings_set`,
-`base_data.add`, `base_data.remove`, `datasets.download` and `datasets.remove` with
-`PreconditionError(code="not_available")`. Both default
+`base_data.add`, `base_data.remove`, `datasets.download`, `datasets.remove` and `data.load_phantom`
+of an example case that was not downloaded yet with `PreconditionError(code="not_available")`. Both default
 to the native single-user behaviour. They are guards, not isolation between users. The flags are
 set by the host, never by a request (`session.create` `options` cannot change them).
 

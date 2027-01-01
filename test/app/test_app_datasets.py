@@ -3,7 +3,7 @@ import hashlib
 import pytest
 
 from pyRadPlan import settings
-from pyRadPlan.app import SessionManager, dispatch
+from pyRadPlan.app import PreconditionError, SessionManager, dispatch
 from pyRadPlan.datasets import DatasetSource, ExampleCase, ExampleDataset, register_dataset
 
 
@@ -127,3 +127,16 @@ def test_a_shared_host_refuses_changes(data_dir):
         request = {"id": 1, "session": None, "method": method, "params": {"name": "SET/A"}}
         response = dispatch(request, manager=manager)
         assert response["error"]["code"] == "not_available"
+
+
+def test_a_shared_host_loads_only_downloaded_cases(client, data_dir, monkeypatch):
+    loaded = []
+    monkeypatch.setattr("pyRadPlan.app._io.load_path_data", lambda path, _: loaded.append(path))
+    monkeypatch.setattr("pyRadPlan.app._session.Session._commit_loaded", lambda *_: None)
+    session = SessionManager(allow_global_settings=False).create()
+    with pytest.raises(PreconditionError) as error:
+        session.load_phantom("SET/A")
+    assert error.value.code == "not_available" and _downloaded(client) == []
+    _call(client, "download", name="SET/A")
+    session.load_phantom("SET/A")
+    assert len(loaded) == 1

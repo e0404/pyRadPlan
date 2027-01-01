@@ -43,8 +43,9 @@ class SessionManager:
         Whether sessions may load pickle files, which run code (never under Pyodide).
     allow_global_settings
         Whether requests may change what is shared by the whole process: ``app.settings_set``,
-        ``base_data.add`` / ``base_data.remove`` and ``datasets.download`` /
-        ``datasets.remove``. A host serving several users turns this off.
+        ``base_data.add`` / ``base_data.remove``, ``datasets.download`` /
+        ``datasets.remove`` and the download of an example case by ``data.load_phantom``. A
+        host serving several users turns this off.
 
     Notes
     -----
@@ -81,6 +82,7 @@ class SessionManager:
             raise ValueError(f"Session {session_id!r} exists already")
         session = self._factory(session_id, **options)
         session.allow_pickle = session.allow_pickle and self.allow_pickle
+        session.allow_downloads = session.allow_downloads and self.allow_global_settings
         self._sessions[session_id] = session
         return session
 
