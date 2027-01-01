@@ -46,7 +46,9 @@ def pytest_sessionfinish(session, exitstatus):
 # On Windows, os._exit still runs the DLLs' detach handlers (ExitProcess), in which PySide6
 # faults with the QApplication alive; deleting the application first occasionally hangs instead.
 # TerminateProcess runs neither.
-@pytest.hookimpl(trylast=True)
+#
+# Runs first, as pytest's own hook collects the garbage, which faults in the same way.
+@pytest.hookimpl(tryfirst=True)
 def pytest_unconfigure(config):
     qt_widgets = sys.modules.get("PySide6.QtWidgets")
     if qt_widgets is None or qt_widgets.QApplication.instance() is None:
