@@ -57,6 +57,28 @@ ct = data["ct"]
 cst = data["cst"]
 
 # %% [markdown]
+# ## Example datasets
+#
+# pyRadPlan knows open datasets whose cases can be downloaded, e.g. the CORT dataset with a
+# prostate, a liver and a head and neck patient.
+# %%
+from pyRadPlan.datasets import available_datasets, download_case  # noqa: E402
+
+for dataset in available_datasets():
+    print(f"{dataset.name}: {dataset.description}")
+    for case in dataset.downloadable():
+        state = "on this computer" if case.cached() else f"download, {case.size / 1e6:.0f} MB"
+        print(f"  {case.name} ({state})")
+
+# %% [markdown]
+# `download_case` downloads a case (here 12 MB) into `~/.pyradplan/datasets` and returns the path
+# of the file. If the case is already there, nothing is downloaded again.
+# %%
+cort_path = download_case("CORT/TG119_LOWRES")
+ct_cort, cst_cort = load_patient(cort_path)
+print("Loaded structures:", [voi.name for voi in cst_cort.vois])
+
+# %% [markdown]
 # ## Saving data
 #
 # `save_data` writes one or more objects. The format is chosen (in this order) from an

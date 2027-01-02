@@ -51,25 +51,43 @@ num_threads : int
     Number of CPU threads used for simulation execution.
 num_runs : int
     Number of Monte Carlo runs for statistical averaging.
+ignore_outside_patient : bool
+    Zero the dose (and LET / biological quantities) in voxels outside all cst structures.
+    Defaults to False.
 
 external_calculation : bool | str
     Flag or mode indicating whether external TOPAS execution is used.
 
-physics_modules : dict
-    Dictionary defining Geant4 physics lists used in the simulation.
+em_range_min : float or None
+    Lower energy limit of the EM tables in eV (``Ph/<list>/EMRangeMin``). ``None`` keeps
+    the TOPAS default.
+em_range_max : float or None
+    Upper energy limit of the EM tables in MeV (``Ph/<list>/EMRangeMax``). TOPAS 4.0
+    builds its tables only up to 500 MeV by default. Alpha tables are in total kinetic energy, so
+    helium above 125 MeV/u would get ranges that are too short. ``None`` keeps the TOPAS
+    default.
+em_bins_per_decade : int or None
+    Number of EM table bins per energy decade (``Ph/<list>/EMBinsPerDecade``).
+    ``None`` keeps the TOPAS default.
+physics_modules : list[str]
+    Geant4 physics modules used in the simulation. Defaults to a preset for ion therapy
+    (``g4em-standard_opt4``, ``g4h-phy_QGSP_BIC_HP``, ``g4ion-QMD``, ...). Photon plans
+    use ``g4em-standard_opt4`` alone as long as the preset is not changed.
 
 scorer : dict
-    Configuration of scoring options (dose to medium, water, LET, output type).
+    Configuration of scoring options (dose to medium, water, LET, output type). The LET
+    scorer is switched on when LET is computed or a biological model needs it. The
+    physical dose is the dose to medium, or the dose to water when only that is scored.
+calc_bio_dose : "auto" or bool
+    Compute the biological influence matrices of an LET-based model from the scored LET.
+calc_let : "auto" or bool
+    Store the LET-weighted dose (``let_dose``); ``"auto"`` when the model needs LET.
 
 material_converter : dict
-    Configuration for material conversion strategy. ``mode`` is one of
-    'RSP' (density from the stopping power HLUT on ``rsp_material``),
-    or 'Schneider' (TOPAS Schneider converter read from a file).
-    ``schneider_file`` selects the file: 'default'
-    (``TOPAS_schneider_converter.txt.in``), 'pyRadMC'
-    (``TOPAS_schneider_converter_pyRadMC.txt.in``, reproducing the pyRadMC engine's
-    default CT calibration), or a path. The CT is clamped to the file's
-    ``SchneiderHounsfieldUnitSections`` range.
+    Material conversion: ``"mode"`` is ``"RSP"`` (water at the RSP of each HU) or
+    ``"Schneider"`` (tissue compositions by HU). In Schneider mode ``"converter_file"`` is a
+    TOPAS Schneider parameter file; ``None`` uses the TOPAS example converter and
+    ``"pyRadMC"`` one that reproduces the pyRadMC engine's default CT calibration.
 
 input_filenames : dict
     Paths to TOPAS input template files for beam setup, scorers, and converters.
@@ -78,7 +96,9 @@ base_topas_folder : pathlib.Path
     Base directory containing TOPAS template and configuration files.
 
 simu_dir : str
-    Output directory for simulation runs, typically date-stamped.
+    Output directory for simulation runs, typically date-stamped. Defaults to
+    ``<data_dir>/topas/<date>`` (see :func:`pyRadPlan.core.get_data_dir`), so the
+    installed package directory is never written to.
 
 magnetic_field : tuple of float, optional
     Static magnetic flux density ``(Bx, By, Bz)`` in tesla, in the LPS world
@@ -99,21 +119,22 @@ magnetic_field_center : tuple of float, optional
 
 import logging
 import os
+from pathlib import Path
 from datetime import datetime
 import sys
-from typing import Any, Optional, Union
+from typing import Any, ClassVar, Literal, Optional, Union
 import numpy as np
 import SimpleITK as sitk
 from jinja2 import Template
 
+from pyRadPlan.biology.models import bio_influence_from_let
+from pyRadPlan.core import get_data_dir
 from pyRadPlan.ct import CT, resample_ct, default_hlut
 from pyRadPlan.cst import StructureSet
 from pyRadPlan.dij import Dij
 from pyRadPlan.plan import Plan
-from pyRadPlan.geometry import iec_interval_to_bev
-from pyRadPlan.machines._load import load_from_name
 from pyRadPlan.stf import Beam, SteeringInformation
-from ._base_montecarlo import MonteCarloEngineAbstract
+from ._base_montecarlo import MonteCarloEngineAbstract, ScoredLETBioMixin
 from ._beam_aperture import EMISSION_MARGIN, BeamAperture, field_aperture_for_beam
 
 if sys.version_info < (3, 10):
@@ -125,7 +146,7 @@ else:
 logger = logging.getLogger(__name__)
 
 
-class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
+class ParticleTOPASMCEngine(ScoredLETBioMixin, MonteCarloEngineAbstract):
     # constants
 
     short_name = "TOPAS"
@@ -139,6 +160,13 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         "photons",
     ]  # add more if needed
 
+    # TOPAS' ProtonLET scorer gives the dose-averaged LET of primary and secondary protons
+    # only, so LET-based biological models are restricted to proton plans.
+    computes_bio_influence = True
+    bio_kernel_quantities = ()
+    bio_scored_quantities = ("let:LETd",)
+    bio_scored_radiation_modes = ("protons",)
+
     available_source_models = ["biGaussian", "photonBeamlet"]
 
     _photon_source_plane_dist = 10.0  # mm below the focal point
@@ -149,9 +177,28 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
     _bld_jaw_length = 50.0  # minimum TsJaws block extent along its travel (LX), device plane
     _bld_jaw_width = 300.0  # TsJaws block extent across its travel (LY), device plane
 
+    _ion_physics_modules = (
+        "g4em-standard_opt4",
+        "g4h-phy_QGSP_BIC_HP",
+        "g4decay",
+        "g4h-elastic_HP",
+        "g4stopping",
+        "g4ion-QMD",
+        "g4radioactivedecay",
+    )
+    _photon_physics_modules = ("g4em-standard_opt4",)
+
+    # A LET-based biological model adds the LET scorer in every calculation
+    _per_calculation_settings: ClassVar[tuple[str, ...]] = (
+        *MonteCarloEngineAbstract._per_calculation_settings,
+        "scorer",
+    )
+
     radiation_mode: str
 
     external_calculation: Union[str, bool]
+    calc_bio_dose: Union[Literal["auto"], bool]
+    calc_let: Union[Literal["auto"], bool]
 
     radiation_mode: str
     source_model: str
@@ -163,7 +210,10 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
     ignore_outside_patient: bool
 
     physics_modules: list[str]
-    base_topas_folder = resources.files("pyRadPlan.data.TOPAS")
+    em_range_min: Optional[float]
+    em_range_max: Optional[float]
+    em_bins_per_decade: Optional[int]
+    base_topas_folder = resources.files("pyRadPlan.data.topas")
     input_filenames = {
         "beam_biGaussian": base_topas_folder
         / "input"
@@ -174,7 +224,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         / "beam_setup"
         / "TOPAS_beam_setup_photonBeamlet.txt.in",
         "beam_mlc": base_topas_folder / "input" / "beam_setup" / "TOPAS_beam_setup_mlc.txt.in",
-        "matConv_Schneider_loadFromFile": base_topas_folder
+        "matConv_Schneider_default": base_topas_folder
         / "input"
         / "material_converter"
         / "TOPAS_schneider_converter.txt.in",
@@ -203,7 +253,9 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
 
     material_converter = {
         "mode": "RSP",  # "Schneider", "RSP"
-        "schneider_file": "default",  # "default", "pyRadMC", or a path to a Schneider file
+        # Schneider parameter file; None uses the TOPAS example converter shipped with
+        # pyRadPlan, "pyRadMC" the one matching the pyRadMC engine
+        "converter_file": None,
     }
 
     _template_filenames = {
@@ -213,6 +265,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
     }
     _label: str = "pyRadPlan_plan"
     _patient_filename = "pyRadPlan_cube"
+    _magnetic_field_filename = "pyRadPlan_bfield.TABLE"
 
     def __init__(self, pln: Union[Plan, dict] = None):
         ### Public attributes ###
@@ -228,25 +281,24 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         self.rsp_material = "G4_WATER"
 
         self.scaling_factor = None
-
-        self.ignore_outside_patient = True
+        self.ignore_outside_patient = False
 
         self.external_calculation = True
+        self.calc_bio_dose = "auto"
+        self.calc_let = "auto"
+        # instance copies, so changing an entry leaves the class defaults alone
+        self.scorer = dict(type(self).scorer)
+        self.material_converter = dict(type(self).material_converter)
+        self.input_filenames = dict(type(self).input_filenames)
 
-        self.physics_modules = {
-            "default": [
-                "g4em-standard_opt4",
-                "g4h-phy_QGSP_BIC_HP",
-                "g4decay",
-                "g4h-elastic_HP",
-                "g4stopping",
-                "g4ion-QMD",
-                "g4radioactivedecay",
-            ],
-            "photons": ["g4em-standard_opt4"],
-        }
+        self.physics_modules = list(self._ion_physics_modules)
 
-        self.simu_dir: str = self.base_topas_folder.joinpath(datetime.now().strftime("%Y-%m-%d"))
+        # EM table range, see the class docstring
+        self.em_range_min = 100.0  # eV
+        self.em_range_max = 9500.0  # MeV
+        self.em_bins_per_decade = 20  # as in g4em-standard_opt4
+
+        self.simu_dir: str = get_data_dir() / "topas" / datetime.now().strftime("%Y-%m-%d")
 
         self.magnetic_field: Optional[tuple[float, float, float]] = None
         self.magnetic_field_radius: Optional[float] = None
@@ -255,6 +307,9 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         ### Private attributes ###
         self._computed_quantities = []
         self._weight_sum = 1.0
+        self._bio_evaluator = None
+        self._bio_influence_names: tuple[str, ...] = ()
+        self._let_dose = None
 
         super().__init__(pln)
 
@@ -263,6 +318,42 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         if self.scaling_factor is not None:
             return self.scaling_factor
         return 1e9 if self.radiation_mode == "photons" else 1e6
+
+    def _physics_modules_to_write(self) -> list[str]:
+        """Return the configured modules, or the photon preset if the ion preset is unchanged."""
+        modules = list(self.physics_modules)
+        if self.radiation_mode == "photons" and modules == list(self._ion_physics_modules):
+            return list(self._photon_physics_modules)
+        return modules
+
+    def _input_only_settings(self, directory: Path) -> dict[str, Any]:
+        return {"simu_dir": directory, "external_calculation": True}
+
+    def _expected_input_files(self, directory: Path, stf: SteeringInformation) -> list[Path]:
+        files = [directory / f"{self._patient_filename}.dat"]
+        files.append(directory / f"{self._patient_filename}.txt")
+        if self.magnetic_field is not None:
+            files.append(directory / self._magnetic_field_filename)
+        for beam_ix in range(len(stf.beams)):
+            files.append(directory / f"beamSetup_{self._label}_field{beam_ix}.txt")
+            files.extend(
+                directory / f"pyRadPlan_plan_field{beam_ix}_run{run_ix}.txt"
+                for run_ix in range(self.num_runs)
+            )
+        return files
+
+    def existing_input_files(self, directory: Union[str, os.PathLike]) -> list[Path]:
+        directory = Path(directory)
+        if not directory.is_dir():
+            return []
+        patterns = (
+            f"{self._patient_filename}.dat",
+            f"{self._patient_filename}.txt",
+            self._magnetic_field_filename,
+            "beamSetup_pyRadPlan_plan_field*.txt",
+            "pyRadPlan_plan_field*_run*.txt",
+        )
+        return sorted({path for pattern in patterns for path in directory.glob(pattern)})
 
     def _write_plan_file(self, beams_topas: list[dict], beam_ix: int) -> None:
         """Write  TOPAS files for external simulation."""
@@ -295,9 +386,12 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
             "trans_y": np.round(beams_topas[beam_ix]["iso_center"][1], 6),
             "trans_z": np.round(beams_topas[beam_ix]["iso_center"][2], 6),
             "input_beam_definition": "".join(input_beam_definition),
-            "physics_modules": self.physics_modules.get(
-                self.radiation_mode, self.physics_modules["default"]
+            "em_range_min": self.em_range_min,
+            "em_range_max": self.em_range_max,
+            "em_bins_per_decade": (
+                None if self.em_bins_per_decade is None else int(round(self.em_bins_per_decade))
             ),
+            "physics_modules": self._physics_modules_to_write(),
         }
 
         try:
@@ -318,7 +412,8 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         self, beams_topas: list[dict], beam_ix: int, particle_a: int
     ) -> list[str]:
         # write beam Profile
-        beam_path = self.input_filenames["beam_" + self.source_model]
+        source_model = "photonBeamlet" if self.radiation_mode == "photons" else self.source_model
+        beam_path = self.input_filenames["beam_" + source_model]
         lines = []
         if not os.path.exists(beam_path):
             print(f"Warning: beam file does not exist: {beam_path}")
@@ -328,7 +423,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                     lines.extend(line)
         # Write Beam Parameters, Energy, Energy Spread, Emittance, Position, Angle, Current
         # Go through the available source models and handle the selected source model
-        if self.source_model == "biGaussian":
+        if source_model == "biGaussian":
             lines.extend(
                 self.helper_write_beam_params(
                     beams_topas,
@@ -371,10 +466,10 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                     beams_topas, beam_ix, "CorrelationY", "corr_y", "", "uv"
                 )
             )
-        elif self.source_model == "photonBeamlet":
+        elif source_model == "photonBeamlet":
             lines.extend(self._write_photon_source(beams_topas[beam_ix]))
         else:
-            logger.error(f"# Unknown source model: {self.source_model}\n")
+            logger.error(f"# Unknown source model: {source_model}\n")
         return lines
 
     @classmethod
@@ -438,7 +533,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         model. Histogram bins are represented by their midpoints.
         """
         if self.spectrum_beam is not None:
-            from pyradmc import ali_rogers_mv
+            from pyradmc import ali_rogers_mv  # noqa: PLC0415
 
             spectrum = ali_rogers_mv(self.spectrum_beam)
             edges, weights = spectrum.edges, spectrum.bin_probabilities
@@ -453,13 +548,13 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                     weights = weights / (0.5 * (edges[:-1] + edges[1:]))
             else:
                 try:
-                    from ._pyradmc import spectrum_from_model
+                    from ._pyradmc import spectrum_from_model  # noqa: PLC0415
 
                     spectrum = spectrum_from_model(model)
                 except ImportError as exc:
                     raise ImportError(
                         "The machine's analytic MV photon spectrum is evaluated by pyRadMC; "
-                        "install it (pip install pyRadPlan[pyradmc]) or provide a histogram "
+                        'install it (pip install "pyRadPlan[mc]") or provide a histogram '
                         "spectrum."
                     ) from exc
                 edges, weights = spectrum.edges, spectrum.bin_probabilities
@@ -544,7 +639,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
             outside = np.einsum("ij,ij->i", radial, radial) >= self.magnetic_field_radius**2
             values[outside] = 0.0
 
-        file_name = "pyRadPlan_bfield.TABLE"
+        file_name = self._magnetic_field_filename
         header = (
             f"{num_nodes[0]} {num_nodes[1]} {num_nodes[2]} 2\n"
             " 1 X [MM]\n 2 Y [MM]\n 3 Z [MM]\n"
@@ -576,30 +671,16 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
 
         # Material conversion
         input_material_definition = []
-        if self.material_converter["mode"] == "RSP":
-            material_converter = "MaterialTagNumber"
-            hlut = default_hlut()
-            unique_materials = np.unique(image_cube)
-            unique_rsp = np.interp(unique_materials, hlut[:, 0], hlut[:, 1])
-            for hu, value in zip(unique_materials, unique_rsp):
-                material_name = self._hu_material_name(hu)
-                input_material_definition.append(
-                    's:Ma/{}/BaseMaterial = "{}" \n'.format(material_name, self.rsp_material)
-                )
-                input_material_definition.append(
-                    "d:Ma/{}/Density = {} g/cm3\n".format(material_name, value)
-                )
-            input_material_definition.extend(self._material_tag_lines(unique_materials))
-        elif self.material_converter["mode"] == "Schneider":
+        mode = self.material_converter.get("mode")
+        if mode == "Schneider":
             material_converter = "Schneider"
-            schneider_lines = self._read_material_converter_file(self._schneider_file_path())
-            input_material_definition.extend(schneider_lines)
-            hu_range = self._schneider_hu_range(schneider_lines)
-            if hu_range is not None:
-                # HU outside the converter's sections take the boundary values
-                image_cube = np.clip(image_cube, *hu_range)
-        else:
-            logger.error(f"Unknown material converter mode: {self.material_converter['mode']}")
+            input_material_definition, (hu_min, hu_max) = self._read_schneider_converter()
+            # The Schneider tables cover a fixed HU range (e.g. air at -1024 HU -> -1000)
+            image_cube = np.clip(image_cube, hu_min, hu_max).astype(np.int16)
+        elif mode != "RSP":
+            raise ValueError(
+                f"Unknown TOPAS material converter mode '{mode}' (use 'RSP' or 'Schneider')."
+            )
 
         # write ct cube
         try:
@@ -612,6 +693,36 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         except Exception as e:
             logger.warning(f"An unexpected error occurred: {e}")
 
+        if mode == "RSP":
+            material_converter = "MaterialTagNumber"
+            hlut = default_hlut()
+            unique_materials = np.unique(image_cube)
+            unique_rsp = np.interp(unique_materials, hlut[:, 0], hlut[:, 1])
+            for idx, value in enumerate(unique_rsp):
+                material_name = str(unique_materials[idx]).replace("-", "m")
+                input_material_definition.append(
+                    's:Ma/Material_HU_{}/BaseMaterial = "{}" \n'.format(
+                        material_name, self.rsp_material
+                    )
+                )
+                input_material_definition.append(
+                    "d:Ma/Material_HU_{}/Density = {} g/cm3\n".format(material_name, value)
+                )
+
+            input_material_definition.append(
+                f"iv:Ge/Patient/MaterialTagNumbers = {len(unique_materials)} "
+            )
+            input_material_definition.append(" ".join(str(int(val)) for val in unique_materials))
+            input_material_definition.append("\n")
+            input_material_definition.append(
+                f"sv:Ge/Patient/MaterialNames = {len(unique_materials)} "
+            )
+            input_material_definition.append(
+                " ".join(
+                    f'"Material_HU_{str(name).replace("-", "m")}"' for name in unique_materials
+                )
+            )
+            input_material_definition.append("\n")
         template_variables = {
             "world_material": self.room_material,
             "material_converter": material_converter,
@@ -640,43 +751,45 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         except Exception as e:
             logger.warning(f"An unexpected error occurred: {e}")
 
-    def _schneider_file_path(self):
-        schneider_file = self.material_converter.get("schneider_file", "default")
-        key = f"matConv_Schneider_{schneider_file}"
-        if schneider_file == "default":
-            key = "matConv_Schneider_loadFromFile"
-        return self.input_filenames.get(key, schneider_file)
+    def _read_schneider_converter(self) -> tuple[list[str], tuple[int, int]]:
+        """
+        Read the Schneider converter parameters and the HU range their tables cover.
 
-    @staticmethod
-    def _schneider_hu_range(lines: list[str]) -> Optional[tuple[int, int]]:
-        for line in lines:
-            if line.split("=")[0].strip().endswith("Ge/Patient/SchneiderHounsfieldUnitSections"):
-                sections = [int(v) for v in line.split("=")[1].split()[1:]]
-                return sections[0], sections[-1] - 1
-        return None
+        Returns the parameter lines without ``Ge/Patient/ImagingToMaterialConverter``, which
+        the patient file sets itself, and the lowest and highest HU of
+        ``Ge/Patient/SchneiderHounsfieldUnitSections``.
+        """
+        path = self.material_converter.get("converter_file")
+        name = "default" if path is None else path
+        path = self.input_filenames.get(f"matConv_Schneider_{name}", path)
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"TOPAS Schneider converter file not found: {path}")
+        with open(path, "r") as converter_file:
+            lines = converter_file.readlines()
 
-    @staticmethod
-    def _read_material_converter_file(path) -> list[str]:
-        if not os.path.exists(path):
-            logger.warning(f"Material converter file does not exist: {path}")
-            return []
-        with open(path, "r") as mat_conv_file:
-            return mat_conv_file.readlines()
+        def parameter_name(line: str) -> str:
+            if line.lstrip().startswith("#") or "=" not in line:
+                return ""
+            return line.split("=", 1)[0].strip().lower()
 
-    @staticmethod
-    def _hu_material_name(hu) -> str:
-        return "Material_HU_{}".format(str(int(hu)).replace("-", "m"))
-
-    def _material_tag_lines(self, unique_materials: np.ndarray) -> list[str]:
-        num = len(unique_materials)
-        return [
-            f"iv:Ge/Patient/MaterialTagNumbers = {num} ",
-            " ".join(str(int(val)) for val in unique_materials),
-            "\n",
-            f"sv:Ge/Patient/MaterialNames = {num} ",
-            " ".join(f'"{self._hu_material_name(hu)}"' for hu in unique_materials),
-            "\n",
+        lines = [
+            line
+            for line in lines
+            if not parameter_name(line).endswith("ge/patient/imagingtomaterialconverter")
         ]
+        sections = [
+            line
+            for line in lines
+            if parameter_name(line).endswith("ge/patient/schneiderhounsfieldunitsections")
+        ]
+        if not sections:
+            raise ValueError(
+                f"TOPAS Schneider converter file {path} defines no "
+                "Ge/Patient/SchneiderHounsfieldUnitSections."
+            )
+        bounds = sections[-1].split("=", 1)[1].split()[1:]
+        # The last section bound is exclusive
+        return lines, (int(float(bounds[0])), int(float(bounds[-1])) - 1)
 
     def _write_run_file(self, beam_ix: int) -> None:
         """Write  TOPAS files for external simulation."""
@@ -738,22 +851,23 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         dict
             The dose influence matrix containing the calculated dose.
         """
-        # Photon beams whose stf carries beam-limiting device settings (FieldShapeAsBLD
-        # beamlets with MLC/jaw positions) are simulated as one open field through the
-        # collimator geometry. Each such beam is a single history-sampling unit with the
-        # effective weight (mean beamlet weight x emission area / bixel area), so the normalization in
-        # _read_external stays the same as for beamlet fields.
-        bld_fields = [None] * len(stf.beams)
-        if self.radiation_mode == "photons":
-            bld_machine = load_from_name(stf.beams[0].radiation_mode, stf.beams[0].machine)
-            bld_fields = [self._bld_field(beam, bld_machine) for beam in stf.beams]
-        unit_weights = []
-        for beam, bld_field in zip(stf.beams, bld_fields):
-            if bld_field is None:
-                unit_weights.extend(bl.weight for ray in beam.rays for bl in ray.beamlets)
-            else:
-                unit_weights.append(bld_field["weight"])
-        self._weight_sum = sum(unit_weights)
+        if not self._calc_dose_direct:
+            raise NotImplementedError(
+                "TOPAS computes forward doses only (one dose cube per beam), not a dose "
+                "influence matrix. Use calc_dose_forward with the TOPAS engine, or another "
+                "engine (e.g. a pencil-beam engine or FRED) for calc_dose_influence."
+            )
+        # The CT is written in array order and the isocenter placed assuming axis-aligned
+        # voxels, so a rotated or mirrored grid would put the anatomy in the wrong place
+        if not np.allclose(self.dose_grid.direction, np.eye(3)):
+            raise NotImplementedError(
+                "TOPAS only supports CTs with an identity direction matrix, got "
+                f"{self.dose_grid.direction.tolist()}. Resample the CT to an identity "
+                "direction first."
+            )
+
+        bld_fields, w = self._sampling_units(stf)
+        self._weight_sum = sum(w)
 
         ct = resample_ct(
             ct=ct,
@@ -762,10 +876,12 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         )
 
         if self.external_calculation is True:
+            # The weights are replaced by history counts below; keep the caller's stf as it is
+            stf = stf.model_copy(deep=True)
             os.makedirs(self.simu_dir, exist_ok=True)
-            tmp_machine = load_from_name(stf.beams[0].radiation_mode, stf.beams[0].machine)
+            tmp_machine = self._machine
             sad = tmp_machine.sad / 10
-            # photon beamlets are emitted from the focal point, i.e. the source plane is at SAD
+            # photons are emitted from the focal point, i.e. the source plane is at SAD
             if self.radiation_mode == "photons":
                 bams_to_iso = sad
             else:
@@ -773,21 +889,12 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
             beams_topas = []
 
             # overwrite weights with histories used in simulation
-            w = [wi / self._weight_sum for wi in unit_weights]
+            w = [wi / self._weight_sum for wi in w]
             rng = np.random.default_rng()
             indices = rng.choice(len(w), size=int(self.num_histories_direct / self.num_runs), p=w)
             w_hist = np.bincount(indices, minlength=len(w))
 
-            counter = 0
-            for beam, bld_field in zip(stf.beams, bld_fields):
-                if bld_field is not None:
-                    bld_field["histories"] = int(w_hist[counter])
-                    counter = counter + 1
-                    continue
-                for ray in beam.rays:
-                    for beamlet in ray.beamlets:
-                        beamlet.weight = w_hist[counter]
-                        counter = counter + 1
+            self._assign_histories(stf, bld_fields, w_hist)
 
             for b, beam in enumerate(stf.beams):
                 grid_resolution = np.array(
@@ -880,11 +987,19 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                         continue
 
                     emittance = tmp_machine.foci[value["full_energy"]][0].emittance
+                    spectra = tmp_machine.spectra
+                    if emittance is None or spectra is None:
+                        missing = "beam emittance" if emittance is None else "energy spectra"
+                        raise ValueError(
+                            f"TOPAS needs the {missing} of the machine, which the "
+                            f"{tmp_machine.radiation_mode} machine '{tmp_machine.name}' "
+                            f"does not provide (energy {value['full_energy']} MeV/u)."
+                        )
 
                     layer_dict = {
                         "T": value["full_energy"],
-                        "Emean": tmp_machine.spectra[value["full_energy"]].mean,
-                        "ESpread": tmp_machine.spectra[value["full_energy"]].sigma,
+                        "Emean": spectra[value["full_energy"]].mean,
+                        "ESpread": spectra[value["full_energy"]].sigma,
                         "sigma_x": emittance.sigma_x,
                         "sigma_y": emittance.sigma_y,
                         "div_x": emittance.div_x,
@@ -906,14 +1021,48 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                 dij["ray_num"][b] = b
                 dij["bixel_num"][b] = b
 
-            self._write_patient_file(ct, stf.beams[0].iso_center)
+            self._write_patient_file(self._scenario_ct(ct), stf.beams[0].iso_center)
         else:
             dij = self._read_external(dij)
             if self.ignore_outside_patient:
                 for q_name in self._computed_quantities:
                     dij[q_name].flat[0][~self._vdose_grid_mask, :] = 0.0
+            if self._let_dose is not None:
+                if self.ignore_outside_patient:
+                    self._let_dose[~self._vdose_grid_mask, :] = 0.0
+                self._store_let_quantities(dij, self._let_dose)
 
         return dij
+
+    def _sampling_units(self, stf: SteeringInformation) -> tuple[list[Optional[dict]], list]:
+        """Jaw/MLC field per beam (None without one) and the weights the histories follow.
+
+        A photon beam with jaw/MLC settings is simulated as one open field through the
+        collimators and is a single unit of the history sampling. Its weight (see
+        ``_bld_field``) keeps the normalization in ``_read_external`` that of beamlet fields.
+        """
+        bld_fields = [None] * len(stf.beams)
+        if self.radiation_mode == "photons":
+            bld_fields = [self._bld_field(beam, self._machine) for beam in stf.beams]
+        weights = []
+        for beam, bld_field in zip(stf.beams, bld_fields):
+            if bld_field is None:
+                weights.extend(beamlet.weight for ray in beam.rays for beamlet in ray.beamlets)
+            else:
+                weights.append(bld_field["weight"])
+        return bld_fields, weights
+
+    @staticmethod
+    def _assign_histories(stf: SteeringInformation, bld_fields: list, histories) -> None:
+        """Write the sampled history counts to the fields, or as beamlet weights to the stf."""
+        counts = iter(histories)
+        for beam, bld_field in zip(stf.beams, bld_fields):
+            if bld_field is not None:
+                bld_field["histories"] = int(next(counts))
+                continue
+            for ray in beam.rays:
+                for beamlet in ray.beamlets:
+                    beamlet.weight = next(counts)
 
     @staticmethod
     def _pencil_beam_entry(
@@ -1012,9 +1161,10 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         Frame: in the beam setup template the World is the beam frame (focal
         point at z = -SAD, beam along +z, patient rotated by gantry/couch).
         The devices hang off a group whose origin is the focal point, rotated
-        by RotZ = 90 deg so its local x/y are the IEC X/Y collimator axes
-        (TOPAS rotations are passive; World X/Y = BEV z/x) and its local z is
-        the distance downstream of the source.
+        by RotZ = 90 deg (TOPAS rotations are passive; World X/Y = BEV z/x), so
+        its local x is BEV -x, its local y BEV z and its local z the distance
+        downstream of the source. Settings along X are mirrored accordingly;
+        the stf states them in the BEV frame (IEC 61217).
 
         TsJaws and TsDivergingMLC take the field settings and leaf widths at
         the isocenter plane together with ``SAD`` and
@@ -1050,13 +1200,13 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
             )
             return [text if text.endswith("\n") else text + "\n"]
 
-        def to_iec(axis: str, interval_bev) -> tuple[float, float]:
-            # the IEC <-> BEV interval mapping is its own inverse
-            return iec_interval_to_bev(axis, float(interval_bev[0]), float(interval_bev[1]))
+        def to_group(axis: str, interval_bev) -> tuple[float, float]:
+            lo, hi = float(interval_bev[0]), float(interval_bev[1])
+            return (-hi, -lo) if axis == "x" else (lo, hi)
 
-        # Jaws: one TsJaws per pair, settings at the isocenter plane (signed IEC edges)
+        # Jaws: one TsJaws per pair, signed settings at the isocenter plane
         for jaw in mc_model.jaws:
-            iec_lo, iec_hi = to_iec(jaw.axis, aperture.jaws.get(jaw.axis, aperture.box[jaw.axis]))
+            lo, hi = to_group(jaw.axis, aperture.jaws.get(jaw.axis, aperture.box[jaw.axis]))
             if not jaw.focused:
                 logger.warning(
                     "TOPAS TsJaws always have source-focused faces; the unfocused %s jaw "
@@ -1065,7 +1215,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                 )
             thickness = jaw.z_bottom - jaw.z_top
             # TsJaws' envelope spans +-2 LX along the travel; keep both blocks inside it
-            reach = max(abs(iec_lo), abs(iec_hi)) / sad
+            reach = max(abs(lo), abs(hi)) / sad
             lx = max(cls._bld_jaw_length, reach * (jaw.z_top + thickness) + 10.0)
             jaws.append(
                 {
@@ -1073,13 +1223,13 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                     "axis": jaw.axis,
                     "material": material(jaw.material, jaw.density),
                     "susd": jaw.z_top,
-                    "positive": iec_hi,
-                    "negative": iec_lo,
+                    "positive": hi,
+                    "negative": lo,
                     "lx": lx,
                     "ly": cls._bld_jaw_width,
                     "thickness": thickness,
                     "trans_z": jaw.z_top + 0.5 * thickness,
-                    # TsJaws travels along its local x: IEC X as is, IEC Y rotated onto it
+                    # TsJaws travels along its local x: X jaws as is, Y jaws rotated onto it
                     "rot_z": 0.0 if jaw.axis == "x" else 90.0,
                 }
             )
@@ -1093,7 +1243,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                 "cannot reproduce pyRadMC's conformal MLC opening yet."
             )
         if mlc.travel_axis != "x" or aperture.mlc_travel_axis != "x":
-            raise NotImplementedError("TOPAS MLC export supports leaves travelling along IEC X.")
+            raise NotImplementedError("TOPAS MLC export supports leaves travelling along X.")
         if mlc.leaf_end_design != "double_focused":
             logger.warning(
                 "TOPAS TsDivergingMLC leaves have source-focused ends; the machine's "
@@ -1101,9 +1251,9 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                 mlc.leaf_end_design,
             )
 
-        # strips along BEV z (= IEC Y), openings along BEV x. TsDivergingMLC stacks its
-        # leaves from local -y (index 0) upwards; the RotX = 180 deg flip maps local +y
-        # to IEC -Y, so go from the highest IEC Y down
+        # strips along BEV z, openings along BEV x. TsDivergingMLC stacks its leaves from
+        # local -y (index 0) upwards; the RotX = 180 deg flip maps local +y to BEV -z, so
+        # go from the highest BEV z down
         strips = sorted(aperture.mlc_strips, key=lambda s: s[0], reverse=True)
         if any(abs(a[0] - b[1]) > 1e-6 for a, b in zip(strips[:-1], strips[1:])):
             raise ValueError("TOPAS MLC export needs contiguous leaf pairs.")
@@ -1112,7 +1262,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                 "TOPAS TsDivergingMLC centres its leaf bank on the beam axis; the machine's "
                 "MLC leaf edges must be symmetric about 0."
             )
-        openings = [None if s[2] is None else to_iec("x", s[2]) for s in strips]
+        openings = [None if s[2] is None else to_group("x", s[2]) for s in strips]
         open_his = [o[1] for o in openings if o is not None]
         park = (max(open_his) if open_his else 0.0) + 30.0  # closed pairs, outside the field
         negative = np.array([park if o is None else o[0] for o in openings])
@@ -1135,20 +1285,42 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
         }
         return render()
 
-    def _read_output_files(self, num_beams: int) -> list[np.ndarray]:
+    def _store_let_quantities(self, dij: dict[str, Any], let_dose: np.ndarray) -> None:
+        """Store the LET-weighted dose and the biological matrices derived from it."""
+        if self._calc_let:
+            dij["let_dose"].flat[0][:] = let_dose
+        if self._calc_bio_dose:
+            bio_influence = bio_influence_from_let(
+                self._bio_evaluator,
+                dij["physical_dose"].flat[0],
+                let_dose,
+                np.asarray(dij["alphax"])[:, 0],
+                np.asarray(dij["betax"])[:, 0],
+            )
+            for name, matrix in bio_influence.items():
+                dij[name].flat[0][:] = matrix.toarray()
+
+    def _read_output_files(self, num_beams: int, quantity: str = "physicalDose") -> list:
         """
         Read the output files generated by the TOPAS engine for all beams and runs.
+
+        Parameters
+        ----------
+        num_beams : int
+            Number of beams.
+        quantity : str
+            Scorer output to read: ``"physicalDose"``, ``"doseToWater"`` or ``"LET"``.
 
         Returns
         -------
         list[np.ndarray]
-            A list containing all dose cubes for all beams and runs.
+            A list containing all cubes of the quantity for all beams and runs.
         """
         all_dose_cubes = []
 
         for beam_ix in range(num_beams):
             for run_ix in range(self.num_runs):
-                score_label = f"score_pyRadPlan_plan_field{beam_ix}_run{run_ix}_physicalDose"
+                score_label = f"score_pyRadPlan_plan_field{beam_ix}_run{run_ix}_{quantity}"
                 file_path = os.path.join(self.external_calculation, score_label + ".bin")
                 try:
                     shape = (
@@ -1160,19 +1332,66 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                     arr = arr.reshape(shape)
                     all_dose_cubes.append(arr)
                 except Exception as e:
-                    logger.warning(f"Could not read dose file {file_path}: {e}")
+                    logger.warning(f"Could not read {quantity} file {file_path}: {e}")
                     continue
 
         return all_dose_cubes
 
+    def _read_let_dose(self, dose_cubes: np.ndarray, num_beams: int) -> np.ndarray:
+        """
+        LET-weighted dose per beam from the scored LET of every run.
+
+        TOPAS' ProtonLET scorer reports the dose-averaged LET in MeV/mm/(g/cm3), i.e. keV/µm
+        in water. Summing ``LETd * dose`` over the runs yields the LET-weighted dose of the
+        beam, the counterpart of its summed dose.
+        """
+        let_cubes = self._read_output_files(num_beams, "LET")
+        if len(let_cubes) != num_beams * self.num_runs:
+            raise ValueError(
+                "TOPAS LET output is missing: the biological model or calc_let needs the "
+                f"'_LET' scorer files of all {self.num_runs} runs of every beam, found "
+                f"{len(let_cubes)} of {num_beams * self.num_runs}. Rerun TOPAS on input files "
+                "written with the LET scorer."
+            )
+        let_cubes = np.nan_to_num(np.asarray(let_cubes))
+        let_dose = np.zeros((self.dose_grid.num_voxels, num_beams), dtype=np.float32)
+        for beam_ix in range(num_beams):
+            runs = slice(beam_ix * self.num_runs, (beam_ix + 1) * self.num_runs)
+            let_dose[:, beam_ix] = np.sum(let_cubes[runs] * dose_cubes[runs], axis=0).ravel()
+        return let_dose
+
+    def _dose_quantity(self) -> str:
+        """Scorer output read as physical dose: dose to medium, else dose to water."""
+        if self.scorer.get("dose_to_medium"):
+            if self.scorer.get("dose_to_water"):
+                logger.warning(
+                    "TOPAS scores dose to medium and dose to water; physical_dose holds the "
+                    "dose to medium, the '_doseToWater' files are not read."
+                )
+            return "physicalDose"
+        if self.scorer.get("dose_to_water"):
+            return "doseToWater"
+        raise ValueError("TOPAS scorer needs 'dose_to_medium' or 'dose_to_water' switched on.")
+
     def _read_external(self, dij: dict) -> dict:
-        all_dose_cubes = self._read_output_files(dij["num_of_beams"])
+        quantity = self._dose_quantity()
+        all_dose_cubes = self._read_output_files(dij["num_of_beams"], quantity)
+        # The runs are assigned to beams by position, so a missing file would shift them
+        expected = dij["num_of_beams"] * self.num_runs
+        if len(all_dose_cubes) != expected:
+            raise ValueError(
+                f"TOPAS dose output is missing: found {len(all_dose_cubes)} of the {expected} "
+                f"'_{quantity}' .bin files ({self.num_runs} runs for each of "
+                f"{dij['num_of_beams']} beams) in '{self.external_calculation}'."
+            )
         all_dose_cubes = (
             np.array(all_dose_cubes)
             * self._particles_per_mu
             * self._weight_sum
             / self.num_histories_direct
         )
+        if self._use_let_kernel:
+            self._let_dose = self._read_let_dose(all_dose_cubes, dij["num_of_beams"])
         # Calculate sum and var for all dose cubes
         # Calculate sum and var for each beam individually
         for beam_ix in range(dij["num_of_beams"]):
@@ -1190,34 +1409,35 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
             dij["bixel_num"][beam_ix] = beam_ix
         return dij
 
-    def _allocate_quantity_matrices(self, dij: dict[str, Any], names: list[str]) -> Dij:
+    def _allocate_quantity_matrices(
+        self, dij: dict[str, Any], names: list[str], with_variance: bool = True
+    ) -> Dij:
         # Loop over all requested quantities
         for q_name in names:
-            # Create dij list for each quantity
-            dij[q_name] = np.empty(self.mult_scen.scen_mask.shape, dtype=object)
-            dij[q_name + "_var"] = np.empty(self.mult_scen.scen_mask.shape, dtype=object)
+            container_names = [q_name, q_name + "_var"] if with_variance else [q_name]
+            for name in container_names:
+                dij[name] = np.empty((len(self._scenarios),), dtype=object)
 
-            # Loop over all scenarios and preallocate quantity containers
-            # TODO: write test for this
-            for i in range(self.mult_scen.scen_mask.size):
-                # Only if there is a scenario we will allocate
-                if self.mult_scen.scen_mask.flat[i]:
-                    dij[q_name].flat[i] = np.zeros(
-                        (self.dose_grid.num_voxels, dij["num_of_beams"]), dtype=np.float32
-                    )
-                    dij[q_name + "_var"].flat[i] = np.zeros(
+                # Loop over all scenarios and preallocate quantity containers
+                for i in self._scenarios.computed_indices():
+                    dij[name].flat[i] = np.zeros(
                         (self.dose_grid.num_voxels, dij["num_of_beams"]), dtype=np.float32
                     )
 
-            self._computed_quantities.append(q_name)
-            self._computed_quantities.append(q_name + "_var")
+                self._computed_quantities.append(name)
 
         return dij
 
+    def _allocate_bio_matrices(self, dij: dict[str, Any], names: list[str]) -> dict[str, Any]:
+        # Dij stores no variance of the LET-weighted dose or the biological matrices
+        return self._allocate_quantity_matrices(dij, names, with_variance=False)
+
+    def _request_let_scoring(self) -> None:
+        self.scorer = {**self.scorer, "LET": True}
+
     def _init_dose_calc(self, ct: CT, cst: StructureSet, stf: SteeringInformation) -> None:
         self.radiation_mode = stf.beams[0].radiation_mode
-        if self.radiation_mode == "photons":
-            self.source_model = "photonBeamlet"
+        self._let_dose = None
         dij = super()._init_dose_calc(ct, cst, stf)
         dij["num_of_particles_per_mu"] = np.full(self._num_of_columns_dij, self._particles_per_mu)
         dij = self._allocate_quantity_matrices(dij, ["physical_dose"])
@@ -1227,7 +1447,7 @@ class ParticleTOPASMCEngine(MonteCarloEngineAbstract):
                 "Multiple scenarios are not supported for TOPAS calculations."
             )
 
-        return dij
+        return self._init_bio_model(dij)
 
     @staticmethod
     def is_available(pln, machine):

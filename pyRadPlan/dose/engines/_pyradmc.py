@@ -71,16 +71,9 @@ _PRESOLVE_CHUNK_SEED_STRIDE = 1_000_000
 # from the EPICS libraries parses ~120 MB of text; reuse within the process.
 _TABULATED_DATA_CACHE: dict[tuple, Any] = {}
 
-# Validated (msc_model, step_energy_fraction) pairs for pyRadMC's electron
-# transport. The two are coupled and only these pairings are validated
-# (R50/detour, PDD gamma, cross-backend chi2), so the engine exposes them as
-# one preset: under 'gaussian' longer substeps are re-bound by an internal
-# angular validity cap and buy nothing; under 'gs' the cap is lifted and the
-# longer substep is part of the validated configuration.
-_MSC_PRESETS: dict[str, dict[str, Any]] = {
-    "gaussian": {"msc_model": "gaussian", "step_energy_fraction": 0.05},
-    "gs": {"msc_model": "gs", "step_energy_fraction": 0.20},
-}
+# pyRadMC's electron multiple-scattering models. Each is validated only at its own
+# substep length, which pyRadMC picks as long as no step_energy_fraction is given.
+_MSC_PRESETS = ("gs", "gaussian")
 
 
 def transport_grid_from_ct(ct: CT, water_only: bool = False):
@@ -163,7 +156,13 @@ def magnetic_field_for_grid(
     transport voxels. When the field runs along a grid axis the cylinder is
     constant along it, so that axis collapses to a single cell.
     """
-    from pyradmc import MagneticField
+    try:
+        from pyradmc import MagneticField  # noqa: PLC0415
+    except ImportError as exc:
+        raise NotImplementedError(
+            "The installed pyRadMC release has no magnetic field transport. Use a newer "
+            "pyRadMC version or leave magnetic_field unset."
+        ) from exc
 
     b = np.asarray(b_tesla, dtype=float)
     if b.shape != (3,):
@@ -466,6 +465,7 @@ def beam_limiting_stack_for_beam(  # noqa: PLR0912, PLR0915
                 tip_radius=mlc.tip_radius / _MM_PER_CM,
                 material=material,
                 density=density,
+                focused_sides=mlc.leaf_end_design == "double_focused",
             )
         )
 
@@ -585,21 +585,13 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
         Photon cut in MeV: photons at or below it deposit locally. None uses
         ``pyradmc.PCUT_MEV``.
     msc_preset : str
-        Electron multiple-scattering preset, selecting one of pyRadMC's
-        validated ``(msc_model, step_energy_fraction)`` pairs. 'gaussian'
-        (default) is the shipped Gaussian small-angle model with electron
-        substeps capped at 5% of the CSDA range. 'gs' samples exact
-        Goudsmit-Saunderson deflections with 20% substeps - an accuracy
-        option for the large-angle scattering tail and penumbra (~+0.3% dose
-        vs the default on a 6 MV spectral thorax benchmark; ~1.17x GPU
-        open-field runtime, Dij nearly unchanged). The pair is validated as
-        a whole and the step fraction is deliberately not exposed
-        separately: under 'gaussian' longer substeps are re-bound by an
-        internal angular cap, under 'gs' that cap is lifted. The first 'gs'
-        run per machine builds a deflection-table grid (~30-45 s, one time,
-        persisted to ``~/.cache/pyradmc/gs-grid``); later processes load it
-        in ~40 ms. 'gs' keeps the engine's reproducibility guarantees
-        (bit-identical per device, Dij group-size invariant).
+        Electron multiple-scattering model. 'gs' (default, as in pyRadMC)
+        samples exact Goudsmit-Saunderson deflections. 'gaussian' is the
+        small-angle approximation, kept for comparisons; it takes shorter
+        electron substeps. pyRadMC validates each model at its own substep
+        length, which is therefore not exposed. The first 'gs' run per machine
+        builds a deflection-table grid (~30-45 s, persisted to
+        ``~/.cache/pyradmc/gs-grid``); later processes load it.
     beamlet_group_size : int, optional
         Beamlets scored concurrently into one dense device buffer per device
         (memory/occupancy knob, result-invariant). None (default) lets pyRadMC
@@ -654,7 +646,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
     transport_electrons: bool = True
     ecut: Optional[Annotated[float, Field(gt=0.0)]] = None
     pcut: Optional[Annotated[float, Field(gt=0.0)]] = None
-    msc_preset: Literal["gaussian", "gs"] = "gaussian"
+    msc_preset: Literal["gs", "gaussian"] = "gs"
     beamlet_group_size: Optional[int] = None
     magnetic_field: Optional[tuple[float, float, float]] = None
     magnetic_field_radius: Optional[Annotated[float, Field(gt=0.0)]] = None
@@ -665,8 +657,8 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
         super().__init__(pln)
 
     def _cuts(self) -> dict[str, float]:
-        """Resolved ``{'pcut', 'ecut'}`` in MeV, falling back to pyRadMC's defaults."""
-        from pyradmc import ECUT_MEV, PCUT_MEV
+        """Return ``{'pcut', 'ecut'}`` in MeV, falling back to pyRadMC's defaults."""
+        from pyradmc import ECUT_MEV, PCUT_MEV  # noqa: PLC0415
 
         cuts = {
             "pcut": PCUT_MEV if self.pcut is None else self.pcut,
@@ -756,6 +748,8 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
 
     def _make_engine(self, transport_grid, cross_sections, magnetic_field=None):
         """Instantiate the configured pyRadMC backend engine."""
+        # pyRadMC 0.2 engines have no magnetic_field argument
+        field = {} if magnetic_field is None else {"magnetic_field": magnetic_field}
         if self.backend == "warp":
             import warp as wp
 
@@ -769,7 +763,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
                 grid=transport_grid,
                 cross_sections=cross_sections,
                 device=device,
-                magnetic_field=magnetic_field,
+                **field,
             )
 
         from pyradmc import HostRNG, ReferenceEngine
@@ -779,7 +773,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
             grid=transport_grid,
             cross_sections=cross_sections,
             rng=HostRNG(),
-            magnetic_field=magnetic_field,
+            **field,
         )
 
     def _devices(self) -> list[str]:
@@ -915,7 +909,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
         if beam_model.mlc is not None and beam_model.mlc.leaf_end_design == "double_focused":
             logger.warning(
                 "The machine declares a double-focused MLC; pyRadMC approximates the "
-                "focused leaf ends by rounded tips (radius %g mm) with parallel sides.",
+                "focused leaf ends by rounded tips (radius %g mm).",
                 beam_model.mlc.tip_radius,
             )
         water_equivalent = self.cross_section_model == "analytic"
@@ -961,7 +955,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
             DIJ_TRUNCATION_RELATIVE if self.dij_truncation is None else self.dij_truncation
         )
 
-        kwargs = {**_MSC_PRESETS[self.msc_preset], **self._cuts()}
+        kwargs = {"msc_model": self.msc_preset, **self._cuts()}
         if self.backend == "warp":
             kwargs["beamlet_group_size"] = self.beamlet_group_size
             if devices:
@@ -1105,7 +1099,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
             scoring_grid=scoring_grid,
             scoring_mode=self.scoring_mode,
             progress=progress,
-            **_MSC_PRESETS[self.msc_preset],
+            msc_model=self.msc_preset,
             **cuts,
         )
 
@@ -1341,8 +1335,9 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
         return dose_blocks, var_blocks
 
     def _calc_dose(self, ct: CT, cst: StructureSet, stf: SteeringInformation, dij: dict) -> dict:
-        if self.mult_scen.tot_num_scen != 1:
-            raise ValueError("pyRadMC engine currently only supports the nominal scenario.")
+        if self._scenarios.num_computed != 1:
+            raise ValueError("pyRadMC engine currently only supports a single scenario.")
+        scen_ix = int(self._scenarios.computed_indices()[0])
 
         # apply_config assigns raw values that failed validation; refuse them
         # here, before any grid or cross-section work
@@ -1372,7 +1367,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
                         counter += 1
 
         water_only = self.cross_section_model == "analytic"
-        transport_grid = transport_grid_from_ct(ct, water_only=water_only)
+        transport_grid = transport_grid_from_ct(self._scenario_ct(ct), water_only=water_only)
         scoring_grid = scoring_grid_from_dose_grid(self.dose_grid, transport_grid)
 
         # This scan also fills _spectrum_cache for every beam, which the
@@ -1384,8 +1379,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
 
         if self.msc_preset == "gs" and self.transport_electrons:
             logger.info(
-                "Goudsmit-Saunderson electron scattering selected (msc_preset='gs', "
-                "step_energy_fraction=0.20). The first GS run on this machine builds a "
+                "Goudsmit-Saunderson electron scattering. The first run on this machine builds a "
                 "deflection-table grid once (~30-45 s, persisted to "
                 "~/.cache/pyradmc/gs-grid); later runs load it in ~40 ms."
             )
@@ -1422,9 +1416,9 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
         physical_dose = sparse.hstack(dose_blocks, format="csc").astype(np.float32)
         physical_dose_var = sparse.hstack(var_blocks, format="csc").astype(np.float32)
 
-        dij["physical_dose"] = np.empty(self.mult_scen.scen_mask.shape, dtype=object)
-        dij["physical_dose"].flat[0] = physical_dose
-        dij["physical_dose_var"] = np.empty(self.mult_scen.scen_mask.shape, dtype=object)
-        dij["physical_dose_var"].flat[0] = physical_dose_var
+        dij["physical_dose"] = np.empty((len(self._scenarios),), dtype=object)
+        dij["physical_dose"][scen_ix] = physical_dose
+        dij["physical_dose_var"] = np.empty((len(self._scenarios),), dtype=object)
+        dij["physical_dose_var"][scen_ix] = physical_dose_var
 
         return dij

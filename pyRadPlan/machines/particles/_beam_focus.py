@@ -51,23 +51,30 @@ class ChargedBeamFocus(PyRadPlanBaseModel):
         emittance = data.get("emittance", None)
         dist = np.asarray(data["dist"], dtype=np.float64)
 
-        if emittance is not None and dist.ndim > 1:
-            # Return a list of ChargedBeamFocus, one per row
+        if dist.ndim > 1:
+            # Return a list of ChargedBeamFocus, one per row (with or without emittance)
             focuses = []
             fwhm_iso = data.get("SisFWHMAtIso", None)
             if fwhm_iso is not None:
-                fwhm_iso = np.broadcast_to(np.asarray(fwhm_iso, dtype=float), (dist.shape[0],))
+                fwhm_iso = np.asarray(fwhm_iso, dtype=float).reshape(-1)
+                # Accelerator settings beyond the simulated foci (e.g. HIT lists more focus
+                # sizes than it provides beam optics for) have no focus to belong to.
+                if fwhm_iso.size > dist.shape[0]:
+                    fwhm_iso = fwhm_iso[: dist.shape[0]]
+                fwhm_iso = np.broadcast_to(fwhm_iso, (dist.shape[0],))
             sigma = np.asarray(data["sigma"], dtype=np.float64)
             for i in range(dist.shape[0]):
-                single_emittance = ChargedBeamEmittance(
-                    type=data["emittance"]["type"][i],
-                    sigma_x=data["emittance"]["sigmaX"][i],
-                    sigma_y=data["emittance"]["sigmaY"][i],
-                    div_x=data["emittance"]["divX"][i],
-                    div_y=data["emittance"]["divY"][i],
-                    corr_x=data["emittance"]["corrX"][i],
-                    corr_y=data["emittance"]["corrY"][i],
-                )
+                single_emittance = None
+                if emittance is not None:
+                    single_emittance = ChargedBeamEmittance(
+                        type=emittance["type"][i],
+                        sigma_x=emittance["sigmaX"][i],
+                        sigma_y=emittance["sigmaY"][i],
+                        div_x=emittance["divX"][i],
+                        div_y=emittance["divY"][i],
+                        corr_x=emittance["corrX"][i],
+                        corr_y=emittance["corrY"][i],
+                    )
                 focuses.append(
                     cls(
                         dist=dist[i, :],

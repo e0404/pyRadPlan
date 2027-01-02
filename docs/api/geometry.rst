@@ -14,4 +14,3 @@ geometry
     :toctree: generated/geometry/bld/
 
     bev_axis_vector
-    iec_interval_to_bev

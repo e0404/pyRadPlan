@@ -2,9 +2,9 @@
 
 Engine-independent geometry shared by the Monte Carlo engines that model the
 treatment head (pyRadMC head pre-solve, TOPAS jaws/MLC): it turns the jaw and
-MLC settings carried by field-based stf beamlets (``Beam.collect_field_blds``,
-IEC coordinates at the isocenter plane) into a per-beam aperture in BEV
-coordinates (axis convention in :mod:`pyRadPlan.geometry.bld`).
+MLC settings carried by field-based stf beamlets (``Beam.collect_field_blds``)
+into a per-beam aperture. Both are in BEV coordinates at the isocenter plane
+(axis convention in :mod:`pyRadPlan.geometry.bld`).
 """
 
 import logging
@@ -14,7 +14,6 @@ from typing import Optional, Sequence
 import numpy as np
 
 from ...machines.base import Jaw as JawSetting, MLC as MLCSetting  # noqa: N811
-from ...geometry import iec_interval_to_bev
 from ...stf import Beam
 
 logger = logging.getLogger(__name__)
@@ -31,8 +30,8 @@ class BeamAperture:
 
     All values are mm at the isocenter. Intervals are ``(lo, hi)`` along the
     machine axis' BEV direction: machine axis 'x' maps to BEV x, machine axis
-    'y' to BEV z (mind that DICOM/IEC device coordinates have X flipped
-    against BEV LPS; :func:`field_aperture_for_beam` handles that).
+    'y' to BEV z. Device positions use the same frame (see
+    :class:`~pyRadPlan.machines.BeamLimitingDevice`).
 
     Attributes
     ----------
@@ -61,7 +60,7 @@ def field_aperture_for_beam(beam: Beam, blds: Sequence = ()) -> BeamAperture:
 
     Without device settings the aperture is the conformal bounding box of the
     ray positions plus half a bixel width. Configured jaws and MLC leaf
-    positions (all stated at the isocenter plane, IEC coordinates) override
+    positions (all stated at the isocenter plane, BEV coordinates) override
     and tighten it.
     """
     half = beam.bixel_width / 2.0
@@ -75,22 +74,18 @@ def field_aperture_for_beam(beam: Beam, blds: Sequence = ()) -> BeamAperture:
     for bld in blds:
         axis = "x" if bld.device_orientation == "X" else "y"
         if isinstance(bld, JawSetting):
-            aperture.jaws[axis] = iec_interval_to_bev(
-                axis, float(min(bld.positions)), float(max(bld.positions))
-            )
+            aperture.jaws[axis] = (float(min(bld.positions)), float(max(bld.positions)))
         elif isinstance(bld, MLCSetting):
             if aperture.mlc_strips is not None:
                 logger.warning("Multiple MLC settings found for one beam; using the last one.")
-            orth = "y" if axis == "x" else "x"
             edges = np.append(
                 bld.leaf_position_boundaries,
                 bld.leaf_position_boundaries[-1] + bld.leaf_width,
             )
             strips = []
             for i, (o_lo, o_hi) in enumerate(np.asarray(bld.leaf_positions, dtype=np.float64)):
-                strip = iec_interval_to_bev(orth, float(edges[i]), float(edges[i + 1]))
-                opening = None if o_hi <= o_lo else iec_interval_to_bev(axis, o_lo, o_hi)
-                strips.append((strip[0], strip[1], opening))
+                opening = None if o_hi <= o_lo else (float(o_lo), float(o_hi))
+                strips.append((float(edges[i]), float(edges[i + 1]), opening))
             strips.sort(key=lambda s: s[0])
             aperture.mlc_travel_axis = axis
             aperture.mlc_strips = strips

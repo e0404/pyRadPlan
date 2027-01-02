@@ -13,7 +13,8 @@ Api documentation
    pln
    dij
    dose
-   bio_models
+   result
+   biology
    optimization
    machines
    raytracer
@@ -24,4 +25,5 @@ Api documentation
    core
    util
    io
+   datasets
    ai

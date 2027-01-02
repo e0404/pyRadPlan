@@ -9,6 +9,16 @@ cst
    StructureSet
 
 
+Structures on a grid
+--------------------
+
+.. autosummary::
+   :toctree: generated/cst/
+
+   StructuresOnGrid
+   VOIOnGrid
+
+
 VOI
 ---
 

@@ -1,24 +1,29 @@
 """Quality indicators (QI) for dose distributions on structure sets."""
 
+import csv
+import os
 from typing import Annotated, Any, Callable, ClassVar, Iterator, Literal, Optional, Union
 from typing_extensions import Self
 
 import numpy as np
 import pint
 import SimpleITK as sitk
-import matplotlib.pyplot as plt
 from numpydantic import NDArray
 from pydantic import Field, field_serializer, field_validator
 
 from pyRadPlan.core import PyRadPlanBaseModel
 from pyRadPlan.cst import StructureSet
+from pyRadPlan.result import QuantityDistribution
 from pyRadPlan.analysis._dvh import ureg
+from pyRadPlan.analysis._grids import AnalysisGrid, structures_and_quantity_on_grid
 
-DoseLike = Union[sitk.Image, NDArray]
+DoseLike = Union[QuantityDistribution, sitk.Image, NDArray]
 MaskLike = Union[sitk.Image, NDArray]
 
 
 def _to_array(x: DoseLike) -> np.ndarray:
+    if isinstance(x, QuantityDistribution):
+        x = x.values
     return sitk.GetArrayFromImage(x) if isinstance(x, sitk.Image) else np.asarray(x)
 
 
@@ -33,6 +38,9 @@ def _validate_single_scenario(arr: np.ndarray, name: str) -> None:
 
 def _validate_sitk_compatibility(quantity: DoseLike, mask: Optional[MaskLike]) -> None:
     """Validate SimpleITK dimensions and spatial metadata before masking."""
+    if isinstance(quantity, QuantityDistribution):
+        quantity = quantity.values
+
     if isinstance(quantity, sitk.Image) and quantity.GetDimension() != 3:
         raise ValueError("QI computation supports one 3D SimpleITK quantity at a time.")
 
@@ -84,6 +92,26 @@ def _coerce_unit(v: Any) -> pint.Unit:
         except pint.UndefinedUnitError as e:
             raise ValueError(f"Invalid unit: {v}") from e
     raise ValueError(f"Unsupported unit type: {type(v).__name__}")
+
+
+def format_unit_symbol(unit: pint.Unit) -> str:
+    """Format a unit with its symbols, identically on every pint version.
+
+    pint >= 0.26 writes the micro prefix as Greek mu (U+03BC), older versions
+    as the micro sign (U+00B5). Always using Greek mu keeps metric ids, labels
+    and exported tables comparable across environments.
+
+    Parameters
+    ----------
+    unit : pint.Unit
+        Unit to format.
+
+    Returns
+    -------
+    str
+        e.g. ``"Gy"`` or ``"keV / μm"``.
+    """
+    return f"{unit:~}".replace("\u00b5", "\u03bc")
 
 
 def _validate_ref_vol(ref_vol: Any) -> float:
@@ -277,7 +305,7 @@ class VX(QI):
 
     @property
     def metric(self) -> str:
-        return f"{self.metric_prefix}{self.ref_dose:g}{self.ref_unit:~}"
+        return f"{self.metric_prefix}{self.ref_dose:g}{format_unit_symbol(self.ref_unit)}"
 
     @classmethod
     def _from_voxels(
@@ -323,6 +351,35 @@ class VX(QI):
 AnyQI = Annotated[Union[Mean, Std, Max, Min, DX, VX], Field(discriminator="qi_type")]
 
 
+#: Reference volumes (in %) used for DX metrics when none are given.
+DEFAULT_REF_VOLS: tuple[float, ...] = (2.0, 5.0, 50.0, 95.0, 98.0)
+
+
+def format_metric_label(metric: str, qi: Optional[QI]) -> str:
+    """Format a metric id as a column label carrying its unit.
+
+    Parameters
+    ----------
+    metric : str
+        Metric id, e.g. ``"mean"`` or ``"D50"``.
+    qi : QI, optional
+        A QI carrying the unit to display. ``None`` yields the bare metric id.
+
+    Returns
+    -------
+    str
+        e.g. ``"D50 [Gy]"``, ``"V20Gy [%]"`` or ``"mean"``.
+    """
+    if qi is None or not isinstance(qi.unit, pint.Unit):
+        return metric
+    if str(qi.unit) == "percent":
+        return f"{metric} [%]"
+    if qi.unit.dimensionless:
+        # A dimensionless quantity would render as an empty "[]".
+        return metric
+    return f"{metric} [{format_unit_symbol(qi.unit)}]"
+
+
 class StructureQIs(PyRadPlanBaseModel):
     """Quality indicators for a single structure, keyed by metric id."""
 
@@ -330,6 +387,100 @@ class StructureQIs(PyRadPlanBaseModel):
     metrics: dict[str, AnyQI] = Field(
         default_factory=dict, description="Metrics keyed by metric id (e.g. 'mean', 'D50')"
     )
+
+    @classmethod
+    def from_voxels(
+        cls,
+        voxels: np.ndarray,
+        name: str = "",
+        ref_vols: Optional[list[float]] = None,
+        ref_doses: Optional[list[float]] = None,
+        dose_unit: Optional[pint.Unit] = None,
+        ref_unit: Optional[pint.Unit] = None,
+    ) -> Self:
+        """Compute the standard metric set from already-extracted voxel values.
+
+        Voxels are reduced as-is, so the caller is responsible for having masked
+        them. This is the shared core of :meth:`compute_from` and
+        :meth:`QICollection.from_masks`; it exists so the voxels are extracted
+        once per structure rather than once per metric.
+
+        Parameters
+        ----------
+        voxels : np.ndarray
+            1-D array of quantity values inside the structure.
+        name : str
+            Structure name.
+        ref_vols : list[float], optional
+            Reference volumes (in %) for DX metrics. Defaults to
+            :data:`DEFAULT_REF_VOLS`.
+        ref_doses : list[float], optional
+            Reference doses for VX metrics. Defaults to no VX metrics.
+        dose_unit : pint.Unit, optional
+            Unit of the values in *voxels*. Defaults to gray.
+        ref_unit : pint.Unit, optional
+            Unit of the *ref_doses* thresholds. Defaults to *dose_unit*.
+        """
+        ref_vols = list(DEFAULT_REF_VOLS) if ref_vols is None else ref_vols
+        ref_doses = [] if ref_doses is None else ref_doses
+
+        dose_unit = _coerce_unit(ureg.gray if dose_unit is None else dose_unit)
+        ref_unit = _coerce_unit(dose_unit if ref_unit is None else ref_unit)
+
+        metrics: dict[str, QI] = {}
+        for reducer_cls in (Mean, Std, Max, Min):
+            qi = reducer_cls._from_voxels(voxels, unit=dose_unit)
+            metrics[qi.metric] = qi
+        for ref_vol in ref_vols:
+            qi = DX._from_voxels(voxels, unit=dose_unit, ref_vol=float(ref_vol))
+            metrics[qi.metric] = qi
+        for ref_dose in ref_doses:
+            qi = VX._from_voxels(
+                voxels,
+                ref_dose=float(ref_dose),
+                ref_unit=ref_unit,
+                quantity_unit=dose_unit,
+            )
+            metrics[qi.metric] = qi
+
+        return cls(name=name, metrics=metrics)
+
+    @classmethod
+    def compute_from(
+        cls,
+        quantity: DoseLike,
+        mask: Optional[MaskLike] = None,
+        name: str = "",
+        ref_vols: Optional[list[float]] = None,
+        ref_doses: Optional[list[float]] = None,
+        dose_unit: Optional[pint.Unit] = None,
+        ref_unit: Optional[pint.Unit] = None,
+    ) -> Self:
+        """Compute the standard metric set for one structure.
+
+        Mirrors :meth:`pyRadPlan.analysis.DVH.compute`: it pairs a dose-like
+        quantity with a mask directly, so callers holding plain arrays do not
+        need a :class:`~pyRadPlan.cst.StructureSet`.
+
+        Parameters
+        ----------
+        quantity : DoseLike
+            Dose distribution. SimpleITK image or numpy array.
+        mask : MaskLike, optional
+            Structure mask matching *quantity*. ``None`` uses all voxels.
+        name : str
+            Structure name.
+        ref_vols, ref_doses, dose_unit, ref_unit
+            See :meth:`from_voxels`.
+        """
+        return cls.from_voxels(
+            _extract_voxels(quantity, mask),
+            name=name,
+            ref_vols=ref_vols,
+            ref_doses=ref_doses,
+            dose_unit=dose_unit,
+            ref_unit=ref_unit,
+        )
 
     def __getitem__(self, metric: str) -> QI:
         return self.metrics[metric]
@@ -370,8 +521,21 @@ class QICollection(PyRadPlanBaseModel):
         return len(self.structures)
 
     @staticmethod
-    def _default_ref_doses(dose: DoseLike) -> list[float]:
-        """Five evenly-spaced reference doses in (0, max_dose]."""
+    def default_ref_doses(dose: DoseLike) -> list[float]:
+        """Five evenly-spaced reference doses in ``(0, max(dose)]``, rounded to 0.1.
+
+        Used for VX metrics when no ``ref_doses`` are given.
+
+        Parameters
+        ----------
+        dose : DoseLike
+            Dose distribution. SimpleITK image or numpy array.
+
+        Returns
+        -------
+        list[float]
+            Distinct reference doses; empty if the dose has no positive values.
+        """
         dose_arr = _to_array(dose)
         _validate_single_scenario(dose_arr, "Dose")
         max_dose = float(np.max(dose_arr))
@@ -379,6 +543,58 @@ class QICollection(PyRadPlanBaseModel):
             return []
         doses = [round(float(d), 1) for d in np.linspace(max_dose / 5, max_dose, 5)]
         return list(dict.fromkeys(doses))
+
+    @classmethod
+    def from_masks(
+        cls,
+        masks: dict[str, MaskLike],
+        dose: DoseLike,
+        ref_vols: Optional[list[float]] = None,
+        ref_doses: Optional[list[float]] = None,
+        dose_unit: Optional[pint.Unit] = None,
+        ref_unit: Optional[pint.Unit] = None,
+    ) -> Self:
+        """Compute the standard QIs for every named mask.
+
+        The mask-level counterpart to :meth:`from_structure_set`, for callers
+        that hold plain arrays rather than a :class:`~pyRadPlan.cst.StructureSet`
+        (the GUI analysis window, for instance). QIs are order-invariant voxel
+        reductions, so any array layout works as long as *dose* and each mask
+        share it.
+
+        Parameters
+        ----------
+        masks : dict[str, MaskLike]
+            Structure masks keyed by structure name.
+        dose : DoseLike
+            Dose distribution. SimpleITK image or numpy array.
+        ref_vols : list[float], optional
+            Reference volumes (in %) for DX metrics. Defaults to
+            :data:`DEFAULT_REF_VOLS`.
+        ref_doses : list[float], optional
+            Reference doses for VX metrics. Defaults to five evenly-spaced
+            doses in ``(0, max(dose)]`` derived from the dose distribution.
+        dose_unit : pint.Unit, optional
+            Unit of the values in ``dose``. Defaults to gray.
+        ref_unit : pint.Unit, optional
+            Unit of the ``ref_doses`` thresholds. Defaults to ``dose_unit``.
+        """
+        if ref_doses is None:
+            ref_doses = cls.default_ref_doses(dose)
+
+        structures = {
+            name: StructureQIs.compute_from(
+                dose,
+                mask,
+                name=name,
+                ref_vols=ref_vols,
+                ref_doses=ref_doses,
+                dose_unit=dose_unit,
+                ref_unit=ref_unit,
+            )
+            for name, mask in masks.items()
+        }
+        return cls(structures=structures)
 
     @classmethod
     def from_structure_set(
@@ -389,6 +605,7 @@ class QICollection(PyRadPlanBaseModel):
         ref_doses: Optional[list[float]] = None,
         dose_unit: Optional[pint.Unit] = None,
         ref_unit: Optional[pint.Unit] = None,
+        grid: AnalysisGrid = "dose",
     ) -> Self:
         """Compute the standard QIs for every VOI in ``cst``.
 
@@ -397,9 +614,10 @@ class QICollection(PyRadPlanBaseModel):
         cst : StructureSet
             Structure set whose VOIs will be analyzed.
         dose : DoseLike
-            Dose distribution. SimpleITK image or numpy array.
+            Dose distribution. SimpleITK image, quantity distribution or numpy array.
         ref_vols : list[float], optional
-            Reference volumes (in %) for DX metrics. Defaults to ``[2, 5, 50, 95, 98]``.
+            Reference volumes (in %) for DX metrics. Defaults to
+            :data:`DEFAULT_REF_VOLS`.
         ref_doses : list[float], optional
             Reference doses for VX metrics. Defaults to five evenly-spaced
             doses in ``(0, max(dose)]`` derived from the dose distribution.
@@ -407,38 +625,129 @@ class QICollection(PyRadPlanBaseModel):
             Unit of the values in ``dose``. Defaults to gray.
         ref_unit : pint.Unit, optional
             Unit of the ``ref_doses`` thresholds. Defaults to ``dose_unit``.
+        grid : {"dose", "ct"}, default "dose"
+            The grid to analyse on. A plan result stores its quantities on the dose grid by
+            default, while the structures lie on the CT grid. ``"dose"`` takes the dose as it
+            is and resamples the full structures onto its grid (nearest neighbor, see
+            :meth:`~pyRadPlan.cst.StructureSet.on_grid`); ``"ct"`` resamples the dose onto the
+            CT grid of the structures (linear interpolation) instead. Both agree when the dose
+            lies on the CT grid, and arrays, which carry no grid, are used as they are.
         """
-        if ref_vols is None:
-            ref_vols = [2, 5, 50, 95, 98]
-        if ref_doses is None:
-            ref_doses = cls._default_ref_doses(dose)
-
-        dose_unit = _coerce_unit(ureg.gray if dose_unit is None else dose_unit)
-        ref_unit = _coerce_unit(dose_unit if ref_unit is None else ref_unit)
-
-        structures: dict[str, StructureQIs] = {}
+        cst, dose = structures_and_quantity_on_grid(cst, dose, grid)
+        # Built explicitly rather than by comprehension so duplicate names are
+        # reported instead of silently collapsing into one entry.
+        masks: dict[str, MaskLike] = {}
         for voi in cst.vois:
-            if voi.name in structures:
+            if voi.name in masks:
                 raise ValueError(f"Duplicate VOI name in structure set: {voi.name}")
-            voxels = _extract_voxels(dose, voi.mask)
-            metrics: dict[str, QI] = {}
-            for reducer_cls in (Mean, Std, Max, Min):
-                qi = reducer_cls._from_voxels(voxels, unit=dose_unit)
-                metrics[qi.metric] = qi
-            for ref_vol in ref_vols:
-                qi = DX._from_voxels(voxels, unit=dose_unit, ref_vol=float(ref_vol))
-                metrics[qi.metric] = qi
-            for ref_dose in ref_doses:
-                qi = VX._from_voxels(
-                    voxels,
-                    ref_dose=float(ref_dose),
-                    ref_unit=ref_unit,
-                    quantity_unit=dose_unit,
-                )
-                metrics[qi.metric] = qi
-            structures[voi.name] = StructureQIs(name=voi.name, metrics=metrics)
+            masks[voi.name] = voi.mask
 
-        return cls(structures=structures)
+        return cls.from_masks(
+            masks,
+            dose,
+            ref_vols=ref_vols,
+            ref_doses=ref_doses,
+            dose_unit=dose_unit,
+            ref_unit=ref_unit,
+        )
+
+    def metric_ids(self, structures: Optional[list[str]] = None) -> list[str]:
+        """Return the metric ids present, in first-seen order.
+
+        Parameters
+        ----------
+        structures : list[str], optional
+            Structure names to consider. ``None`` considers all. Names not in
+            the collection are ignored.
+
+        Returns
+        -------
+        list[str]
+            Union of metric ids across the selected structures.
+        """
+        if structures is None:
+            selected = list(self.structures.values())
+        else:
+            selected = [self.structures[n] for n in structures if n in self.structures]
+        return self._select_metric_keys(selected, None)
+
+    def to_rows(
+        self,
+        structures: Optional[list[str]] = None,
+        metrics: Optional[list[str]] = None,
+        structure_header: str = "Structure",
+        precision: Optional[int] = 2,
+    ) -> list[list[str]]:
+        """Return the QIs as a table of strings, header first.
+
+        One row per structure, one column per metric id, labelled with its unit
+        (e.g. ``"D50 [Gy]"``, see :func:`format_metric_label`). Missing and NaN
+        values are written as ``"-"``.
+
+        Parameters
+        ----------
+        structures : list[str], optional
+            Structure names to include, in this order. ``None`` includes all; names
+            not in the collection are skipped.
+        metrics : list[str], optional
+            Metric ids to include, in the collection's order. ``None`` includes all.
+        structure_header : str, optional
+            Header of the first column, which holds the structure names.
+        precision : int, optional
+            Decimals of the values. ``None`` writes them with full precision.
+
+        Returns
+        -------
+        list[list[str]]
+            The table; empty if no structure or metric remains.
+        """
+        names = list(self.structures) if structures is None else structures
+        names = [name for name in names if name in self.structures]
+        selected = [self.structures[name] for name in names]
+        metric_keys = self._select_metric_keys(selected, metrics)
+        if not selected or not metric_keys:
+            return []
+
+        header = [structure_header] + [
+            format_metric_label(m, self._first_qi(selected, m)) for m in metric_keys
+        ]
+        body = [
+            [name, *row]
+            for name, row in zip(names, self._build_rows(selected, metric_keys, precision))
+        ]
+        return [header, *body]
+
+    def to_csv(
+        self,
+        path: Union[str, os.PathLike],
+        structures: Optional[list[str]] = None,
+        metrics: Optional[list[str]] = None,
+        precision: Optional[int] = 2,
+    ) -> None:
+        """Write the table of :meth:`to_rows` as a CSV file.
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            Output file.
+        structures, metrics, precision
+            See :meth:`to_rows`.
+        """
+        with open(path, "w", newline="", encoding="utf-8") as handle:
+            csv.writer(handle).writerows(self.to_rows(structures, metrics, precision=precision))
+
+    def to_json(self, path: Union[str, os.PathLike], indent: Optional[int] = None) -> None:
+        """Write the collection as JSON (see ``model_dump_json``).
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            Output file.
+        indent : int, optional
+            Indentation of the JSON.
+        """
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(self.model_dump_json(indent=indent))
 
     def plot(
         self,
@@ -461,12 +770,14 @@ class QICollection(PyRadPlanBaseModel):
             Forwarded to ``ax.table``.
         """
         if ax is None:
+            import matplotlib.pyplot as plt  # noqa: PLC0415 - optional at runtime
+
             _, ax = plt.subplots(figsize=(12, 6))
 
         selected = self._select_structures(structures)
         metric_keys = self._select_metric_keys(selected, metrics)
         cell_text = self._build_rows(selected, metric_keys)
-        col_labels = [self._format_col_label(m, self._first_qi(selected, m)) for m in metric_keys]
+        col_labels = [format_metric_label(m, self._first_qi(selected, m)) for m in metric_keys]
         row_labels = [s.name for s in selected]
 
         table = ax.table(
@@ -514,21 +825,19 @@ class QICollection(PyRadPlanBaseModel):
         return None
 
     @staticmethod
-    def _build_rows(selected: list[StructureQIs], metric_keys: list[str]) -> list[list[str]]:
+    def _build_rows(
+        selected: list[StructureQIs], metric_keys: list[str], precision: Optional[int] = 2
+    ) -> list[list[str]]:
         rows: list[list[str]] = []
         for s in selected:
             row: list[str] = []
             for m in metric_keys:
                 qi = s.metrics.get(m)
-                row.append("-" if qi is None or np.isnan(qi.value) else f"{qi.value:.2f}")
+                if qi is None or np.isnan(qi.value):
+                    row.append("-")
+                else:
+                    row.append(
+                        repr(qi.value) if precision is None else f"{qi.value:.{precision}f}"
+                    )
             rows.append(row)
         return rows
-
-    @staticmethod
-    def _format_col_label(metric: str, qi: Optional[QI]) -> str:
-        if qi is None or not isinstance(qi.unit, pint.Unit):
-            return metric
-        unit_str = str(qi.unit)
-        if unit_str == "percent":
-            return f"{metric} [%]"
-        return f"{metric} [{qi.unit:~}]"

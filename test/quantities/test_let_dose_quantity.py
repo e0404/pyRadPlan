@@ -1,3 +1,5 @@
+import unicodedata
+
 import pytest
 
 import numpy as np
@@ -58,7 +60,8 @@ def test_LETxDose_constructor(sample_dij_dense):
     assert let_dose.scenarios == [0]
     assert let_dose._dij == sample_dij_dense.to_namespace(xp)
     assert let_dose.dim == 1
-    assert format(let_dose.unit, "~") == "Gy * keV / µm"
+    # pint >= 0.26 renders micro as Greek mu (U+03BC), older versions as micro sign (U+00B5)
+    assert format(let_dose.unit, "~").replace("μ", "µ") == "Gy * keV / µm"
     assert let_dose.identifier == "let_dose"
     assert let_dose.name == "LETxDose"
 
@@ -80,7 +83,7 @@ def test_let_dose_dense(sample_dij_dense):
     assert np.array_equal(ret_callable.flat[0], ret_compute.flat[0])
 
     ret_deriv = let_dose.compute_chain_derivative(xp.ones((1, 125), dtype=xp.float32), fluence)
-    assert np.array_equal(let_dose._w_grad_cache, fluence)
+    assert np.array_equal(let_dose._grad_fluence, fluence)
     assert np.array_equal(let_dose._qgrad_cache.flat[0], ret_deriv.flat[0])
     assert isinstance(ret_deriv, np.ndarray)
     assert ret_deriv.dtype == sample_dij_dense.let_dose.dtype
@@ -105,7 +108,7 @@ def test_let_dose_sparse(sample_dij_sparse):
     assert np.array_equal(ret_callable.flat[0], ret_compute.flat[0])
 
     ret_deriv = let_dose.compute_chain_derivative(xp.ones((1, 125), dtype=xp.float32), fluence)
-    assert np.array_equal(let_dose._w_grad_cache, fluence)
+    assert np.array_equal(let_dose._grad_fluence, fluence)
     assert np.array_equal(let_dose._qgrad_cache.flat[0], ret_deriv.flat[0])
     assert isinstance(ret_deriv, np.ndarray)
     assert ret_deriv.dtype == sample_dij_sparse.let_dose.dtype

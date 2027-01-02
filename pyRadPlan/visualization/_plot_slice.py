@@ -6,9 +6,9 @@ import SimpleITK as sitk
 import matplotlib.pyplot as plt
 import pint
 from pyRadPlan import CT, validate_ct, StructureSet, validate_cst
-
-# Initialize Units
-ureg = pint.UnitRegistry()
+from pyRadPlan.core import grid_of_image, same_grid
+from pyRadPlan.core._units import ureg
+from pyRadPlan.result import QuantityDistribution
 
 
 class PlotSliceKwargs(TypedDict, total=False):
@@ -47,7 +47,8 @@ class _OverlayStyle(NamedTuple):
     cmap: str
     vmin: Optional[float]
     vmax: Optional[float]
-    has_negative: bool = False
+    # Overlay has negative values: color scale symmetric around zero
+    symmetric: bool
 
 
 class _SliceConfig(NamedTuple):
@@ -93,12 +94,39 @@ def _validate_inputs(
     return image_volume, cst, image_cube, array_shape
 
 
+#: (x_axis, y_axis, z_axis) LPS coordinate names plotted horizontally/vertically/
+#: out-of-plane for each ``plane`` index (0=axial, 1=coronal, 2=sagittal).
+_AXIS_ORDERS = {0: ("x", "y", "z"), 1: ("z", "x", "y"), 2: ("z", "y", "x")}
+
+
+def _overlay_on_reference(
+    overlay: sitk.Image, image_volume: Optional[CT], cst: Optional[StructureSet]
+) -> sitk.Image:
+    """Return the overlay on the grid of the CT shown, which it is drawn on voxel by voxel.
+
+    A quantity of a plan result lies on the dose grid by default; it is resampled onto the CT
+    grid (linear interpolation, zero outside the overlay's grid). An overlay already on the
+    grid is returned as it is.
+    """
+    source = image_volume if image_volume is not None else getattr(cst, "ct_image", None)
+    if source is None or overlay.GetDimension() != 3 or same_grid(overlay, source.cube_hu):
+        return overlay
+    reference = source.cube_hu
+    from pyRadPlan.core.resample import resample_image  # noqa: PLC0415
+
+    return resample_image(
+        overlay,
+        interpolator=sitk.sitkLinear,
+        target_grid=grid_of_image(reference),
+        extrapolate=0,
+    )
+
+
 def _resolve_axes(
     image_volume: Optional[CT], cst: Optional[StructureSet], plane: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return (x_plot, y_plot, z_plot) physical-coordinate axes for the chosen plane."""
-    axis_orders = {0: ("x", "y", "z"), 1: ("z", "x", "y"), 2: ("z", "y", "x")}
-    x_axis, y_axis, z_axis = axis_orders[plane]
+    x_axis, y_axis, z_axis = _AXIS_ORDERS[plane]
     source = image_volume if image_volume is not None else cst.ct_image
     return getattr(source, x_axis), getattr(source, y_axis), getattr(source, z_axis)
 
@@ -126,7 +154,7 @@ def _resolve_view_slices(
 def _normalize_overlay_unit(overlay_unit: Union[str, pint.Unit, pint.Quantity]) -> pint.Unit:
     """Normalize ``overlay_unit`` to a ``pint.Unit`` so formatting and predicates are uniform."""
     if isinstance(overlay_unit, str):
-        return ureg(overlay_unit).units
+        return ureg.Unit(overlay_unit)
     if isinstance(overlay_unit, pint.Quantity):
         return overlay_unit.units
     return overlay_unit
@@ -165,8 +193,7 @@ def _draw_contours(
 ) -> None:
     for voi in cst.vois:
         mask = sitk.GetArrayViewFromImage(voi.mask)[slice_indexing]
-        color = voi.visible_color
-        color = [tuple(float(c) / 255.0 for c in voi.visible_color)]
+        color = [tuple(float(c) / 255.0 for c in voi.color)]
 
         if ctx.transpose:
             mask = mask.T
@@ -183,10 +210,10 @@ def _draw_contours(
 def _draw_overlay(
     ctx: _PlotCtx, overlay_2d: np.ndarray, style: _OverlayStyle, current_max: float
 ) -> None:
+    """Draw the overlay; ``current_max`` is the largest absolute overlay value."""
     if ctx.transpose:
         overlay_2d = overlay_2d.T
-    default_vmin = -current_max if style.has_negative else 0
-    vmin = style.vmin if style.vmin is not None else default_vmin
+    vmin = style.vmin if style.vmin is not None else (-current_max if style.symmetric else 0)
     vmax = style.vmax if style.vmax is not None else current_max
     im = ctx.ax.pcolormesh(
         ctx.x_plot,
@@ -299,7 +326,7 @@ def _render_slice(ctx: _PlotCtx, slice_idx: int, cfg: _SliceConfig) -> None:
 def plot_slice(
     image_volume: Optional[Union[CT, dict, sitk.Image]] = None,
     cst: Optional[Union[StructureSet, dict, list]] = None,
-    overlay: Optional[Union[sitk.Image, np.ndarray]] = None,
+    overlay: Optional[Union[QuantityDistribution, sitk.Image, np.ndarray]] = None,
     view_slice: Optional[Union[list[int], np.ndarray, int]] = None,
     *,
     ct: Optional[Union[CT, dict, sitk.Image]] = None,
@@ -313,8 +340,11 @@ def plot_slice(
         The image_volume object.
     cst : StructureSet
         The StructureSet object.
-    overlay : sitk.Image or np.ndarray
-        The overlay image to visualize.
+    overlay : QuantityDistribution, sitk.Image or np.ndarray
+        The overlay image to visualize. A plan-result quantity (e.g.
+        ``result.physical_dose``) is accepted directly; if it lies on another grid than the
+        CT (a result stores its quantities on the dose grid by default), it is resampled onto the
+        CT grid (linear interpolation). An array is taken to lie on the CT grid.
     view_slice : List[int], array, int or None
         Slice indices to visualize.
 
@@ -327,8 +357,8 @@ def plot_slice(
     overlay_unit : str, pint.Unit, or pint.Quantity
         The unit of the overlay. Default is "".
     overlay_rel_threshold : float
-        Relative threshold on ``|overlay|`` (w.r.t. the maximum absolute value) below which
-        the overlay is transparent. Default is 0.01.
+        Voxels whose absolute overlay value is below this fraction of the largest absolute
+        value are not drawn. Default is 0.01.
     contour_line_width : float
         The line width for the contour lines. Default is 1.0.
     save_filename : str
@@ -336,7 +366,8 @@ def plot_slice(
     show_plot : bool
         If True, show the plot. Default is True.
     use_global_max : bool
-        If True, use the overlay's global maximum absolute value for scaling. Default is False.
+        If True, scale every slice by the overlay's largest absolute value instead of the
+        slice's. Default is False.
     image_window: Optional[tuple[float, float]]
         Minimum and maximum image value for image_volume visualization
     image_cmap : str
@@ -347,9 +378,11 @@ def plot_slice(
         In "centerwidth" mode, image_window is interpreted as (center, width).
     overlay_window : Optional[tuple[float, float]]
         Value window (vmin, vmax) for the overlay colormap. Defaults to (0, max) when None,
-        or to the symmetric window (-max|abs|, max|abs|) if the overlay contains negative values.
+        or to (-max, max) of the absolute values when the overlay has negative values
+        (e.g. a dose difference).
     overlay_cmap : str
-        Colormap for the overlay. Default is "jet".
+        Colormap for the overlay. Default is "jet", or the diverging "RdBu_r" when the
+        overlay has negative values.
     ax : plt.Axes, optional
         Existing axes to plot on. If provided, only single slice plotting is supported.
     """
@@ -377,11 +410,15 @@ def plot_slice(
         )
 
     global_overlay_max = None
-    overlay_has_negative = False
+    symmetric = False
     if overlay is not None:
+        if isinstance(overlay, QuantityDistribution):
+            overlay = overlay.values
         if isinstance(overlay, sitk.Image):
-            overlay = sitk.GetArrayViewFromImage(overlay)
-        overlay_has_negative = bool(np.min(overlay) < 0)
+            # the view does not own the pixels: keep the (possibly resampled) image alive
+            overlay_image = _overlay_on_reference(overlay, image_volume, cst)
+            overlay = sitk.GetArrayViewFromImage(overlay_image)
+        symmetric = bool(np.nanmin(overlay) < 0)
         if use_global_max:
             global_overlay_max = float(np.max(np.abs(overlay)))
 
@@ -402,10 +439,10 @@ def plot_slice(
             unit=overlay_unit,
             alpha=kwargs.get("overlay_alpha", 0.5),
             rel_threshold=kwargs.get("overlay_rel_threshold", 0.01),
-            cmap=kwargs.get("overlay_cmap", "jet"),
+            cmap=kwargs.get("overlay_cmap", "RdBu_r" if symmetric else "jet"),
             vmin=overlay_vmin,
             vmax=overlay_vmax,
-            has_negative=overlay_has_negative,
+            symmetric=symmetric,
         ),
         global_overlay_max=global_overlay_max,
         z_plot=z_plot,
@@ -425,6 +462,11 @@ def plot_slice(
     transpose = plane != 0
     for i, slice_idx in enumerate(view_slice):
         _render_slice(_PlotCtx(axes[i], x_plot, y_plot, transpose), slice_idx, cfg)
+
+    x_axis_name, y_axis_name, _ = _AXIS_ORDERS[plane]
+    for a in axes:
+        a.set_xlabel(f"{x_axis_name} [mm]")
+        a.set_ylabel(f"{y_axis_name} [mm]")
 
     if ax is None:  # Only manage layout and saving for internal figures
         _finalize_figure(save_filename, show_plot)

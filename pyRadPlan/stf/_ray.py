@@ -18,6 +18,7 @@ from pydantic import (
     SerializationInfo,
     SerializerFunctionWrapHandler,
     ValidationError,
+    SerializeAsAny,
 )
 from numpydantic import NDArray, Shape
 from pyRadPlan.util.helpers import dl2ld, ld2dl
@@ -52,7 +53,9 @@ class Ray(PyRadPlanBaseModel):
         The beamlets in the ray.
     """
 
-    beamlets: list[Union[Beamlet, FieldShapeAsMask, FieldShapeAsBLD, FieldShapeComposite]]
+    beamlets: list[
+        SerializeAsAny[Union[Beamlet, FieldShapeAsMask, FieldShapeAsBLD, FieldShapeComposite]]
+    ]
 
     ray_pos_bev: NDArray[Shape["3"], np.float64] = Field(alias="rayPos_bev")
     ray_pos: NDArray[Shape["3"], np.float64]
@@ -77,7 +80,22 @@ class Ray(PyRadPlanBaseModel):
             if not np.issubdtype(v.dtype, np.floating):
                 v = v.astype(float)
             v = v.reshape((3,))
-        return handler(v, info)
+        return handler(v)
+
+    @field_validator("beamlets", mode="before")
+    @classmethod
+    def _restore_field_shape_types(cls, v: Any) -> Any:
+        """Rebuild the field shape subclasses from dumped beamlets (identified by their fields)."""
+        if not isinstance(v, list):
+            return v
+        shape_types = {"bld": FieldShapeAsBLD, "shapes": FieldShapeComposite}
+        restored = []
+        for item in v:
+            shape_type = None
+            if isinstance(item, dict):
+                shape_type = next((t for key, t in shape_types.items() if key in item), None)
+            restored.append(item if shape_type is None else shape_type.model_validate(item))
+        return restored
 
     # Custom validator to convert list to np.ndarray
     @model_validator(mode="wrap")
@@ -98,7 +116,7 @@ class Ray(PyRadPlanBaseModel):
         #             data[i] = np.array(data[i])
 
         try:
-            return handler(data, info)
+            return handler(data)
         except ValidationError:
             if isinstance(data, dict):
                 # We obtain some meta information about the Beamlet model
@@ -177,7 +195,7 @@ class Ray(PyRadPlanBaseModel):
                         field_dump.values(), names=list(field_dump)
                     )
             return beamlets_dump
-        return handler(v, info)
+        return handler(v)
 
     def to_matrad(self, context: Union[str, dict] = "mat-file") -> Any:
         """Serialize rays for matRad structure."""

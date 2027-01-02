@@ -1,8 +1,11 @@
 """Tests for the MATLAB import/export backend."""
 
+import itertools
+
 import numpy as np
 import SimpleITK as sitk
 import pytest
+from scipy import io
 
 from pyRadPlan.ct import CT
 from pyRadPlan.cst import StructureSet
@@ -16,6 +19,7 @@ from pyRadPlan.io import (
 )
 from pyRadPlan.io.matlab import MatlabImporter, MatlabExporter
 from pyRadPlan.io.matlab import _matfile as matfile
+from pyRadPlan.optimization.objectives import MaxDVH, SquaredOverdosing
 
 
 def _ct_arrays_close(a: CT, b: CT, atol=1e-6) -> bool:
@@ -142,6 +146,103 @@ def test_matlab_roundtrip_preserves_ct_and_cst(tmp_path):
         assert voxels == sets_after[name], f"VOI '{name}' changed after roundtrip"
 
 
+def _write_v73(path, variables):
+    """Write variables as MATLAB's ``save -v7.3`` does: HDF5 behind a 512 byte MATLAB header."""
+    h5py = pytest.importorskip("h5py")
+
+    with h5py.File(path, "w", userblock_size=512) as file:
+        refs = file.create_group("#refs#")
+        ref_names = (f"r{i}" for i in itertools.count())
+
+        def write(parent, name, value):
+            if isinstance(value, dict):
+                node = parent.create_group(name)
+                node.attrs["MATLAB_class"] = np.bytes_("struct")
+                for key, item in value.items():
+                    write(node, key, item)
+            elif isinstance(value, list):  # a cell array, given as list of rows
+                cells = np.empty((len(value[0]), len(value)), dtype=h5py.ref_dtype)
+                for (col, row), _ in np.ndenumerate(cells):
+                    cells[col, row] = write(refs, next(ref_names), value[row][col]).ref
+                node = parent.create_dataset(name, data=cells, dtype=h5py.ref_dtype)
+                node.attrs["MATLAB_class"] = np.bytes_("cell")
+            elif isinstance(value, str):
+                codes = np.array([[ord(c)] for c in value], dtype=np.uint16)
+                node = parent.create_dataset(name, data=codes)
+                node.attrs["MATLAB_class"] = np.bytes_("char")
+            else:
+                node = parent.create_dataset(name, data=np.atleast_2d(np.asarray(value, float)).T)
+                node.attrs["MATLAB_class"] = np.bytes_("double")
+            return node
+
+        for name, value in variables.items():
+            write(file, name, value)
+
+    with open(path, "r+b") as file:
+        file.write(b"MATLAB 7.3 MAT-file".ljust(124) + b"\x00\x02IM")
+
+
+@pytest.mark.parametrize("num_vois", [1, 3])
+def test_matfile_reads_cst_rows_from_v73(tmp_path, num_vois):
+    """A cst saved with ``save -v7.3`` gives the same structures as any other one."""
+    ct, cst = load_tg119()
+    rows = [
+        [ix, name, voi_type, [[voxels.item()]], {"Priority": 1}, 0.0]
+        for ix, name, voi_type, voxels, *_ in cst.to_matrad(context="mat-file")[:num_vois]
+    ]
+    path = tmp_path / "cst.mat"
+    _write_v73(path, {"cst": rows})
+
+    loaded = StructureSet(vois=matfile.load(path)["cst"], ct_image=ct)
+
+    assert [voi.voi_type for voi in loaded.vois] == [row[2] for row in rows]
+    expected = _voxel_sets(cst)
+    assert _voxel_sets(loaded) == {row[1].lower(): expected[row[1].lower()] for row in rows}
+
+
+def test_matlab_roundtrip_preserves_tissue_properties(tmp_path):
+    """Full tissue properties ride along in cst{i,5} next to matRad's alphaX / betaX."""
+    from pyRadPlan.biology.tissues import MKMTissueProperties, TissueProperties  # noqa: PLC0415
+
+    ct, cst = load_tg119()
+    tissues = [
+        TissueProperties.from_preset("HSG", "LEM_II"),
+        MKMTissueProperties(r_domain=0.2, alpha_0=0.228, beta_0=0.02, alpha_x=0.3),
+        TissueProperties(),
+    ]
+    vois = [
+        voi.model_copy(update={"tissue_properties": tissues[i % len(tissues)]})
+        for i, voi in enumerate(cst.vois)
+    ]
+    cst = StructureSet(vois=vois, ct_image=ct)
+    out = tmp_path / "tissues.mat"
+
+    save_data(ct=ct, cst=cst, file_name=str(out))
+    raw_props = matfile.load(out)["cst"][0][4]
+    assert raw_props["alphaX"] == pytest.approx(tissues[0].alpha_x)
+    assert raw_props["betaX"] == pytest.approx(tissues[0].beta_x)
+
+    cst2 = load_data(out)["cst"]
+    for before, after in zip(cst.vois, cst2.vois):
+        assert type(after.tissue_properties) is type(before.tissue_properties)
+        assert after.tissue_properties == before.tissue_properties
+        assert (
+            after.tissue_properties.reference_sources == before.tissue_properties.reference_sources
+        )
+        assert (
+            after.tissue_properties.cell_line_source == before.tissue_properties.cell_line_source
+        )
+    assert raw_props["tissueProperties"]["referenceSources"]["alpha_x"] == "published"
+    assert {voi.tissue_properties.reference_source for voi in cst2.vois} == {
+        "published",
+        "estimated",
+        "default",
+    }
+    assert {"alpha_x": "explicit", "beta_x": "estimated"} in [
+        voi.tissue_properties.reference_sources for voi in cst2.vois
+    ]
+
+
 def test_matlab_exporter_requires_data(tmp_path):
     with pytest.raises(ValueError):
         MatlabExporter(tmp_path / "empty.mat").save()
@@ -184,3 +285,70 @@ def test_matlab_roundtrip_preserves_bio_model_parameters(tmp_path):
 
     assert reloaded.bio_model == pln.bio_model
     assert reloaded.bio_model.rbe == pytest.approx(1.23)
+
+
+def _dose_grid_case():
+    from pyRadPlan.core import Grid
+    from pyRadPlan.result import create_result
+
+    cube = sitk.GetImageFromArray(np.zeros((6, 8, 9), dtype=np.float32))
+    cube.SetSpacing((2.0, 2.0, 3.0))
+    cube.SetOrigin((-5.0, 4.0, 1.0))
+    ct = CT(cube_hu=cube)
+    dose_grid = ct.grid.resample({"x": 4.0, "y": 4.0, "z": 6.0})
+    values = np.random.default_rng(0).uniform(0.0, 2.0, dose_grid.dimensions[::-1])
+    dose = sitk.GetImageFromArray(values.astype(np.float32))
+    dose.SetSpacing(tuple(dose_grid.resolution_vector))
+    dose.SetOrigin(tuple(dose_grid.origin))
+    result = create_result(physical_dose=dose, ct_grid=Grid.from_sitk_image(cube))
+    return ct, dose, result
+
+
+def test_matlab_export_puts_a_dose_grid_result_on_the_ct_grid(tmp_path):
+    ct, dose, result = _dose_grid_case()
+    out = tmp_path / "result.mat"
+
+    save_data(ct=ct, result=result, file_name=str(out))
+
+    cube = matfile.load(out)["resultGUI"]["physicalDose"]
+    assert cube.shape == (8, 9, 6)
+    expected = result.ct_quantity("physical_dose").values
+    np.testing.assert_array_equal(cube, np.transpose(sitk.GetArrayFromImage(expected), (1, 2, 0)))
+    assert result.physical_dose.values is not expected
+
+
+def test_matlab_export_without_a_ct_uses_the_ct_grid_of_the_result(tmp_path):
+    _, _, result = _dose_grid_case()
+    out = tmp_path / "result.mat"
+
+    save_data(result=result, file_name=str(out))
+
+    assert matfile.load(out)["resultGUI"]["physicalDose"].shape == (8, 9, 6)
+
+
+def test_matlab_export_puts_a_bare_dose_on_the_ct_grid(tmp_path):
+    ct, dose, _ = _dose_grid_case()
+    out = tmp_path / "dose.mat"
+
+    save_data(ct=ct, dose=dose, file_name=str(out))
+    assert matfile.load(out)["resultGUI"]["physicalDose"].shape == (8, 9, 6)
+
+    save_data(dose=dose, file_name=str(out))
+    z, y, x = sitk.GetArrayFromImage(dose).shape
+    assert matfile.load(out)["resultGUI"]["physicalDose"].shape == (y, x, z)
+
+
+def test_matlab_export_writes_objective_parameters_as_cells(tmp_path, tg119_path):
+    ct, cst = load_patient(tg119_path)
+    cst.vois[0].objectives = [SquaredOverdosing(d_max=25.0), MaxDVH(d=20.0, v_max=30.0)]
+    path = tmp_path / "patient.mat"
+    save_data(ct=ct, cst=cst, file_name=path)
+
+    # matRad reads the parameters with obj.parameters{i}
+    cst_cell = io.loadmat(path, struct_as_record=False)["cst"]
+    parameters = [objective[0, 0].parameters for objective in cst_cell[0, 5].ravel()]
+    assert [p.dtype for p in parameters] == [object, object]
+    assert [[v.item() for v in p.ravel()] for p in parameters] == [[25.0], [20.0, 30.0]]
+
+    objectives = load_patient(path)[1].vois[0].objectives
+    assert [o.parameters for o in objectives] == [[25.0], [20.0, 30.0]]

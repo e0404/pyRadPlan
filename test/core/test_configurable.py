@@ -161,6 +161,28 @@ def test_apply_config_from_model():
     assert a.mode == "fast"  # untouched fields not applied
 
 
+class _RenamedAlgorithm(_BaseAlgorithm):
+    """Configurations may still name ``old_threshold``, renamed to ``threshold``."""
+
+    @classmethod
+    def _migrate_config(cls, values):
+        values = super()._migrate_config(values)
+        if "old_threshold" in values:
+            values.setdefault("threshold", values.pop("old_threshold"))
+        return values
+
+
+def test_migrate_config_applies_to_apply_config_and_model():
+    a = _RenamedAlgorithm()
+    a.apply_config({"old_threshold": 3.0})
+    assert a.threshold == 3.0
+    assert "old_threshold" not in vars(a)
+
+    validated = _RenamedAlgorithm.config_model().model_validate({"old_threshold": 4.0})
+    assert validated.threshold == 4.0
+    assert validated.model_fields_set == {"threshold"}
+
+
 def test_get_config_roundtrip():
     a = _BaseAlgorithm()
     a.threshold = 4.0
@@ -211,3 +233,17 @@ def test_union_with_dict_stays_dict():
     a.apply_config({"legacy_attr": {"resolution": {"x": 1}}})
     assert isinstance(a.legacy_attr, dict)
     assert a.legacy_attr["resolution"] == {"x": 1}
+
+
+def test_replace_nested_rejects_unknown_fields_and_type_objects():
+    from pydantic import BaseModel
+
+    from pyRadPlan.core._configurable import is_nested_instance, replace_nested
+
+    class Opts(BaseModel):
+        a: int = 1
+
+    assert replace_nested(Opts(), {"a": 2}).a == 2
+    with pytest.raises(TypeError, match="no field"):
+        replace_nested(Opts(), {"b": 2})
+    assert not is_nested_instance(Opts)

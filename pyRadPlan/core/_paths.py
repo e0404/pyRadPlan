@@ -1,7 +1,7 @@
 """Resolution of pyRadPlan's writable data directory.
 
-pyRadPlan keeps user-writable data (downloaded model weights and, in the future,
-datasets it fetches such as patients or phantoms) under a single *data root*.
+pyRadPlan keeps user-writable data (e.g. downloaded model weights and example
+cases) under a single *data root*.
 The default is a ``.pyradplan`` directory in the user's home on every platform;
 it can be relocated by setting the ``PYRADPLAN_DATA_DIR`` environment variable.
 
@@ -9,8 +9,13 @@ Conventional subdirectories under the data root:
 
 ``ai_models/``
     Local / downloaded AI model repositories (see :mod:`pyRadPlan.ai`).
-``patients/``, ``phantoms/``, ``machines/``
-    Reserved for datasets pyRadPlan may download in the future.
+``machines/``, ``rbe/``, ``physics/stopping/``, ``phantoms/``
+    Base data added by the user (see :mod:`pyRadPlan.core._base_data`).
+``datasets/``
+    Downloaded cases of example datasets, in ``<dataset>/<version>/``
+    (see :mod:`pyRadPlan.datasets`).
+``topas/``
+    Input and output of TOPAS Monte Carlo runs (see :mod:`pyRadPlan.dose.engines`).
 ``cache/``
     Reserved for transient caches.
 

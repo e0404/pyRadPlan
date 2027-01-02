@@ -6,6 +6,7 @@ try:
 except ImportError:
     torch = None
 
+from pyRadPlan.core.xp_utils import compat, torch_script
 from pyRadPlan.core.xp_utils.compat import interp1d
 
 
@@ -126,3 +127,54 @@ class TestInterp1dTorch:
 
         expected = np.interp(xq.cpu().numpy(), x.cpu().numpy(), y.cpu().numpy())
         np.testing.assert_allclose(res.cpu().numpy(), expected, atol=1e-5)
+
+
+@pytest.mark.skipif(torch is None, reason="PyTorch not installed")
+class TestTorchScriptFallback:
+    """The torch kernels must run on torch versions without ``torch.jit.script`` (2.16+)."""
+
+    @pytest.fixture
+    def fresh_kernel_cache(self):
+        """Rebuild the cached torch interp1d kernel so the test's monkeypatching takes effect."""
+        compat._compiled_interp1d_kernel.cache_clear()
+        compat._get_torch_interp1d.cache_clear()
+        yield
+        compat._compiled_interp1d_kernel.cache_clear()
+        compat._get_torch_interp1d.cache_clear()
+
+    def test_helper_returns_eager_function_without_torchscript(self, monkeypatch):
+        """Without ``torch.jit.script`` the kernel is returned unchanged."""
+        monkeypatch.delattr(torch.jit, "script", raising=False)
+
+        def kernel(a):
+            return a + 1
+
+        assert torch_script(kernel) is kernel
+
+    def test_helper_falls_back_when_scripting_fails(self, monkeypatch):
+        """A TorchScript compile error falls back to the eager kernel with a warning."""
+
+        def failing_script(fn):
+            raise RuntimeError("cannot script")
+
+        monkeypatch.setattr(torch.jit, "script", failing_script, raising=False)
+
+        def kernel(a):
+            return a + 1
+
+        with pytest.warns(RuntimeWarning, match="running it eagerly"):
+            assert torch_script(kernel) is kernel
+
+    def test_interp1d_without_torchscript(self, monkeypatch, fresh_kernel_cache):
+        """interp1d matches numpy, including left/right fill values, when running eagerly."""
+        monkeypatch.delattr(torch.jit, "script", raising=False)
+
+        x = torch.linspace(0, 10, 11, dtype=torch.float64)
+        y = torch.stack([torch.sin(x), torch.cos(x)])
+        xq = torch.linspace(-1, 11, 101, dtype=torch.float64)
+
+        res = interp1d(xq, x, y, left=-1.0, right=2.0)
+
+        for row in range(2):
+            expected = np.interp(xq.numpy(), x.numpy(), y[row].numpy(), left=-1.0, right=2.0)
+            np.testing.assert_allclose(res[row].numpy(), expected, atol=1e-12)

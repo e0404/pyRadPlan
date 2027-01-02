@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from scipy.sparse import csc_array
 
-from pyRadPlan.bio_models import ConstantRBEModel, Wedenberg
+from pyRadPlan.biology.models import ConstantRBEModel, Wedenberg
 from pyRadPlan.dij import Dij
 from pyRadPlan.quantities import FluenceDependentQuantity
 from pyRadPlan.quantities._rbe_x_dose import RBExDose, lq_inverse_dose
@@ -146,7 +146,7 @@ def test_RBExDose_effect_dense(sample_dij_dense):
         fgrad, 0
     )
     assert np.array_equal(cached_effect.flat[0], effect_before_gradient)
-    assert np.array_equal(rbe_x_dose._w_grad_cache, fluence)
+    assert np.array_equal(rbe_x_dose._grad_fluence, fluence)
     assert np.array_equal(rbe_x_dose._qgrad_cache.flat[0], ret_deriv.flat[0])
     assert isinstance(ret_deriv, np.ndarray)
     assert ret_deriv.dtype == sample_dij_dense.physical_dose.dtype
@@ -184,7 +184,7 @@ def test_RBExDose_effect_sparse(sample_dij_sparse):
         fgrad, 0
     )
     assert np.array_equal(cached_effect.flat[0], effect_before_gradient)
-    assert np.array_equal(rbe_x_dose._w_grad_cache, fluence)
+    assert np.array_equal(rbe_x_dose._grad_fluence, fluence)
     assert np.array_equal(rbe_x_dose._qgrad_cache.flat[0], ret_deriv.flat[0])
     assert isinstance(ret_deriv, np.ndarray)
     assert ret_deriv.dtype == sample_dij_sparse.physical_dose.dtype
@@ -224,7 +224,7 @@ def test_RBExDose_constant_dense(sample_dij_dense_constant_rbe):
     assert np.array_equal(ret_callable.flat[0], ret_compute.flat[0])
 
     ret_deriv = const_rbe.compute_chain_derivative(xp.ones((1, 125), dtype=xp.float32), fluence)
-    assert np.array_equal(const_rbe._w_grad_cache, fluence)
+    assert np.array_equal(const_rbe._grad_fluence, fluence)
     assert np.array_equal(const_rbe._qgrad_cache.flat[0], ret_deriv.flat[0])
     # assert isinstance(ret_deriv, np.ndarray)
     assert ret_deriv.dtype == sample_dij_dense_constant_rbe.physical_dose.dtype
@@ -250,7 +250,7 @@ def test_RBExDose_constant_sparse(sample_dij_sparse_constant_rbe):
     assert np.array_equal(ret_callable.flat[0], ret_compute.flat[0])
 
     ret_deriv = const_rbe.compute_chain_derivative(xp.ones((1, 125), dtype=xp.float32), fluence)
-    assert np.array_equal(const_rbe._w_grad_cache, fluence)
+    assert np.array_equal(const_rbe._grad_fluence, fluence)
     assert np.array_equal(const_rbe._qgrad_cache.flat[0], ret_deriv.flat[0])
     assert isinstance(ret_deriv, np.ndarray)
     assert ret_deriv.dtype == sample_dij_sparse_constant_rbe.physical_dose.dtype
@@ -323,6 +323,43 @@ def test_lq_inverse_dose_supports_linear_limit_and_immutable_arrays():
     result = lq_inverse_dose(effect, alpha_x, beta_x)
 
     assert np.allclose(np.asarray(result), [1.0, 1.0, 0.0])
+
+
+def test_lq_inverse_dose_is_accurate_in_single_precision_at_low_effect():
+    effect = np.asarray([1e-7, 1e-4, 0.5, 4.0])
+    alpha_x, beta_x = np.full(4, 0.1), np.full(4, 0.05)
+    reference = (np.sqrt(alpha_x**2 + 4 * beta_x * effect) - alpha_x) / (2 * beta_x)
+
+    result = lq_inverse_dose(
+        xp.asarray(effect, dtype=xp.float32),
+        xp.asarray(alpha_x, dtype=xp.float32),
+        xp.asarray(beta_x, dtype=xp.float32),
+    )
+
+    assert np.allclose(np.asarray(result), reference, rtol=1e-6, atol=0)
+
+
+def test_lq_inverse_dose_without_alpha_x_solves_the_quadratic_term():
+    result = lq_inverse_dose(
+        xp.asarray([4.0, 0.0]), xp.asarray([0.0, 0.0]), xp.asarray([1.0, 1.0])
+    )
+
+    assert np.allclose(np.asarray(result), [2.0, 0.0])
+
+
+def test_rbe_x_dose_effect_evaluates_in_the_matrix_precision(sample_dij_sparse):
+    """Double-precision reference parameters do not promote single-precision matrices."""
+    dij = sample_dij_sparse.model_copy()
+    dij.alphax = np.full((125, 1), 0.1, dtype=np.float64)
+    dij.betax = np.full((125, 1), 0.05, dtype=np.float64)
+    quantity = RBExDose(dij)
+    fluence = xp.ones(dij.total_num_of_bixels, dtype=xp.float32)
+
+    rbe_x_dose = quantity(fluence).flat[0]
+    gradient = quantity.compute_chain_derivative(xp.ones_like(rbe_x_dose), fluence).flat[0]
+
+    assert rbe_x_dose.dtype == quantity._dtype
+    assert gradient.dtype == quantity._dtype
 
 
 def test_RBExDose_constant_reuses_the_physical_dose_quantity(sample_dij_sparse_constant_rbe):

@@ -15,7 +15,7 @@ beam angles and optimization objectives based on the treatment site.
    - Google:     `GOOGLE_API_KEY`
    - Mistral:    `MISTRAL_API_KEY`
    If a .env file is present, the environment will be populated with python-dotenv
-3. Optionally, set the model via `PYRADPLAN_AI_AGENTS_MODEL` (default: `claude-sonnet-4-5`).
+3. Optionally, set the model via `PYRADPLAN_AI_AGENTS_MODEL` (default: `anthropic:claude-sonnet-5-6`).
 
 ## Setup
 """
@@ -60,7 +60,7 @@ explicitly to each call. Your provider API key must be set in the environment
 
 # %%
 # Set the model to use at runtime
-# settings.ai.agents_model = "openai:gpt-5-mini"
+# settings.ai.agents_model = "openai:gpt-6-luna"
 
 # Inspect effective settings
 print(f"Using model: {settings.ai.agents_model}")
@@ -120,10 +120,8 @@ for voi in cst.vois:
 # %%
 stf = generate_stf(ct, cst, pln)
 dij = calc_dose_influence(ct, cst, stf, pln)
-fluence = fluence_optimization(ct, cst, stf, dij, pln)
-
-result = dij.compute_result_ct_grid(fluence)
-dvhs = DVHCollection.from_structure_set(cst, result["physical_dose"])
+result = fluence_optimization(ct, cst, stf, dij, pln)
+dvhs = DVHCollection.from_structure_set(cst, result.physical_dose)
 
 # %%
 # TODO: agentic adaptation loop with information from DVH Collection
@@ -138,4 +136,4 @@ if GUI_AVAILABLE:
     # Use the GUI if [gui] dependencies are installed
     launch_viewer(ct, cst, result)
 else:
-    plot_slice(image_volume=ct, cst=cst, overlay=result["physical_dose"])
+    plot_slice(image_volume=ct, cst=cst, overlay=result.physical_dose)

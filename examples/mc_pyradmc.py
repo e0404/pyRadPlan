@@ -8,7 +8,7 @@
 # pyRadMC is an optional dependency:
 #
 # ```bash
-# pip install pyRadPlan[pyradmc]
+# pip install "pyRadPlan[mc]"
 # ```
 #
 # Notes:
@@ -34,6 +34,7 @@ import numpy as np
 from pyRadPlan import (
     PhotonPlan,
     generate_stf,
+    calc_dose_forward,
     calc_dose_influence,
     load_tg119,
     fluence_optimization,
@@ -41,6 +42,8 @@ from pyRadPlan import (
 )
 
 from pyRadPlan.gui import launch_viewer, GUI_AVAILABLE
+from pyRadPlan.machines import create_bld
+from pyRadPlan.result._beam_sequence import BeamSequence
 from pyRadPlan.optimization.objectives import SquaredDeviation, SquaredOverdosing, MeanDose
 
 logging.basicConfig(level=logging.INFO)
@@ -61,15 +64,15 @@ pln.prop_dose_calc = {
     "engine": "pyRadMC",
     "backend": "warp",  # 'warp' (GPU if available, else CPU) or 'ref' (slow CPU oracle)
     "num_histories_per_beamlet": 1e6,  # increase for smoother dose
-    "num_batches": 10,
+    "n_batches": 10,
     "concurrent_batches": 1,
     "seed": 20260715,
     "correlated": False,
     "dose_grid": {"resolution": {"x": 3.0, "y": 3.0, "z": 3.0}},
     "spectrum_beam": "siemens-6mv",  # named-spectrum override of the machine model
     # "forward_mode": "head_presolve",  # forward dose via the treatment-head pre-solve
-    "msc_preset": "gs",  # exact large-angle electron scattering (Goudsmit-Saunderson);
-    # first run builds a table grid once (~30-45 s, cached on disk)
+    # The default electron scattering model ("msc_preset": "gs") builds a table grid on its
+    # first run (~30-45 s, cached on disk)
 }
 
 pln.prop_opt = {"solver": "scipy"}
@@ -94,12 +97,7 @@ cst.vois[2].objectives = [
     SquaredOverdosing(priority=10.0, d_max=2.0),
 ]  # BODY
 
-fluence = fluence_optimization(ct, cst, stf, dij, pln)
-
-# %% [markdown]
-# Compute dose distribution
-# %%
-result_opt = dij.compute_result_ct_grid(fluence)
+result_opt = fluence_optimization(ct, cst, stf, dij, pln)
 
 # %% [markdown]
 # Visualize the results
@@ -108,4 +106,45 @@ if GUI_AVAILABLE:
     launch_viewer(ct, cst, result_opt)
 else:
     view_slice = int(np.round(ct.size[2] / 2))
-    plot_slice(ct, cst, result_opt["physical_dose"], view_slice)
+    plot_slice(ct, cst, result_opt.physical_dose, view_slice)
+
+# %% [markdown]
+# ## Forward dose of a field shaped by MLC and jaws
+#
+# With `forward_mode="head_presolve"` the engine reads the jaw and leaf positions of a static
+# field from the steering information, places the devices of the machine's Monte Carlo beam
+# model accordingly, and transports the beam through them, including transmission and
+# collimator scatter. All positions are given in the isocenter plane. A beam with several
+# segments or moving leaves is refused: calculate its segments one by one.
+# %%
+# An L-shaped opening on ten 10 mm leaf pairs, tightened by the Y jaws
+leaf_positions = [[-40, 40]] * 4 + [[-40, 0]] * 6
+mlc = create_bld(
+    {
+        "device_type": "MLCX",
+        "leaf_position_boundaries": np.arange(-50.0, 50.0, 10.0),
+        "leaf_positions": leaf_positions,
+        "leaf_width": 10.0,
+    }
+)
+jaw = create_bld({"device_type": "JAWY", "positions": [-40.0, 50.0], "field_width": 400.0})
+
+pln_forward = PhotonPlan(radiation_mode="photons", machine="Generic")
+pln_forward.prop_stf = {
+    "generator": "photonSingleBixel",
+    "gantry_angles": [0.0],
+    "couch_angles": [0.0],
+    "beam_sequences": [BeamSequence.from_shapes([mlc], [1.0], jaws=[jaw])],
+    "resolution": 1.0,
+}
+pln_forward.prop_dose_calc = {
+    "engine": "pyRadMC",
+    "forward_mode": "head_presolve",
+    "num_histories_direct": 10_000_000,
+    "dose_grid": {"resolution": {"x": 3.0, "y": 3.0, "z": 3.0}},
+}
+stf_forward = generate_stf(ct, cst, pln_forward)
+result_forward = calc_dose_forward(ct, cst, stf_forward, pln_forward)
+
+view_slice = int(np.round(ct.size[1] / 2))
+plot_slice(ct, cst, result_forward.physical_dose, view_slice, plane="coronal")

@@ -28,7 +28,7 @@ Folder layout
 ``logos/``
     Branding artwork (pyRadPlan + DKFZ logos, light/dark variants).
 ``icons/``
-    Toolbar / action icons (reserved for future use).
+    Control icons, including the themed spin-box arrows.
 """
 
 from __future__ import annotations

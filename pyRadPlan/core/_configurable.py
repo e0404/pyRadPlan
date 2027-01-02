@@ -8,24 +8,34 @@ Python classes; the generated model is a companion used for validation,
 and dynamic GUI generation.
 """
 
+import dataclasses
 import inspect
 import logging
 import warnings
 from copy import deepcopy
 from typing import (
+    Annotated,
     Any,
     ClassVar,
     Optional,
     Type,
     Union,
+    get_args,
     get_origin,
     get_type_hints,
 )
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 
 import annotated_types
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    create_model,
+    model_validator,
+)
 from pydantic.fields import FieldInfo
 from pydantic_core import PydanticUndefined
 
@@ -57,6 +67,10 @@ class AlgorithmParameterMetadata:
         Whether the parameter is an advanced setting (GUIs may fold it away).
     label : str, optional
         Human-readable label. If None, interfaces derive one from the name.
+    hidden_entries : Collection[str], optional
+        For a parameter holding a nested structure (e.g. an options dataclass), the
+        dot-separated paths of entries interfaces should not offer, e.g. because the
+        algorithm sets them itself.
     """
 
     def __init__(
@@ -65,11 +79,13 @@ class AlgorithmParameterMetadata:
         kind: str = "numeric",
         advanced: bool = False,
         label: Optional[str] = None,
+        hidden_entries: Collection[str] = (),
     ):
         self.configurable = configurable
         self.kind = kind
         self.advanced = advanced
         self.label = label
+        self.hidden_entries = frozenset(hidden_entries)
 
     def __repr__(self):
         return f"{self.__class__.__name__}({self.__dict__})"
@@ -151,14 +167,42 @@ class ConfigurableAlgorithm:
             for name in cls._collect_parameter_names(hints)
         }
 
+        def _migrate(data: Any) -> Any:
+            return cls._migrate_config(dict(data)) if isinstance(data, Mapping) else data
+
         model = create_model(
             f"{cls.__name__}Config",
             __base__=AlgorithmConfig,
             __doc__=f"Configuration parameters of {cls.__name__}.",
+            __validators__={
+                "migrate_deprecated_entries": model_validator(mode="before")(_migrate)
+            },
             **field_defs,
         )
         setattr(cls, _CONFIG_MODEL_ATTR, model)
         return model
+
+    @classmethod
+    def _migrate_config(cls, values: dict[str, Any]) -> dict[str, Any]:
+        """
+        Translate deprecated entries of a configuration to the current parameters.
+
+        Applied by :meth:`apply_config` and before validation through :meth:`config_model`,
+        so configurations stored with deprecated entries (e.g. in a plan edited in a GUI form)
+        keep their meaning. Override to translate renamed or replaced parameters.
+
+        Parameters
+        ----------
+        values : dict[str, Any]
+            Configuration entries, keyed by name or camelCase alias. A copy the
+            implementation may modify.
+
+        Returns
+        -------
+        dict[str, Any]
+            The configuration with deprecated entries translated.
+        """
+        return values
 
     @classmethod
     def _collect_parameter_names(cls, hints: dict) -> list[str]:
@@ -189,7 +233,11 @@ class ConfigurableAlgorithm:
             default = PydanticUndefined
         if default is PydanticUndefined or default is NotImplemented:
             # Parameters without class-level default (e.g. still set in
-            # __init__) become optional with default None
+            # __init__) become optional with default None. Annotated metadata stays
+            # outermost, where pydantic exposes it as the field's metadata.
+            if get_origin(annotation) is Annotated:
+                inner, *metadata = get_args(annotation)
+                return (Annotated[(Optional[inner], *metadata)], None)
             return (Optional[annotation], None)
         return (annotation, _wrap_mutable_default(default))
 
@@ -279,6 +327,7 @@ class ConfigurableAlgorithm:
         """
         if isinstance(values, BaseModel):
             values = {name: getattr(values, name) for name in values.model_fields_set}
+        values = self._migrate_config(dict(values))
 
         model = self.config_model()
         alias_map = {info.alias: name for name, info in model.model_fields.items() if info.alias}
@@ -371,3 +420,51 @@ def field_constraints(info: FieldInfo) -> dict[str, Any]:
         elif isinstance(meta, AlgorithmParameterMetadata):
             out["param_meta"] = meta
     return out
+
+
+def replace_nested(obj: Any, overrides: Mapping[str, Any]) -> Any:
+    """
+    Return a copy of a dataclass or pydantic model with overrides applied, recursing into nested ones.
+
+    Lets a (possibly frozen) options tree, such as ``ipax.Options`` or a scenario model, be
+    configured from a plain nested dictionary that only names the entries to change. A pydantic
+    model is copied without validation (``model_copy``); validate the result where it matters.
+
+    Parameters
+    ----------
+    obj : dataclass or pydantic model instance
+        The instance to start from; it is not modified.
+    overrides : Mapping[str, Any]
+        Field values to replace. A mapping given for a field holding a dataclass or model is
+        applied to that value in turn.
+
+    Returns
+    -------
+    dataclass or pydantic model instance
+        The updated copy.
+
+    Raises
+    ------
+    TypeError
+        If an override names a field the instance does not have.
+    """
+    changes = {}
+    for key, value in overrides.items():
+        current = getattr(obj, key, None)
+        if isinstance(value, Mapping) and is_nested_instance(current):
+            changes[key] = replace_nested(current, value)
+        else:
+            changes[key] = value
+    if isinstance(obj, BaseModel):
+        unknown = set(changes) - set(type(obj).model_fields)
+        if unknown:
+            raise TypeError(f"{type(obj).__name__} has no field(s) {sorted(unknown)}")
+        return obj.model_copy(update=changes)
+    return dataclasses.replace(obj, **changes)
+
+
+def is_nested_instance(value: Any) -> bool:
+    """Whether *value* is a dataclass or pydantic model instance, i.e. an editable options tree."""
+    if isinstance(value, type):
+        return False
+    return dataclasses.is_dataclass(value) or isinstance(value, BaseModel)

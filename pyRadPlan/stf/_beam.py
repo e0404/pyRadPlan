@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Optional
 import numpy as np
 from pydantic import (
     Field,
@@ -11,12 +11,16 @@ from pydantic import (
 
 from numpydantic import NDArray, Shape
 
+from pyRadPlan.stf._beamlet import Beamlet, IonSpot, PhotonBixel
 from pyRadPlan.stf._ray import Ray
-from pyRadPlan.stf._beamlet import FieldShapeAsBLD, FieldShapeComposite
+from pyRadPlan.stf._beamlet import FieldShape, FieldShapeAsBLD, FieldShapeComposite
 from pyRadPlan.core import PyRadPlanBaseModel
 from pyRadPlan.core.xp_utils import to_numpy
 from pyRadPlan.geometry import lps
 from pyRadPlan.util.helpers import models2recarray
+
+
+_ION_MODES = frozenset({"protons", "helium", "carbon", "oxygen"})
 
 
 class Beam(PyRadPlanBaseModel):
@@ -54,6 +58,12 @@ class Beam(PyRadPlanBaseModel):
         The number of bixels per ray in an array (1 x num_of_rays).
     longitudinal_spot_spacing :
         The longitudinal spot spacing in (mm).
+    use_given_eq_density_cube :
+        Whether the generator took the equivalent density cube from the ct instead of
+        converting cube_hu. ``None`` if the generator did not record it.
+    ignore_outside_densities :
+        Whether the generator zeroed densities outside the cst contours before
+        determining the beam geometry. ``None`` if the generator did not record it.
     total_number_of_bixels :
         The total number of bixels in the beam.
 
@@ -84,6 +94,12 @@ class Beam(PyRadPlanBaseModel):
     )
     longitudinal_spot_spacing: float = Field(default=2.0)
 
+    # Density assumptions the generator used to place the beam's beamlets / energy layers.
+    # ``None`` means they were not recorded (e.g. an stf imported from matRad), so the dose
+    # engine cannot verify them and warns for ion beams.
+    use_given_eq_density_cube: Optional[bool] = Field(default=None)
+    ignore_outside_densities: Optional[bool] = Field(default=None)
+
     @model_validator(mode="before")
     @classmethod
     def validate_model_input(cls, data: Any) -> Any:
@@ -100,16 +116,13 @@ class Beam(PyRadPlanBaseModel):
                 if "numOfRays" in ray_dict:
                     ray_dict.pop("numOfRays")
 
-                length_lists = []
+                length_lists = [len(v) for v in ray_dict.values() if isinstance(v, list)]
 
-                for v in ray_dict.values():
-                    if isinstance(v, list):
-                        length_lists.append(len(v))
-
-                    # this exception is necessary if imported stf from matlab is only one beam
-                    # TODO: Test if this is necessary
-                    if isinstance(v, int or float):
-                        length_lists.append(1)
+                # a beam with a single ray comes from matRad as a plain struct, not as lists
+                if not length_lists:
+                    data.pop("ray")
+                    data["rays"] = [ray_dict]
+                    return data
 
                 # TODO: This error message might be confusing in some cases
                 if len(set(length_lists)) != 1:
@@ -160,6 +173,29 @@ class Beam(PyRadPlanBaseModel):
         if "source_point" not in self.model_fields_set:
             rotation_matrix = lps.get_beam_rotation_matrix(self.gantry_angle, self.couch_angle)
             self.__dict__["source_point"] = rotation_matrix @ self.source_point_bev
+        return self
+
+    @model_validator(mode="after")
+    def specialize_beamlets(self) -> "Beam":
+        """
+        Give plain beamlets the type of the beam's radiation mode.
+
+        The subclasses ``IonSpot`` and ``PhotonBixel`` have the fields of ``Beamlet``, so a
+        dump does not tell them apart. Ion beams hold ``IonSpot`` and photon beams
+        ``PhotonBixel`` beamlets (field shapes are kept), whatever way the stf was created.
+        The class is swapped in place (the subclasses add no fields), which is much cheaper
+        than rebuilding every beamlet of a large stf.
+        """
+        if self.radiation_mode in _ION_MODES:
+            target = IonSpot
+        elif self.radiation_mode == "photons":
+            target = PhotonBixel
+        else:
+            return self
+        for ray in self.rays:
+            for beamlet in ray.beamlets:
+                if type(beamlet) is Beamlet:
+                    object.__setattr__(beamlet, "__class__", target)
         return self
 
     @field_validator("rays", mode="after")
@@ -230,22 +266,33 @@ class Beam(PyRadPlanBaseModel):
 
         Field-based beamlets (``FieldShapeAsBLD``, or ``FieldShapeComposite``
         of such) carry the configured devices: jaw positions and MLC leaf
-        positions at the isocenter plane in IEC coordinates.
+        positions at the isocenter plane in BEV coordinates.
 
         Returns
         -------
         list[BeamLimitingDevice]
             The devices in beamlet order; empty for a plain bixel beam.
+
+        Raises
+        ------
+        NotImplementedError
+            If a field is given as a fluence mask, as the stf generator does for
+            beams with several segments or moving leaves. Its devices are unknown.
         """
         blds = []
         for ray in self.rays:
             for beamlet in ray.beamlets:
-                if isinstance(beamlet, FieldShapeAsBLD):
-                    blds.append(beamlet.bld)
-                elif isinstance(beamlet, FieldShapeComposite):
-                    blds.extend(
-                        shape.bld for shape in beamlet.shapes if isinstance(shape, FieldShapeAsBLD)
+                if not isinstance(beamlet, FieldShape):
+                    continue
+                shapes = beamlet.shapes if isinstance(beamlet, FieldShapeComposite) else [beamlet]
+                if not all(isinstance(shape, FieldShapeAsBLD) for shape in shapes):
+                    raise NotImplementedError(
+                        "Simulating the treatment head needs the jaw and MLC positions of a "
+                        "single static field per beam, but the stf holds a fluence mask "
+                        "(several segments or moving leaves). Calculate the segments one by "
+                        "one and add the doses."
                     )
+                blds.extend(shape.bld for shape in shapes)
         return blds
 
     # serialization

@@ -1,18 +1,18 @@
 from typing import Annotated, Any, Literal, Optional, ClassVar, Union, cast, List
 import numpy as np
 from numpy.typing import NDArray
+from typing_extensions import Self
 
 from pydantic import (
     Field,
     field_validator,
     model_validator,
     ValidatorFunctionWrapHandler,
-    ValidationInfo,
     ValidationError,
 )
 
 from pyRadPlan.core import PyRadPlanBaseModel
-from pyRadPlan.machines.base import ExternalBeamMachine
+from pyRadPlan.machines.base import ExternalBeamMachine, MLC
 from ._svd_kernel import PhotonSVDKernel
 
 
@@ -165,8 +165,8 @@ class PhotonMLCModel(PyRadPlanBaseModel):
         plane, strictly increasing (n_pairs + 1 values).
     leaf_end_design : str
         Physical leaf-end design: 'rounded' (cylindrical tips of
-        ``tip_radius``) or 'double_focused' (straight ends focused to the
-        source, e.g. Siemens PRIMUS). Transport engines that cannot model
+        ``tip_radius``) or 'double_focused' (leaf sides and straight ends
+        focused to the source, e.g. Siemens PRIMUS). Transport engines that cannot model
         focused ends exactly may approximate them (and should warn).
     tip_radius : float
         Rounded leaf-tip radius in mm; for a double-focused MLC this is the
@@ -310,6 +310,15 @@ class PhotonLINAC(ExternalBeamMachine):
         Output factor data
     tpr : np.ndarray
         Tissue-to-phantom ratio data
+    mlc : Optional[MLC]
+        Multi-leaf collimator of the machine (leaf width, number of leaf
+        pairs)
+
+    Notes
+    -----
+    Version-1 machine data is converted on validation: the pencil-beam kernels are rescaled
+    by 4 to the version-2 convention and the machine then reports ``version == 2``, so that
+    validating it or its dump again does not rescale the kernels a second time.
     """
 
     # Defining some naming properties (must keep type annotations when overriding pydantic fields)
@@ -327,6 +336,9 @@ class PhotonLINAC(ExternalBeamMachine):
     # Commissioning data
     of: Optional[NDArray] = Field(default=None, description="Output Factor")
     tpr: Optional[NDArray] = Field(default=None, description="Tissue-to-phantom-Ratio")
+
+    # Beam limiting device
+    mlc: Optional[MLC] = Field(default=None, description="Multi-leaf collimator of the machine.")
 
     # Monte Carlo beam model (spectrum + beam-limiting device geometry).
     # Defaults describe the Siemens PRIMUS the 'Generic' machine is based on,
@@ -355,11 +367,9 @@ class PhotonLINAC(ExternalBeamMachine):
 
     @field_validator("pb_kernels", mode="wrap")
     @classmethod
-    def validate_pb_kernels(
-        cls, v: Any, handler: ValidatorFunctionWrapHandler, info: ValidationInfo
-    ) -> PhotonSVDKernel:
+    def validate_pb_kernels(cls, v: Any, handler: ValidatorFunctionWrapHandler) -> PhotonSVDKernel:
         try:
-            pb_kernels = handler(v, info)
+            pb_kernels = handler(v)
         except ValidationError as err:
             # If we have a dict, we try to convert it to a PhotonSVDKernel object
             if isinstance(v, dict):
@@ -381,23 +391,34 @@ class PhotonLINAC(ExternalBeamMachine):
                     except Exception as exc:
                         raise ValueError("Could not parse matRad kernel data") from exc
 
-                    pb_kernels = handler(v, info)
+                    pb_kernels = handler(v)
                 else:
                     # Otherwise we don't know what to do
                     raise err
             else:
                 raise err
 
-        # Version specific handling
-        pb_kernels = cast(dict[float, PhotonSVDKernel], pb_kernels)
+        return cast(dict[float, PhotonSVDKernel], pb_kernels)
 
-        if info.data["version"] < 2:
-            # We need to rescale the pencil beam kernels by 4 due to their
-            # hardcoded implied 2D convolution resolution of (0.5 mm)^2
-            for _, kernel in pb_kernels.items():
-                kernel.kernel_data *= 4.0
+    @model_validator(mode="after")
+    def _convert_legacy_kernels(self) -> Self:
+        """
+        Rescale version-1 pencil beam kernels to the version-2 convention, once.
 
-        return pb_kernels
+        Version-1 kernels imply a hardcoded 2D convolution resolution of (0.5 mm)^2 and are
+        multiplied by 4. The machine is then marked as version 2, so that validating it or its
+        dump again does not rescale the kernels a second time. The kernels are replaced rather
+        than modified in place, as they may be shared with the validated input.
+        """
+        if self.version < 2 and self.pb_kernels:
+            # Written to __dict__: assignment validation would rerun this validator.
+            self.__dict__["pb_kernels"] = {
+                energy: kernel.model_copy(update={"kernel_data": 4.0 * kernel.kernel_data})
+                for energy, kernel in self.pb_kernels.items()
+            }
+            self.__dict__["version"] = 2
+            self.__pydantic_fields_set__.add("version")
+        return self
 
     def get_kernel_by_index(self, ix_energy: int) -> PhotonSVDKernel:
         """Get the pencil beam kernel for a specific energy index.
