@@ -112,11 +112,11 @@ def test_concurrency_config_defaults(photon_pln):
 
 def test_msc_preset_default_and_validation(water_ct, water_cst, photon_stf, photon_pln):
     engine = get_engine(photon_pln)
-    assert engine.msc_preset == "gaussian"
-
-    photon_pln.prop_dose_calc["msc_preset"] = "gs"
-    engine = get_engine(photon_pln)
     assert engine.msc_preset == "gs"
+
+    photon_pln.prop_dose_calc["msc_preset"] = "gaussian"
+    engine = get_engine(photon_pln)
+    assert engine.msc_preset == "gaussian"
 
     # apply_config warns on a failed value but assigns it raw; the engine then
     # refuses it before any grid or cross-section work
@@ -127,34 +127,30 @@ def test_msc_preset_default_and_validation(water_ct, water_cst, photon_stf, phot
         engine.calc_dose_influence(water_ct, water_cst, photon_stf)
 
 
-@pytest.mark.parametrize(
-    ("preset", "expected"),
-    [
-        ("gaussian", {"msc_model": "gaussian", "step_energy_fraction": 0.05}),
-        ("gs", {"msc_model": "gs", "step_energy_fraction": 0.20}),
-    ],
-)
-def test_msc_preset_plumbed_to_run_dij(
-    water_ct, water_cst, photon_stf, photon_pln, monkeypatch, preset, expected
+@pytest.mark.parametrize(("preset", "step_energy_fraction"), [("gaussian", 0.05), ("gs", 0.20)])
+def test_msc_preset_plumbed_to_run_dij(  # noqa: PLR0913
+    water_ct, water_cst, photon_stf, photon_pln, monkeypatch, preset, step_energy_fraction
 ):
-    """The preset arrives at pyRadMC as the coupled (model, step) pair."""
+    """pyRadMC runs the selected model at the substep length it validates it with."""
     from pyradmc import ReferenceEngine
 
     photon_pln.prop_dose_calc["msc_preset"] = preset
     engine = get_engine(photon_pln)
 
-    captured = []
+    provenance = []
     original = ReferenceEngine.run_dij
 
     def spy(self, *args, **kwargs):
-        captured.append({key: kwargs[key] for key in ("msc_model", "step_energy_fraction")})
-        return original(self, *args, **kwargs)
+        result = original(self, *args, **kwargs)
+        provenance.append(result.provenance)
+        return result
 
     monkeypatch.setattr(ReferenceEngine, "run_dij", spy)
     engine.calc_dose_influence(water_ct, water_cst, photon_stf)
 
-    assert len(captured) == len(photon_stf.beams)
-    assert all(entry == expected for entry in captured)
+    assert len(provenance) == len(photon_stf.beams)
+    assert {p.msc_model for p in provenance} == {preset}
+    assert {p.step_energy_fraction for p in provenance} == {step_energy_fraction}
 
 
 def test_beam_scheduling_resolution(photon_pln):
@@ -410,6 +406,7 @@ def test_beam_limiting_stack_geometry(photon_stf):
     jaw, mlc = stack.devices
     assert isinstance(jaw, JawPair) and isinstance(mlc, MLC)
     assert jaw.z_bottom <= mlc.z_top
+    assert mlc.focused_sides  # the PRIMUS MLC is double-focused
 
     # gantry 0: frame axes are the identity-rotated BEV axes (v = w x u = -BEV z)
     assert np.allclose(stack.frame.u_axis, [1.0, 0.0, 0.0])
@@ -592,3 +589,63 @@ def test_stack_from_configured_blds(photon_stf):
     assert mlc_device.tips_pos[0] == pytest.approx(at_plane(30.0, geometry.mlc))
     # the closed IEC pair 1 ([-10,0) in Y -> local strip (0,10)) is parked
     assert mlc_device.tips_neg[2] == mlc_device.tips_pos[2]
+
+
+def _field_stf(ct, cst, pln, leaf_positions, weights):
+    """Single gantry-0 beam delivering one MLC segment per entry of ``leaf_positions``."""
+    from pyRadPlan.machines import create_bld
+    from pyRadPlan.result._beam_sequence import BeamSequence
+    from pyRadPlan import generate_stf
+
+    mlcs = [
+        create_bld(
+            {
+                "device_type": "MLCX",
+                "leaf_position_boundaries": [-40.0, -20.0, 0.0, 20.0],
+                "leaf_positions": positions,
+                "leaf_width": 20.0,
+            }
+        )
+        for positions in leaf_positions
+    ]
+    pln.prop_stf = {
+        "generator": "photonSingleBixel",
+        "gantry_angles": [0.0],
+        "couch_angles": [0.0],
+        "beam_sequences": [BeamSequence.from_shapes(mlcs, weights)],
+        "resolution": 1.0,
+    }
+    return generate_stf(ct, cst, pln)
+
+
+def test_head_presolve_places_an_asymmetric_field(water_ct, water_cst, photon_pln):
+    """A field opened towards +x and +z deposits its dose there."""
+    closed = [0.0, 0.0]
+    stf = _field_stf(
+        water_ct, water_cst, photon_pln, [[closed, closed, closed, [5.0, 35.0]]], [1.0]
+    )
+    photon_pln.prop_dose_calc["forward_mode"] = "head_presolve"
+    photon_pln.prop_dose_calc["num_histories_direct"] = 20000
+    result = get_engine(photon_pln).calc_dose_forward(water_ct, water_cst, stf, np.ones(1))
+
+    cube = sitk.GetArrayFromImage(result.ct_quantity("physical_dose").values)  # (z, y, x)
+    iso = stf.beams[0].iso_center
+    coords = np.arange(16) * 8.0 - 60.0
+    x = (cube.sum(axis=(0, 1)) @ coords) / cube.sum() - iso[0]
+    z = (cube.sum(axis=(1, 2)) @ coords) / cube.sum() - iso[2]
+    assert (x, z) == pytest.approx((20.0, 30.0), abs=3.0)
+
+
+def test_head_presolve_refuses_several_segments(water_ct, water_cst, photon_pln):
+    """Segments are merged into a fluence mask, which no device setting describes."""
+    opened, closed = [-20.0, 20.0], [0.0, 0.0]
+    stf = _field_stf(
+        water_ct,
+        water_cst,
+        photon_pln,
+        [[closed, opened, opened, closed], [closed, opened, closed, closed]],
+        [1.0, 0.5],
+    )
+    photon_pln.prop_dose_calc["forward_mode"] = "head_presolve"
+    with pytest.raises(NotImplementedError, match="single static field"):
+        get_engine(photon_pln).calc_dose_forward(water_ct, water_cst, stf, np.ones(1))

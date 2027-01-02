@@ -64,16 +64,9 @@ _MM_PER_CM = 10.0
 # from the EPICS libraries parses ~120 MB of text; reuse within the process.
 _TABULATED_DATA_CACHE: dict[tuple, Any] = {}
 
-# Validated (msc_model, step_energy_fraction) pairs for pyRadMC's electron
-# transport. The two are coupled and only these pairings are validated
-# (R50/detour, PDD gamma, cross-backend chi2), so the engine exposes them as
-# one preset: under 'gaussian' longer substeps are re-bound by an internal
-# angular validity cap and buy nothing; under 'gs' the cap is lifted and the
-# longer substep is part of the validated configuration.
-_MSC_PRESETS: dict[str, dict[str, Any]] = {
-    "gaussian": {"msc_model": "gaussian", "step_energy_fraction": 0.05},
-    "gs": {"msc_model": "gs", "step_energy_fraction": 0.20},
-}
+# pyRadMC's electron multiple-scattering models. Each is validated only at its own
+# substep length, which pyRadMC picks as long as no step_energy_fraction is given.
+_MSC_PRESETS = ("gs", "gaussian")
 
 
 def transport_grid_from_ct(ct: CT, water_only: bool = False):
@@ -529,6 +522,7 @@ def beam_limiting_stack_for_beam(  # noqa: PLR0912, PLR0915
                 tip_radius=mlc.tip_radius / _MM_PER_CM,
                 material=material,
                 density=density,
+                focused_sides=mlc.leaf_end_design == "double_focused",
             )
         )
 
@@ -629,21 +623,13 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
     transport_electrons : bool
         Transport secondary electrons (disable only for testing).
     msc_preset : str
-        Electron multiple-scattering preset, selecting one of pyRadMC's
-        validated ``(msc_model, step_energy_fraction)`` pairs. 'gaussian'
-        (default) is the shipped Gaussian small-angle model with electron
-        substeps capped at 5% of the CSDA range. 'gs' samples exact
-        Goudsmit-Saunderson deflections with 20% substeps - an accuracy
-        option for the large-angle scattering tail and penumbra (~+0.3% dose
-        vs the default on a 6 MV spectral thorax benchmark; ~1.17x GPU
-        open-field runtime, Dij nearly unchanged). The pair is validated as
-        a whole and the step fraction is deliberately not exposed
-        separately: under 'gaussian' longer substeps are re-bound by an
-        internal angular cap, under 'gs' that cap is lifted. The first 'gs'
-        run per machine builds a deflection-table grid (~30-45 s, one time,
-        persisted to ``~/.cache/pyradmc/gs-grid``); later processes load it
-        in ~40 ms. 'gs' keeps the engine's reproducibility guarantees
-        (bit-identical per device, Dij group-size invariant).
+        Electron multiple-scattering model. 'gs' (default, as in pyRadMC)
+        samples exact Goudsmit-Saunderson deflections. 'gaussian' is the
+        small-angle approximation, kept for comparisons; it takes shorter
+        electron substeps. pyRadMC validates each model at its own substep
+        length, which is therefore not exposed. The first 'gs' run per machine
+        builds a deflection-table grid (~30-45 s, persisted to
+        ``~/.cache/pyradmc/gs-grid``); later processes load it.
     beamlet_group_size : int, optional
         Beamlets scored concurrently into one dense device buffer per device
         (memory/occupancy knob, result-invariant). None (default) lets pyRadMC
@@ -684,7 +670,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
     dij_truncation: Optional[float] = None
     num_particles_per_mu: float = 1e9
     transport_electrons: bool = True
-    msc_preset: Literal["gaussian", "gs"] = "gaussian"
+    msc_preset: Literal["gs", "gaussian"] = "gs"
     beamlet_group_size: Optional[int] = None
 
     def __init__(self, pln=None):
@@ -904,7 +890,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
         if beam_model.mlc is not None and beam_model.mlc.leaf_end_design == "double_focused":
             logger.warning(
                 "The machine declares a double-focused MLC; pyRadMC approximates the "
-                "focused leaf ends by rounded tips (radius %g mm) with parallel sides.",
+                "focused leaf ends by rounded tips (radius %g mm).",
                 beam_model.mlc.tip_radius,
             )
         water_equivalent = self.cross_section_model == "analytic"
@@ -950,7 +936,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
             DIJ_TRUNCATION_RELATIVE if self.dij_truncation is None else self.dij_truncation
         )
 
-        kwargs = dict(_MSC_PRESETS[self.msc_preset])
+        kwargs = {"msc_model": self.msc_preset}
         if self.backend == "warp":
             kwargs["beamlet_group_size"] = self.beamlet_group_size
             if devices:
@@ -1091,7 +1077,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
             scoring_grid=scoring_grid,
             scoring_mode=self.scoring_mode,
             progress=progress,
-            **_MSC_PRESETS[self.msc_preset],
+            msc_model=self.msc_preset,
         )
 
         weights = self._forward_weights(beam)
@@ -1276,8 +1262,7 @@ class PhotonPyRadMCEngine(MonteCarloEngineAbstract):
 
         if self.msc_preset == "gs" and self.transport_electrons:
             logger.info(
-                "Goudsmit-Saunderson electron scattering selected (msc_preset='gs', "
-                "step_energy_fraction=0.20). The first GS run on this machine builds a "
+                "Goudsmit-Saunderson electron scattering. The first run on this machine builds a "
                 "deflection-table grid once (~30-45 s, persisted to "
                 "~/.cache/pyradmc/gs-grid); later runs load it in ~40 ms."
             )

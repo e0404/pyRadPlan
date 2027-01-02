@@ -289,7 +289,8 @@ one line:
        reproduce the reference.
    * - ``"pyRadMC"``
      - `pyRadMC <https://github.com/e0404/pyRadMC>`_ photon Monte Carlo engine, GPU-accelerated
-       via NVIDIA warp (requires the ``mc`` extra: ``pip install "pyRadPlan[mc]"``).
+       via NVIDIA warp (requires the ``mc`` extra: ``pip install "pyRadPlan[mc]"``). See the
+       example ``examples/mc_pyradmc.py``.
    * - ``"AIBeamlet"``
      - AI beamlet engine: a trained model predicts each beamlet's dose (see
        :ref:`concept_ai_dose_calculation`). Research feature.

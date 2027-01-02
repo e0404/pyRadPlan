@@ -165,8 +165,8 @@ class PhotonMLCModel(PyRadPlanBaseModel):
         plane, strictly increasing (n_pairs + 1 values).
     leaf_end_design : str
         Physical leaf-end design: 'rounded' (cylindrical tips of
-        ``tip_radius``) or 'double_focused' (straight ends focused to the
-        source, e.g. Siemens PRIMUS). Transport engines that cannot model
+        ``tip_radius``) or 'double_focused' (leaf sides and straight ends
+        focused to the source, e.g. Siemens PRIMUS). Transport engines that cannot model
         focused ends exactly may approximate them (and should warn).
     tip_radius : float
         Rounded leaf-tip radius in mm; for a double-focused MLC this is the
