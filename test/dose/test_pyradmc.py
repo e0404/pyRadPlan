@@ -331,7 +331,7 @@ def test_calc_dose_forward_matches_influence(water_ct, water_cst, photon_stf, ph
     forward_engine.num_histories_direct = forward_engine.num_histories_per_beamlet * total_bixels
     result = forward_engine.calc_dose_forward(water_ct, water_cst, photon_stf, w=weights)
 
-    forward_dose = sitk.GetArrayFromImage(result["physical_dose"]).ravel()
+    forward_dose = sitk.GetArrayFromImage(result.ct_quantity("physical_dose").values).ravel()
 
     influence_dose = np.asarray((dij.physical_dose.flat[0] @ weights.astype(np.float32))).ravel()
 
@@ -469,7 +469,7 @@ def test_calc_dose_forward_head_presolve(water_ct, water_cst, photon_pln):
 
     weights = np.ones(stf.total_number_of_bixels)
     result = engine.calc_dose_forward(water_ct, water_cst, stf, weights)
-    cube = sitk.GetArrayFromImage(result["physical_dose"])  # (z, y, x)
+    cube = sitk.GetArrayFromImage(result.ct_quantity("physical_dose").values)  # (z, y, x)
 
     assert cube.min() >= 0.0
     assert cube.max() > 0.0
@@ -492,7 +492,7 @@ def test_calc_dose_forward_head_presolve(water_ct, water_cst, photon_pln):
 
 
 def test_field_aperture_from_blds(photon_stf):
-    """BLD settings (IEC, at iso) map into BEV apertures with the X flip."""
+    """BLD settings are in the BEV frame of the rays and enter the aperture unchanged."""
     from pyRadPlan.machines import create_bld
 
     from pyRadPlan.dose.engines._pyradmc import field_aperture_for_beam
@@ -519,21 +519,20 @@ def test_field_aperture_from_blds(photon_stf):
 
     aperture = field_aperture_for_beam(beam, [mlc, jaw])
 
-    # IEC Y maps to BEV z unchanged
+    # device Y is BEV z
     assert aperture.jaws["y"] == pytest.approx((-12.0, 18.0))
 
-    # MLC travels along IEC X -> machine axis 'x'; strips along IEC Y = BEV z
+    # MLC travels along BEV x; strips are stacked along BEV z
     assert aperture.mlc_travel_axis == "x"
     strips = aperture.mlc_strips
     assert len(strips) == 3
-    # strip bounds unchanged (Y axis); openings flip sign (IEC X = -BEV x)
     assert strips[0][:2] == pytest.approx((-20.0, -10.0))
-    assert strips[0][2] == pytest.approx((-10.0, 30.0))  # [-30, 10] flipped
+    assert strips[0][2] == pytest.approx((-30.0, 10.0))
     assert strips[1][2] is None  # closed pair
-    assert strips[2][2] == pytest.approx((-25.0, 15.0))  # [-15, 25] flipped
+    assert strips[2][2] == pytest.approx((-15.0, 25.0))
 
     # box: x from open leaf extents, z from open strips intersected with the jaw
-    assert aperture.box["x"] == pytest.approx((-25.0, 30.0))
+    assert aperture.box["x"] == pytest.approx((-30.0, 25.0))
     assert aperture.box["y"] == pytest.approx((-12.0, 10.0))
 
 

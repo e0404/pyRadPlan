@@ -40,7 +40,10 @@ class PhotonSVDKernel(PyRadPlanBaseModel):
     kernel_pos : np.ndarray, shape (n_positions,)
         The radial positions at which the kernel data is defined [mm].
     kernel_data : np.ndarray, shape (n_ssds, n_components, n_positions)
-        The radial lateral profile of the kernel components at different SSDs [1/mm^2].
+        The radial lateral profile of the kernel components at different SSDs [1/mm^2]. If
+        ``kernel_pos`` starts at 0, the first entry is the kernel integrated over the central
+        disc of radius ``kernel_pos[1]``, divided by ``kernel_pos[1]**2``, as written by the
+        kernel fit.
     primary_fluence : np.ndarray, shape (n_fluence_points, 2)
         The relative photon fluence in the isocenter plane: radial distances from the
         central axis [mm], fluence relative to central axis.
@@ -52,7 +55,7 @@ class PhotonSVDKernel(PyRadPlanBaseModel):
     penumbra: float = Field(
         default=5.0,
         description="The penumbra of an open field as FWHM at Isocenter",
-        alias="penumbarFWHMatIso",
+        alias="penumbraFWHMatIso",
     )
 
     # Tabulated kernel data

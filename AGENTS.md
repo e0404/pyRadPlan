@@ -59,6 +59,10 @@ Keep the `benchmark_*.py` / `profile_*.py` prefixes when adding new performance 
 
 Update [CHANGELOG.md](CHANGELOG.md) under `## [Unreleased]` following [Keep a Changelog](https://keepachangelog.com/) conventions. Categories: `Added`, `Changed`, `Fixed`, `Removed`, `Deprecated`, `Security`.
 
+## Commits
+
+Keep commit messages short: one header line in the imperative (at most ~72 characters), then optionally a blank line and at most 2–3 lines on why, followed by any `Co-Authored-By` lines. Details belong in the PR description and the changelog, not in the commit message.
+
 ## Dependencies
 
 Every dependency in `pyproject.toml` has an upper bound, so a new release reaches users only after Dependabot's pull request raising the bound has passed CI:
@@ -67,7 +71,7 @@ Every dependency in `pyproject.toml` has an upper bound, so a new release reache
 - Next minor release for 0.x packages (`numba>=0.61.0,<0.69`), PySide6 (it follows Qt's version numbers, and Qt minor releases change behavior), numpy (removes deprecated API in minor releases; numba and cupy follow it closely) and pydantic.
 - No bound for regex (calendar versions) and matlabengine (its version follows the installed MATLAB release).
 
-Set a new bound above the newest release that CI tests. Do not add bounds to `dev`. Keep the Qt and numba entries of `packaging/briefcase/pyproject.toml` identical to the extras (`test/packaging/test_briefcase.py`). CI does not catch everything: the PySide6 6.12.0 crash at interpreter exit passed CI because `test/conftest.py` ends the run with `os._exit`, so check GUI dependency updates with a normal exit too.
+Set a new bound above the newest release that CI tests. Do not add bounds to `dev`. Keep the Qt, numba and python-gdcm entries of `packaging/briefcase/pyproject.toml` identical to the extras (`test/packaging/test_briefcase.py`). CI does not catch everything: the PySide6 6.12.0 crash at interpreter exit passed CI because `test/conftest.py` ends the run with `os._exit`, so check GUI dependency updates with a normal exit too.
 
 ## PR Checklist
 
@@ -76,6 +80,7 @@ Set a new bound above the newest release that CI tests. Do not add bounds to `de
 - [ ] CHANGELOG.md updated under `[Unreleased]`
 - [ ] Branch targets `develop` (not `main`)
 - [ ] Changes to data structures or algorithm calling APIs checked for GUI compatibility (`pyRadPlan/gui/` usages, `pytest test/gui`)
+- [ ] GUI changes: shared logic lives in `pyRadPlan/app`; both frontends (Qt, web) updated, or the gap noted in `web/docs/parity.md`
 
 ## Releases
 
@@ -83,8 +88,10 @@ Releases are cut from a release candidate branch, never from `develop` directly,
 stays open for regular work while the candidate is stabilised:
 
 1. Branch `rc/X.Y.Z` from `develop` and open the release PR from `rc/X.Y.Z` into `main`
-   (`gh pr create --base main --template release.md`).
-2. Review `rc/X.Y.Z` and address the remaining concerns on it.
+   (`gh pr create --base main --template release.md`). Draft its release summary from the
+   changelog: a short, plain-language overview for users that later becomes the tag annotation
+   and the top of the GitHub release, because the changelog alone is too detailed for most users.
+2. Review `rc/X.Y.Z` and the release summary, and address the remaining concerns on it.
 3. Once the review is addressed and approved and CI is green, update the executed example
    notebooks, which stay tracked in `docs/tutorials/examples/` from the last release:
    `python docs/execute_examples.py --release [name ...]` runs the examples and stages them.
@@ -93,8 +100,9 @@ stays open for regular work while the candidate is stabilised:
    (`[Unreleased]` becomes `[X.Y.Z] - YYYY-MM-DD`), `CITATION.cff`. This is the last commit
    before merging.
 5. Merge `rc/X.Y.Z` into `main`.
-6. After merging, tag `vX.Y.Z` on `main`, verify the published release and the PyPI upload, merge
-   `main` back into `develop`, and delete `rc/X.Y.Z`.
+6. After merging, tag `vX.Y.Z` on `main` with the release summary as its annotation
+   (`git tag -a vX.Y.Z --cleanup=verbatim -F <file>`), verify the published release and the
+   PyPI upload, merge `main` back into `develop`, and delete `rc/X.Y.Z`.
 
 When proposing or preparing a release, follow
 [.github/PULL_REQUEST_TEMPLATE/release.md](.github/PULL_REQUEST_TEMPLATE/release.md) — it is
@@ -111,8 +119,10 @@ The scripts in `examples/` are jupytext percent notebooks rendered in the docs "
 
 - Data models use **pydantic** for validation.
 - Geometry / image handling via **SimpleITK**.
+- Both GUIs (Qt in `pyRadPlan/gui/`, browser in `web/`) run on the Qt-free session layer `pyRadPlan/app` (`docs/development/app_layer.md`); frontends hold presentation only.
 - Dose engines are modality-specific; photon and proton engines live under `pyRadPlan/engines/`.
 - The Array API abstraction (`array_api_compat`) lets algorithms run on numpy, cupy, or torch without code changes — keep new numerical code array-backend-agnostic where possible.
+- Example datasets that are downloaded on demand are described in `pyRadPlan/datasets`, one module per dataset (`docs/development/example_datasets.md`).
 - DICOM I/O via **pydicom**; matRad interop via HDF5 (**h5py**).
 
 ## Project-Specific Coding Rules

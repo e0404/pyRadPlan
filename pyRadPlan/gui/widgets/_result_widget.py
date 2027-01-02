@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import re
 import warnings
+from collections.abc import Mapping
 from typing import Callable, Optional, Sequence
 
 import numpy as np
@@ -17,18 +19,22 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pyRadPlan.app import PreconditionError
+from pyRadPlan.app._results import result_components, result_keys_meta, scenario_labels
+from pyRadPlan.app._views import ViewCache, beam_geometry, plan_beam_angles, plan_iso_centers
+from pyRadPlan.app._views import default_quantity as default_quantity_key
 from pyRadPlan.cst import VOI
 from pyRadPlan.ct import CT
 from pyRadPlan.cst import StructureSet
-from pyRadPlan.geometry import lps
-from pyRadPlan.gui.windows._analysis_win import show_analysis
+from pyRadPlan.gui.widgets.result.aperture_widget import SequenceViewContext
+from pyRadPlan.gui.windows._sequence_win import show_sequence_viewer
 from pyRadPlan.gui.workspace import WorkspaceManager
-from pyRadPlan.stf import resolve_iso_centers
+from pyRadPlan.result import PlanResult
 
 # Local import (module is in the same folder)
 from ._base import WorkspaceWidget
-from ._display_names import SCENARIO_LABELS_KEY
-from ._tissue_params import load_machine_quietly, plan_dose_engine
+from pyRadPlan.biology._editing import load_machine_quietly, plan_dose_engine
+from .result._display_arrays import DisplayArrays, DisplayCache
 from .result.quantity_widget import QuantityWidget
 from .result.visualization_widget import VisualizationWidget
 from .result.viewer_options_widget import ViewerOptionsWidget
@@ -36,143 +42,35 @@ from .result.vois_widget import VOIsWidget
 
 logger = logging.getLogger(__name__)
 
-#: Human-readable label and unit for each known result quantity key. Shared with the
-#: Save-Result dialog so quantity checkboxes and overlays use the same names.
-QUANTITY_META: dict[str, tuple[str, str]] = {
-    "physical_dose": ("Dose", "Gy"),
-    "physical_dose_beam": ("Dose", "Gy"),
-    "let": ("LET", "keV/μm"),
-    "let_beam": ("LET", "keV/μm"),
-    "effect": ("Effect", ""),
-    "effect_beam": ("Effect", ""),
-    "rbe_x_dose": ("RBE-weighted Dose", "Gy (RBE)"),
-    "rbe_x_dose_beam": ("RBE-weighted Dose", "Gy (RBE)"),
-    "alpha_dose": ("Alpha Dose", "Gy"),
-    "alpha_dose_beam": ("Alpha Dose", "Gy"),
-    "sqrt_beta_dose": ("Sqrt(Beta) Dose", "Gy½"),
-    "sqrt_beta_dose_beam": ("Sqrt(Beta) Dose", "Gy½"),
-    "let_dose": ("LET·Dose", "Gy·keV/μm"),
-    "let_dose_beam": ("LET·Dose", "Gy·keV/μm"),
-}
-
-
-#: Result keys preferred as the initially shown quantity, in this order. A result
-#: carries an RBE-weighted dose only when it was computed with a biological model,
-#: so that is what the plan was optimized and should be judged on.
-_DEFAULT_QUANTITY_KEYS = ("rbe_x_dose", "physical_dose", "Physical quantity", "physical_quantity")
-
-
-def default_quantity_key(keys: Sequence[str]) -> Optional[str]:
-    """Return the quantity to show first: RBE-weighted dose if present, else dose.
-
-    Falls back to the first key when none of the preferred ones is present, and to
-    ``None`` for no keys.
-    """
-    for candidate in _DEFAULT_QUANTITY_KEYS:
-        if candidate in keys:
-            return candidate
-    return keys[0] if keys else None
-
-
-# --- Data derivation helpers (workspace objects -> viewer-ready arrays) -------
-
-
-def _process_result(result: dict | np.ndarray | sitk.Image | None) -> dict | np.ndarray | None:
-    """Convert a workspace ``result`` into viewer-ready (transposed) arrays."""
-    if result is None:
-        return None
-    if isinstance(result, dict):
-        return _process_dict_result(result)
-    return _process_raw_result(result)
-
-
-def _process_dict_result(result_dict: dict) -> dict:
-    """Convert each 3-D value in a result dict into a transposed array (or list)."""
-    quantities_dict: dict = {}
-    for k, v in result_dict.items():
-        if isinstance(v, sitk.Image):
-            arr = sitk.GetArrayFromImage(v)
-            if arr.ndim == 3:
-                quantities_dict[k] = np.transpose(arr, (0, 2, 1))
-        elif isinstance(v, np.ndarray) and v.ndim == 3:
-            quantities_dict[k] = np.transpose(v, (0, 2, 1))
-        elif isinstance(v, list):
-            processed = _process_list_quantity(v)
-            if processed:
-                quantities_dict[k] = processed
-    return quantities_dict
-
-
-def _process_list_quantity(items: list) -> list:
-    """Transpose each 3-D array in a list of images/arrays.
-
-    Other entries (e.g. ``None`` for scenarios without a result) become ``None``, so that
-    list positions keep their meaning (beam or flat scenario index).  A list without any
-    3-D entry yields ``[]``.
-    """
-    processed = []
-    for item in items:
-        if isinstance(item, sitk.Image):
-            arr = sitk.GetArrayFromImage(item)
-        elif isinstance(item, np.ndarray):
-            arr = item
-        else:
-            arr = None
-        processed.append(
-            np.transpose(arr, (0, 2, 1)) if arr is not None and arr.ndim == 3 else None
-        )
-    return processed if any(p is not None for p in processed) else []
-
-
-def _process_raw_result(result: object) -> np.ndarray:
-    """Convert a single raw image or array to a transposed numpy array."""
-    if isinstance(result, sitk.Image):
-        result_arr = sitk.GetArrayFromImage(result)
-    else:
-        result_arr = np.asarray(result)
-    return np.transpose(result_arr, (0, 2, 1))
-
 
 def _build_overlay_meta(
-    quantity_data: dict | np.ndarray | None,
+    quantity_data: Mapping | np.ndarray | None,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """Build overlay unit and label dicts from the processed quantity data."""
+    """Build overlay unit and label dicts from the processed quantity data.
+
+    Besides flat keys (:class:`DisplayArrays`), a mapping may list the beams or scenarios of
+    a quantity as a list under one key.
+    """
 
     overlay_units: dict[str, str] = {}
     overlay_labels: dict[str, str] = {}
-    if isinstance(quantity_data, dict):
-        for k, v in quantity_data.items():
-            base = k.split()[0] if " " in k else k
-            # per-beam and per-scenario lists carry their quantity's label and unit
-            for suffix in ("_beam", "_scenario"):
-                if base not in QUANTITY_META and base.endswith(suffix):
-                    base = base.removesuffix(suffix)
-            qname, unit = QUANTITY_META.get(base, ("Quantity", ""))
-            if isinstance(v, list):
-                for i in range(len(v)):
-                    expanded = f"{k} {i}"
-                    overlay_units[expanded] = unit
-                    overlay_labels[expanded] = qname
+    if isinstance(quantity_data, Mapping):
+        lazy = isinstance(quantity_data, DisplayArrays)  # whose items are not to be converted
+        expanded_keys: list[str] = []
+        for key in quantity_data:
+            entries = None if lazy else quantity_data[key]
+            if isinstance(entries, list):
+                expanded_keys += [f"{key} {i}" for i in range(len(entries))]
             else:
-                overlay_units[k] = unit
-                overlay_labels[k] = qname
+                expanded_keys.append(key)
+        for expanded, (qname, unit) in result_keys_meta(expanded_keys).items():
+            overlay_units[expanded] = unit
+            overlay_labels[expanded] = qname
     else:
         overlay_units = {"Physical quantity": "Gy"}
         overlay_labels = {"Physical quantity": "Dose"}
 
     return overlay_units, overlay_labels
-
-
-def _plan_iso_centers(pln, cst: Optional[StructureSet]) -> np.ndarray | None:
-    """Isocenters of *pln* in mm, shape ``(k, 3)``, resolved as the stf generators do.
-
-    ``None`` when the plan sets none and there is no target to derive it from.
-    """
-    iso_center = (getattr(pln, "prop_stf", None) or {}).get("iso_center")
-    try:
-        return resolve_iso_centers(iso_center, cst)
-    except Exception:  # noqa: BLE001 - isocenter is optional
-        return None
 
 
 def _isocenter_vox(ct: CT, iso_centers: np.ndarray | None) -> np.ndarray | None:
@@ -196,129 +94,38 @@ def _to_viewer_direction(direction_lps: np.ndarray, spacing: np.ndarray) -> np.n
     return np.array([vec[2], vec[0], vec[1]])
 
 
-def _as_angle_array(value) -> np.ndarray:
-    """Flatten a ``prop_stf`` angle entry (list, scalar, array or None) to 1-D floats."""
-    if value is None:
-        return np.empty(0)
-    return np.atleast_1d(np.asarray(value, dtype=float)).ravel()
+def _viewer_beams(ct: CT, geometry: dict, edited: bool = False) -> list[dict]:
+    """Beam axes of :func:`pyRadPlan.app._views.beam_geometry` in the viewer's voxel space.
 
-
-def _plan_beam_angles(pln) -> tuple[np.ndarray, np.ndarray] | None:
-    """Gantry and couch angle of every beam of *pln*, or None if it defines no beams."""
-    prop_stf = getattr(pln, "prop_stf", None) or {}
-    gantry_angles = _as_angle_array(prop_stf.get("gantry_angles"))
-    if gantry_angles.size == 0:
-        return None
-    couch_angles = _as_angle_array(prop_stf.get("couch_angles"))
-    if couch_angles.size == 0:
-        couch_angles = np.zeros_like(gantry_angles)
-    elif couch_angles.size == 1:
-        couch_angles = np.full_like(gantry_angles, couch_angles[0])
-    if couch_angles.size != gantry_angles.size:
-        return None
-    return gantry_angles, couch_angles
-
-
-def _same_angles(a: Sequence[float], b: Sequence[float]) -> bool:
-    difference = np.asarray(a, dtype=float) - np.asarray(b, dtype=float)
-    return bool(np.allclose((difference + 180.0) % 360.0 - 180.0, 0.0, atol=1e-6))
-
-
-def _source_direction(gantry: float, couch: float) -> np.ndarray:
-    # Matches Beam.derive_source_points: the source sits at -y in the BEV.
-    return lps.get_beam_rotation_matrix(float(gantry), float(couch)) @ np.array([0.0, -1.0, 0.0])
-
-
-def _beam_orbit(couch: float, spacing: np.ndarray) -> dict:
-    """Return the gantry orbit of a beam at *couch*, in the viewer's voxel space.
-
-    The source direction at gantry angle g is ``cos(g) * u + sin(g) * w``; the
-    orbit's axis is ``u x w``.
-    """
-    u = _source_direction(0.0, couch)
-    w = _source_direction(90.0, couch)
-    return {
-        "orbit": (_to_viewer_direction(u, spacing), _to_viewer_direction(w, spacing)),
-        "orbit_axis": _to_viewer_direction(np.cross(u, w), spacing),
-    }
-
-
-def _beam_geometry(ct: CT, pln, stf, iso_centers: np.ndarray | None) -> list[dict]:
-    """Beam axes to draw, in the viewer's voxel space.
-
-    Prefers the generated steering information, which carries the exact source
-    point and target point of every beam, as long as it still has the plan's
-    angles; otherwise (no stf yet, or the plan changed since) the axes are
-    derived from the plan's gantry/couch angles.  Returns an empty list when
-    neither is available.  Beams with plan angles carry their ``index`` in the
-    plan, ``gantry``/``couch`` angles and gantry orbit (see :func:`_beam_orbit`),
-    so the viewer can rotate them.
-
-    *iso_centers* are the plan's isocenters in mm (see :func:`_plan_iso_centers`).
-    With a plan, they take precedence over those of the stf, as Recalculate Dose
-    moves the beams to them.
+    Beams with plan angles carry their ``index`` in the plan, ``gantry``/``couch``
+    angles and gantry ``orbit`` ``(u, w)`` with its ``orbit_axis``, so the viewer can
+    rotate them; *edited* adds the ``pending`` flags of drawn but unapplied angles.
     """
     origin = np.array(ct.cube_hu.GetOrigin())
     spacing = np.array(ct.cube_hu.GetSpacing())
-    angles = _plan_beam_angles(pln)
-
-    def plan_iso(i: int) -> np.ndarray:
-        return iso_centers[min(i, len(iso_centers) - 1)]
-
-    beams = getattr(stf, "beams", None)
-    if beams and (
-        angles is None
-        or (
-            len(beams) == angles[0].size
-            and _same_angles([b.gantry_angle for b in beams], angles[0])
-            and _same_angles([b.couch_angle for b in beams], angles[1])
-        )
-    ):
-        use_plan_iso = angles is not None and iso_centers is not None
-        geometry = []
-        for i, beam in enumerate(beams):
-            direction = np.asarray(beam.source_point, dtype=float)
-            norm = float(np.linalg.norm(direction))
-            if norm == 0.0:
-                continue
-            beam_iso = plan_iso(i) if use_plan_iso else beam.iso_center
-            entry = {
-                "iso_center": _to_viewer_vox(beam_iso, origin, spacing),
-                "source_direction": _to_viewer_direction(direction / norm, spacing),
-                "name": f"#{i}",
-                "label": f"Beam #{i}: gantry {beam.gantry_angle:g}°, couch {beam.couch_angle:g}°",
-            }
-            if angles is not None:
-                entry.update(
-                    index=i,
-                    gantry=float(beam.gantry_angle),
-                    couch=float(beam.couch_angle),
-                    **_beam_orbit(beam.couch_angle, spacing),
-                )
-            geometry.append(entry)
-        return geometry
-
-    if angles is None or iso_centers is None:
-        return []
-    gantry_angles, couch_angles = angles
-
-    geometry = []
-    for i, (gantry, couch) in enumerate(zip(gantry_angles, couch_angles)):
-        geometry.append(
-            {
-                "iso_center": _to_viewer_vox(plan_iso(i), origin, spacing),
-                "source_direction": _to_viewer_direction(
-                    _source_direction(gantry, couch), spacing
+    beams = []
+    for entry in geometry["beams"]:
+        beam = {
+            "iso_center": _to_viewer_vox(entry["iso_center"], origin, spacing),
+            "source_direction": _to_viewer_direction(entry["source_direction"], spacing),
+            "name": entry["name"],
+            "label": entry["label"],
+        }
+        if "orbit_axis" in entry:
+            beam.update(
+                index=entry["index"],
+                gantry=entry["gantry"],
+                couch=entry["couch"],
+                orbit=(
+                    _to_viewer_direction(entry["orbit_u"], spacing),
+                    _to_viewer_direction(entry["orbit_w"], spacing),
                 ),
-                "name": f"#{i}",
-                "label": f"Beam #{i}: gantry {float(gantry):g}°, couch {float(couch):g}°",
-                "index": i,
-                "gantry": float(gantry),
-                "couch": float(couch),
-                **_beam_orbit(couch, spacing),
-            }
-        )
-    return geometry
+                orbit_axis=_to_viewer_direction(entry["orbit_axis"], spacing),
+            )
+        if edited:
+            beam["pending"] = entry["pending"]
+        beams.append(beam)
+    return beams
 
 
 class ViewingWidget(WorkspaceWidget):
@@ -365,12 +172,16 @@ class ViewingWidget(WorkspaceWidget):
         # notification would block the GUI thread with large memcopies.
         self._ct_cache: Optional[tuple[object, np.ndarray]] = None
         self._mask_cache: dict[str, tuple[object, np.ndarray]] = {}
-        self._quantity_cache: dict[str, tuple[object, object]] = {}
+        #: Converted quantity arrays by the identity of their images; only the components
+        #: that are read are converted, see :meth:`_display_arrays`.
+        self._display_cache = DisplayCache()
+        #: Show quantities stored on another grid than the CT as blocks of their own voxels.
+        self._dose_grid_voxels = False
         #: Beam angles edited in a plan form but not applied yet (see set_beam_editor).
         self._edited_angles: Optional[tuple[list[float], list[float]]] = None
         self._beam_editor: Optional[Callable[[int, float], None]] = None
-        #: Labels of the workspace dij's scenarios, by flat scenario index.
-        self._scenario_labels: list[str] = []
+        #: Scenario labels of each result by its tag, by flat scenario index.
+        self._scenario_labels: dict[str, list[str]] = {}
 
         # Create and wire the four sub-widgets.  Whether they are arranged here
         # (standalone use) or placed individually by a host window (e.g. the
@@ -381,10 +192,14 @@ class ViewingWidget(WorkspaceWidget):
         self.vis_widget.isocenter_toggled.connect(self._on_isocenter_toggled)
         self.vis_widget.beams_toggled.connect(self._on_beams_toggled)
         self.vis_widget.orientation_toggled.connect(self._on_orientation_toggled)
+        self.vis_widget.dose_grid_toggled.connect(self._on_dose_grid_toggled)
         self.vis_widget.quantity_changed.connect(self._on_quantity_changed)
         self.vis_widget.isolines_set.connect(self._on_isolines_set)
         self.vis_widget.recenter_requested.connect(self._on_recenter)
         self.vis_widget.show_analysis_requested.connect(self._on_show_analysis)
+        self.vis_widget.show_sequence_requested.connect(self._on_show_sequence)
+        self._sequence_window = None
+        self._shown_sequence = None
 
         self.quantity_widget = QuantityWidget(self)
 
@@ -400,6 +215,7 @@ class ViewingWidget(WorkspaceWidget):
         self.vois_widget.set_machine_provider(self._plan_machine)
         self.vois_widget.set_bio_model_provider(self._plan_bio_model)
         self.vois_widget.set_engine_provider(self._plan_engine)
+        self.vois_widget.set_color_writer(self._write_voi_color)
         self.vois_widget.voi_toggled.connect(self._on_voi_toggled)
         self.vois_widget.selection_changed.connect(self.vois_selection_changed)
         self.vois_widget.color_changed.connect(self._on_voi_color_changed)
@@ -456,7 +272,7 @@ class ViewingWidget(WorkspaceWidget):
         ws = self.workspace
         full = not changed_keys
         if full or "dij" in changed_keys or "result" in changed_keys:
-            self._apply_scenario_labels(ws.dij, ws.result)
+            self._apply_scenario_labels(ws.dij, ws.result_entries())
         ct = ws.ct
         if ct is None:
             # Workspace was cleared: drop the previous patient's display state
@@ -471,8 +287,14 @@ class ViewingWidget(WorkspaceWidget):
         beams_changed = cst_changed or "pln" in changed_keys or "stf" in changed_keys
 
         if data_changed:
-            self._apply_ct_and_result(ct, ws.cst, ws.result)
+            self._apply_ct_and_result(ct, ws.cst, ws.result_entries())
             self._has_data = True
+            has_sequence = bool(
+                isinstance(ws.result, PlanResult)
+                and ws.result.sequence is not None
+                and ws.result.sequence.beams
+            )
+            self.vis_widget.set_sequence_enabled(has_sequence)
 
         if cst_changed:
             self._apply_vois(ws.cst)
@@ -480,25 +302,28 @@ class ViewingWidget(WorkspaceWidget):
         if data_changed or beams_changed:
             self._apply_beams(ct, ws.cst, ws.pln, ws.stf)
 
-    def _apply_scenario_labels(self, dij, result=None) -> None:
-        # The result's own labels: it can stem from another scenario set than the current dij
-        labels = result.get(SCENARIO_LABELS_KEY) if isinstance(result, dict) else None
-        if labels is not None:
-            labels = list(labels)
-        else:
-            labels = dij.scenario_labels() if hasattr(dij, "scenario_labels") else []
+    def _apply_scenario_labels(self, dij, entries=()) -> None:
+        # Each result's own labels: it can stem from another scenario set than the current dij
+        labels = {
+            tag: scenario_labels(result)
+            for tag, result in entries
+            if result.scenario_labels is not None
+        }
+        if "" not in labels and hasattr(dij, "scenario_labels"):
+            labels[""] = scenario_labels(None, dij)
         self._scenario_labels = labels
         self.vis_widget.set_scenario_labels(labels)
 
     def _clear_data(self) -> None:
         self._has_data = False
         self._ct_cache = None
-        self._quantity_cache.clear()
+        self._display_cache.clear()
         self._mask_cache.clear()
         self._vois = []
         self.vois_widget.set_vois([])
         self.quantity_widget.clear_data()
         self.vis_widget.update_quantity_selector([], None)
+        self.vis_widget.set_sequence_enabled(False)
         self.vis_widget.set_beams_available(False)
 
     def _ct_array(self, ct: CT) -> np.ndarray:
@@ -509,54 +334,85 @@ class ViewingWidget(WorkspaceWidget):
         self._ct_cache = (ct.cube_hu, ct_arr)
         return ct_arr
 
-    def _process_result_cached(self, result) -> dict | np.ndarray | None:
-        """Like :func:`_process_result`, reusing per-key conversions by identity.
+    def _display_arrays(
+        self,
+        results: PlanResult | Sequence[tuple[str, PlanResult]] | None,
+        reference: sitk.Image,
+    ) -> DisplayArrays | None:
+        """Viewer arrays of the components of the *results*, converted when they are read.
 
-        Result dicts routinely share value objects across updates (snapshots,
-        carried-forward keys), so unchanged cubes are not converted again.
+        *results* are ``(tag, result)`` pairs (see
+        :meth:`~pyRadPlan.gui.workspace.WorkspaceManager.result_entries`) or a single
+        result; their components (the whole volumes, each beam and each scenario) are listed
+        under the keys of :func:`pyRadPlan.app._results.result_components`. Only a component
+        that is read is converted: onto the grid of *reference* (the CT), if it is stored on
+        another grid, and into the viewer's axis order. Converted arrays are kept by the
+        identity of their image, so that unchanged cubes are not converted again.
+
+        A stored :class:`~pyRadPlan.result.PlanResult` is replaced (not mutated) on every
+        optimization/recalculation, and a snapshot shares the images of the result it
+        copies, so a snapshot adds no arrays of its own.
         """
-        if not isinstance(result, dict):
-            self._quantity_cache.clear()
-            return _process_result(result)
-        cache: dict[str, tuple[object, object]] = {}
-        processed: dict = {}
-        for key, value in result.items():
-            cached = self._quantity_cache.get(key)
-            if cached is not None and cached[0] is value:
-                cache[key] = cached
-            else:
-                single = _process_dict_result({key: value})
-                if key not in single:
-                    continue
-                cache[key] = (value, single[key])
-            processed[key] = cache[key][1]
-        self._quantity_cache = cache
-        return processed
+        if isinstance(results, PlanResult):
+            results = [("", results)]
+        images = result_components(results) if results else {}
+        if not images:
+            self._display_cache.clear()
+            return None
+        arrays = DisplayArrays(
+            images, reference, self._display_cache, nearest=self._dose_grid_voxels
+        )
+        self._display_cache.retain(arrays.images(), reference)
+        return arrays
 
-    def _apply_ct_and_result(self, ct: CT, cst, result) -> None:
+    def _apply_ct_and_result(self, ct: CT, cst, results) -> None:
         ct_arr = self._ct_array(ct)
-        quantity_data = self._process_result_cached(result)
+        quantity_data = self._display_arrays(results, ct.cube_hu)
         overlay_units, overlay_labels = _build_overlay_meta(quantity_data)
-        isocenter_vox = _isocenter_vox(ct, _plan_iso_centers(self.workspace.pln, cst))
+        isocenter_vox = _isocenter_vox(ct, plan_iso_centers(self.workspace.pln, cst))
 
         self.quantity_widget.set_ct_geometry(
             ct.cube_hu.GetOrigin(), ct.cube_hu.GetSpacing(), ct.cube_hu.GetDirection()
         )
+        quantities = list(quantity_data or ())
+        active_quantity = default_quantity_key(quantities)
         self.quantity_widget.set_data(
             ct_arr,
             quantity_data,
             overlay_units,
             isocenter_vox,
             overlay_label=overlay_labels,
+            active_quantity=active_quantity,
         )
 
-        quantities = self.quantity_widget.get_available_quantities()
-        active_quantity = default_quantity_key(quantities)
-        if active_quantity is not None:
-            self.quantity_widget.set_active_quantity(active_quantity)
-
         self.vis_widget.update_quantity_selector(quantities, active_quantity)
+        self._update_dose_grid_toggle()
 
+        mode = "quantity" if self.opts_widget.cmap_mode_btn.isChecked() else "ct"
+        self._sync_ui_to_mode(mode)
+
+    def _update_dose_grid_toggle(self) -> None:
+        """Enable the dose grid voxel toggle if the displayed quantity is on a dose grid."""
+        arrays = self.quantity_widget._quantities
+        key = self.quantity_widget._active_quantity_name
+        if not isinstance(arrays, DisplayArrays) or key not in arrays:
+            self.vis_widget.set_dose_grid_available(False, "No result to show")
+        elif arrays.on_reference_grid(key):
+            self.vis_widget.set_dose_grid_available(
+                False,
+                "The displayed quantity is stored on the CT grid:\n"
+                "there is no other dose grid to show.",
+            )
+        else:
+            self.vis_widget.set_dose_grid_available(True)
+
+    def _on_dose_grid_toggled(self, checked: bool) -> None:
+        """Show the stored voxels of dose grid quantities as blocks, or interpolated."""
+        self._dose_grid_voxels = checked
+        arrays = self.quantity_widget._quantities
+        if not isinstance(arrays, DisplayArrays) or arrays.nearest == checked:
+            return
+        self.quantity_widget.set_quantity_arrays(arrays.with_mode(checked))
         mode = "quantity" if self.opts_widget.cmap_mode_btn.isChecked() else "ct"
         self._sync_ui_to_mode(mode)
 
@@ -590,35 +446,18 @@ class ViewingWidget(WorkspaceWidget):
         Beam angles edited but not applied yet are drawn in place of the plan's,
         each changed beam flagged ``pending``.
         """
-        iso_centers = _plan_iso_centers(pln, cst)
+        iso_centers = plan_iso_centers(pln, cst)
         self.quantity_widget.set_isocenter(_isocenter_vox(ct, iso_centers))
-        applied = _plan_beam_angles(pln)
         edited = self._edited_angles if pln is not None else None
+        draft = None
         if edited is not None:
-            pln = pln.model_copy(
-                update={
-                    "prop_stf": {
-                        **pln.prop_stf,
-                        "gantry_angles": list(edited[0]),
-                        "couch_angles": list(edited[1]),
-                    }
-                }
-            )
+            draft = {"gantry_angles": list(edited[0]), "couch_angles": list(edited[1])}
         try:
-            beams = _beam_geometry(ct, pln, stf, iso_centers)
+            geometry = beam_geometry(pln, stf, cst, draft, iso_centers=iso_centers)
+            beams = _viewer_beams(ct, geometry, edited=draft is not None)
         except Exception:  # noqa: BLE001 - the overlay must never break the viewer
             logger.warning("Could not derive the beam geometry for the viewer", exc_info=True)
             beams = []
-        if edited is not None:
-            for beam in beams:
-                i = beam.get("index", -1)
-                beam["pending"] = not (
-                    applied is not None
-                    and 0 <= i < applied[0].size
-                    and _same_angles(
-                        [beam["gantry"], beam["couch"]], [applied[0][i], applied[1][i]]
-                    )
-                )
         self.quantity_widget.set_beams(beams)
         self.vis_widget.set_beams_available(bool(beams))
 
@@ -712,26 +551,64 @@ class ViewingWidget(WorkspaceWidget):
         self.voi_toggled.emit(name, checked)
         # selection_changed is emitted by vois_widget directly
 
-    def _on_voi_replaced(self, name: str, new_voi) -> None:
-        """Write a VOI recreated by the metadata editor back to the workspace ``cst``.
+    def _on_voi_replaced(self, old_voi, new_voi) -> None:
+        """Write the metadata edited in the VOI editor to the workspace ``cst``.
 
-        Metadata edits recreate the VOI (its type and tissue properties are bound to
-        the model class), so the new instance must replace the old one in the structure
-        set. The write is wrapped in :meth:`hold_updates` so this widget does not
-        rebuild (and reset the VOI selection) from its own change, while peer widgets
-        refresh.
+        The edited type, overlap priority and tissue go through
+        :meth:`~pyRadPlan.app.Session.update_structure` (the editor has already asked
+        about tissue errors), addressing the structure by its position, which recreates
+        the VOI in the structure set; the stored VOI then replaces the editor's in the VOI
+        list. While a calculation runs, the session refuses structure edits, so the edit is
+        applied once the calculation has ended, unless another structure set has been
+        loaded meanwhile.
+        The write is wrapped in :meth:`hold_updates` so this widget does not rebuild (and
+        reset the VOI selection) from its own change, while peer widgets refresh.
         """
-        self._vois = [new_voi if v.name == name else v for v in self._vois]
+        name = old_voi.name
+        position = next((i for i, v in enumerate(self._vois) if v is old_voi), None)
+        self._vois = [new_voi if v is old_voi else v for v in self._vois]
+        changes = {
+            "type": new_voi.voi_type,
+            "overlap_priority": new_voi.overlap_priority,
+            "tissue": new_voi.tissue_properties,
+        }
+        queued_cst = self._ws.cst
+
+        def apply() -> None:
+            cst = self._ws.cst
+            if cst is None or cst is not queued_cst or position is None:
+                logger.warning("Dropped the edit of structure %r: the structure set changed", name)
+                return
+            if not 0 <= position < len(cst.vois) or cst.vois[position].name != name:
+                logger.warning("Dropped the edit of structure %r: it is no longer there", name)
+                return
+            try:
+                with self.hold_updates():
+                    self._ws.session.update_structure(
+                        position, changes, apply_anyway=True, detail=False
+                    )
+            except (PreconditionError, LookupError, ValueError, TypeError):
+                logger.exception("Rejected VOI type change for %r", name)
+                return
+            stored = cst.vois[position]
+            self._vois = [stored if v is new_voi else v for v in self._vois]
+            self.vois_widget.replace_voi(name, stored)
+
+        self._ws.session.call_when_idle(apply)
+
+    def _write_voi_color(self, voi: VOI, rgb: tuple) -> None:
+        """Set a picked colour through the session (a display edit, also during a run)."""
         cst = self._ws.cst
-        if cst is None:
-            return
-        try:
-            cst.vois = [new_voi if v.name == name else v for v in cst.vois]
-        except (ValueError, TypeError):
-            logger.exception("Rejected VOI type change for %r", name)
-            return
-        with self.hold_updates():
-            self._ws.cst = cst
+        position = next((i for i, v in enumerate(self._vois) if v is voi), None)
+        if (
+            cst is not None
+            and position is not None
+            and position < len(cst.vois)
+            and cst.vois[position].name == voi.name
+        ):
+            self._ws.session.update_structure(position, {"color": rgb}, detail=False)
+        else:
+            voi.color = rgb
 
     def _on_voi_color_changed(self, name: str, rgb: tuple) -> None:
         """Re-propagate updated colors to quantity widget for contour redraw."""
@@ -783,7 +660,7 @@ class ViewingWidget(WorkspaceWidget):
             self._beam_editor(index, gantry)
             return
         pln = self._ws.pln
-        angles = _plan_beam_angles(pln)
+        angles = plan_beam_angles(pln)
         if angles is None or not 0 <= index < angles[0].size:
             return
         gantry_angles = [float(angle) for angle in angles[0]]
@@ -800,6 +677,7 @@ class ViewingWidget(WorkspaceWidget):
     def _on_quantity_changed(self, name: str) -> None:
         """Update the active quantity in the widget."""
         self.quantity_widget.set_active_quantity(name)
+        self._update_dose_grid_toggle()
         # Only update UI limits if we are already in quantity/Quantity mode
         if self.opts_widget.cmap_mode_btn.isChecked():
             # Just update the range limits
@@ -860,6 +738,9 @@ class ViewingWidget(WorkspaceWidget):
 
     def _on_show_analysis(self) -> None:
         """Show the Analysis window with all quantities and masks."""
+        # Deferred: _analysis_win imports the widgets package, which imports this module.
+        from pyRadPlan.gui.windows._analysis_win import show_analysis  # noqa: PLC0415
+
         quantities = self.quantity_widget._quantities
         if not quantities:
             return
@@ -868,10 +749,19 @@ class ViewingWidget(WorkspaceWidget):
         if not masks:
             return
 
+        if isinstance(quantities, DisplayArrays):
+            # On the CT grid the quantities are interpolated, whatever way the viewer shows them
+            quantities = quantities.with_mode(False)
         initial_quantity = self.quantity_widget._active_quantity_name or ""
         initial_vois = list(self.selected_vois())
         voi_colors = self.vois_widget.get_voi_colors()
         voi_types = {v.name: getattr(v, "voi_type", "") for v in self._vois}
+        viewer = self.quantity_widget
+        ct_geometry = {
+            "origin": viewer._ct_origin,
+            "spacing": viewer._ct_spacing,
+            "direction": viewer._ct_direction,
+        }
 
         self._analysis_window = show_analysis(
             quantities=quantities,
@@ -884,4 +774,78 @@ class ViewingWidget(WorkspaceWidget):
             initial_vois=initial_vois,
             voi_types=voi_types,
             scenario_labels=self._scenario_labels,
+            axes="zxy",
+            ct=viewer._ct,
+            ct_geometry=ct_geometry,
+            dose_grid=self._dose_grid_analysis(),
         )
+
+    def _dose_grid_analysis(self) -> Optional[Callable[[str], object]]:
+        """Provide quantities and structure masks on the grid a quantity is stored on.
+
+        For the analysis window: ``provider(key)`` returns the stored (dose grid) array of the
+        component *key* with the masks of the full structures resampled onto that grid, from
+        the views of the app layer (:meth:`~pyRadPlan.app._views.ViewCache.analysis_arrays`),
+        or ``None`` for a component stored on the CT grid. The window keeps working on the
+        results and structures of the moment it was opened.
+        """
+        from pyRadPlan.gui.widgets._analysis_widget import GridArrays  # noqa: PLC0415
+
+        ws = self.workspace
+        ct, cst = ws.ct, ws.cst
+        if ct is None or cst is None:
+            return None
+        entries = ws.result_entries()
+        images = result_components(entries)
+        views = ViewCache({"ct": ct, "cst": cst, "results": entries}.get)
+        positions = {voi.name: i for i, voi in enumerate(cst.vois)}
+
+        def provider(key: str) -> Optional[GridArrays]:
+            if key not in images or views.analysis_grid(key, "dose") == "ct":
+                return None
+            values, masks, _ = views.analysis_arrays(key, list(positions.values()), "dose")
+            return GridArrays(
+                values, dict(zip(positions, masks)), tuple(images[key].GetSpacing()[:3])
+            )
+
+        return provider
+
+    def _on_show_sequence(self) -> None:
+        """Show the delivery sequence viewer for the workspace's sequenced result."""
+        result = self.workspace.result
+        if not isinstance(result, PlanResult) or result.sequence is None:
+            return
+
+        initial_beam_ix = None
+        active_name = self.quantity_widget._active_quantity_name or ""
+        match = re.search(r"_beam (\d+)$", active_name)
+        if match:
+            initial_beam_ix = int(match.group(1))
+
+        context = SequenceViewContext(
+            stf=self.workspace.stf,
+            result=result,
+            ct=self.workspace.ct,
+            cst=self.workspace.cst,
+        )
+
+        if self._sequence_window is not None:
+            if result.sequence is not self._shown_sequence:
+                self._sequence_window.viewer.set_sequence(
+                    result.sequence, stf=self.workspace.stf, context=context
+                )
+                self._shown_sequence = result.sequence
+            if initial_beam_ix is not None:
+                self._sequence_window.viewer.set_current_beam(initial_beam_ix)
+            self._sequence_window.show()
+            self._sequence_window.raise_()
+            self._sequence_window.activateWindow()
+            return
+
+        self._sequence_window = show_sequence_viewer(
+            result.sequence,
+            stf=self.workspace.stf,
+            initial_beam_ix=initial_beam_ix,
+            context=context,
+        )
+        self._shown_sequence = result.sequence

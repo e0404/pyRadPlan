@@ -7,6 +7,7 @@ from pydantic import (
     field_validator,
     model_validator,
     SerializerFunctionWrapHandler,
+    SerializeAsAny,
     FieldSerializationInfo,
 )
 import logging
@@ -16,7 +17,7 @@ from scipy.interpolate import RegularGridInterpolator
 from pyRadPlan.stf._rangeshifter import RangeShifter
 from pyRadPlan.core import PyRadPlanBaseModel
 
-from pyRadPlan.machines import BeamLimitingDevice
+from pyRadPlan.machines import BeamLimitingDevice, create_bld
 
 # TODO: We need to figure out how we can do nested validation in pydantic and then differentiate
 # between photon and particle beamlets. For now, we will use the Beamlet class for both.
@@ -130,9 +131,10 @@ class FieldShape(Beamlet):
 
     Notes
     -----
-    Coordinates in FieldShapes are defined in BEV in LPS.
-    Note that Beam Limiting Devices from DICOM are typically defined in IEC with the
-    X axis flipped compared to BEV convention (when gantry and couch angle are 0).
+    Coordinates in FieldShapes are those of the beam's eye view frame of the ray matrix
+    (``ray_pos_bev`` x and z, LPS +x and +z at gantry and couch angle 0). For a head-first
+    supine patient this coincides with the IEC 61217 frame of DICOM RT, see
+    :class:`~pyRadPlan.machines.BeamLimitingDevice`.
     """
 
     # TODO:
@@ -274,7 +276,8 @@ class FieldShapeAsMask(FieldShape):
 
     Notes
     -----
-    The mask coordinates are defined in the beam's eye view (BEV) in LPS.
+    The mask coordinates are those of the beam's eye view frame of the ray matrix
+    (``ray_pos_bev`` x and z, LPS +x and +z at gantry and couch angle 0).
     """
 
     mask: np.ndarray
@@ -321,18 +324,22 @@ class FieldShapeAsBLD(FieldShape):
     Attributes
     ----------
     bld : BeamLimitingDevice
-        The beam limiting device from which to compute the field shape mask.
+        The beam limiting device from which to compute the field shape mask. A collimator
+        angle (``device_angle``) is not supported yet and refused.
 
     """
 
-    bld: BeamLimitingDevice
+    bld: SerializeAsAny[BeamLimitingDevice]
+
+    @field_validator("bld", mode="before")
+    @classmethod
+    def _build_device(cls, v: Any) -> Any:
+        """Rebuild the device subclass (MLC, Jaw) from its dump."""
+        return create_bld(v) if isinstance(v, dict) else v
 
     @property
     def mask(self) -> np.ndarray:
         mask = self.bld.calculate_transmission_mask(spacing=self.resolution)
-        # BLDs use IEC coordinates where X points to patient's right.
-        # BEV-LPS X points to patient's left, so the X axis is inverted.
-        mask = np.fliplr(mask)
 
         if self.field_width is not None:
             bld_field_width = (mask.shape[0] - 1) * self.resolution
@@ -348,6 +355,11 @@ class FieldShapeAsBLD(FieldShape):
 
     @model_validator(mode="after")
     def setup_spatial_parameters(self) -> "FieldShapeAsBLD":
+        if (self.bld.device_angle or 0.0) % 360.0 != 0.0:
+            raise NotImplementedError(
+                "Beam limiting devices with a collimator angle (device_angle) are not "
+                "supported yet."
+            )
         self.__dict__["resolution"] = self._resolve_resolution(self.resolution, self.grid)
 
         # TODO: add field_width here directly & build grid with _build_grid

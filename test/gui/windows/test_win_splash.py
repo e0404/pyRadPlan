@@ -1,4 +1,5 @@
 import sys
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtWidgets import QApplication, QWidget
@@ -82,13 +83,23 @@ def test_finish_fills_bar_and_closes_when_window_shown(splash):
 
 
 def test_launch_main_window_advances_and_finishes_splash(qapp, monkeypatch, recorded_steps):
-    monkeypatch.setattr(main_win, "MainWindow", lambda workspace: QWidget())
+    update_checks = []
+
+    def make_window(workspace):
+        window = QWidget()
+        window.update_controller = SimpleNamespace(
+            check_on_startup=lambda: update_checks.append(window.isVisible())
+        )
+        return window
+
+    monkeypatch.setattr(main_win, "MainWindow", make_window)
     monkeypatch.setattr(QApplication, "exec", lambda self: 0)
     splash = StartupSplash(BUILD_WINDOW_WEIGHT + SHOW_WINDOW_WEIGHT)
     splash.show()
 
     main_win.launch_main_window(None, splash=splash)
 
+    assert update_checks == [True]
     assert [weight for *_, weight in recorded_steps] == [BUILD_WINDOW_WEIGHT, SHOW_WINDOW_WEIGHT]
     assert splash.progress() == 1.0
     assert not splash.isVisible()

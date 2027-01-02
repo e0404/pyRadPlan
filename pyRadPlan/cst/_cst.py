@@ -1,6 +1,9 @@
 """Structure Set Implementation."""
 
-from typing import Any, Literal, Union, Optional
+import logging
+import warnings
+from collections.abc import Collection
+from typing import TYPE_CHECKING, Any, Literal, Union, Optional
 from typing_extensions import Self
 from pydantic import (
     Field,
@@ -11,11 +14,44 @@ from pydantic import (
 import numpy as np
 import SimpleITK as sitk
 
-from ..core import PyRadPlanBaseModel, Grid
+from ..core import PyRadPlanBaseModel, Grid, decode_input, same_grid
 from ..core.resample import resample_array
 from ..ct import CT, validate_ct
 from . import VOI, ExternalVOI, validate_voi, DEFAULT_VOI_COLORS
 from ..biology.tissues._base import TissueProperties
+
+if TYPE_CHECKING:
+    from ._on_grid import StructuresOnGrid
+
+logger = logging.getLogger(__name__)
+
+
+def _warn_overlap_is_applied(overlap_is_applied: Optional[bool]) -> None:
+    if overlap_is_applied is not None:
+        warnings.warn(
+            "overlap_is_applied is deprecated and has no effect: the result is the same with "
+            "and without overlap priorities applied.",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+
+
+def _takes_part_in_overlap(voi: VOI) -> bool:
+    """Whether ``voi`` cuts VOIs with a higher priority number in the overlap handling."""
+    return bool(voi.objectives) and voi.overlap_handling != "ignore"
+
+
+def _is_cut_by_overlap(voi: VOI) -> bool:
+    """Whether ``voi`` loses voxels to VOIs with a lower priority number."""
+    return bool(voi.objectives) and voi.overlap_handling == "cut"
+
+
+def _warn_fully_overlapped(name: str) -> None:
+    logger.warning(
+        "%s: objectives defined, but the structure is fully overlapped by structures with "
+        "higher overlap priority. Its objectives will not be considered during optimization.",
+        name,
+    )
 
 
 class StructureSet(PyRadPlanBaseModel):
@@ -30,6 +66,9 @@ class StructureSet(PyRadPlanBaseModel):
         if data.get("vois") is None:
             raise ValueError("No cst provided. Please provide a cst.")
 
+        if "ct_image" not in data and "ctImage" in data:
+            data = {**data, "ct_image": data["ctImage"]}
+            del data["ctImage"]
         if data.get("ct_image") is None:
             raise ValueError("No reference CT provided. Please provide a CT.")
 
@@ -222,6 +261,8 @@ class StructureSet(PyRadPlanBaseModel):
     def _process_native_data(cls, data: dict, info: ValidationInfo) -> dict:
         """Handle data coming from native format."""
         data["ct_image"] = validate_ct(data["ct_image"])
+        if isinstance(data["vois"], list):
+            data["vois"] = [validate_voi(v) if isinstance(v, dict) else v for v in data["vois"]]
         # Handle the case where vois is supplied as a dict.
         if isinstance(data["vois"], dict):
             # Define possible keys and their validation functions
@@ -602,12 +643,88 @@ class StructureSet(PyRadPlanBaseModel):
             The resampled StructureSet.
         """
 
-        new_model = self.model_dump()
+        return self._with_vois(new_ct, [self._voi_on_ct(voi, new_ct) for voi in self.vois])
 
-        if new_model["ct_image"] != new_ct:
-            new_model["ct_image"] = new_ct
-            new_model["vois"] = [self._voi_on_ct(voi, new_ct) for voi in self.vois]
+    def _with_vois(self, new_ct: CT, vois: list[VOI]) -> Self:
+        """Structure set of ``vois`` on ``new_ct`` that keeps the other fields of this one."""
+        # No model_dump here: it would evaluate every computed field (voxel indices, shape
+        # statistics) of every VOI on the old grid, only to discard them.
+        new_model = {name: getattr(self, name) for name in type(self).model_fields}
+        new_model["ct_image"] = new_ct
+        new_model["vois"] = vois
         return self.model_validate(new_model)
+
+    def on_grid(
+        self,
+        grid: Grid,
+        *,
+        apply_overlap: bool = True,
+        ct: Optional[CT] = None,
+        reuse: Optional["StructuresOnGrid"] = None,
+    ) -> Self:
+        """
+        Structures on another grid, e.g. the dose grid, as the optimization sees them.
+
+        With ``apply_overlap`` the overlap priorities are applied on the grid of this structure
+        set (:meth:`apply_overlap_priorities`) before the structures are resampled onto
+        ``grid`` (nearest neighbor, phase by phase for a 4D CT, see :meth:`resample_on_new_ct`).
+        The structure set itself is not modified.
+
+        Parameters
+        ----------
+        grid : Grid
+            Target grid.
+        apply_overlap : bool, default True
+            Whether to resolve overlapping structures before resampling.
+        ct : CT, optional
+            The CT on ``grid`` that the returned structure set references. Defaults to the CT of
+            this structure set resampled onto ``grid``.
+        reuse : StructuresOnGrid, optional
+            Structures of an earlier calculation on this grid, e.g. ``dij.dose_grid_structures``.
+            Those of its structures that are still valid for this structure set are taken from
+            it, the others are computed again; the result is the same without ``reuse``.
+
+        Returns
+        -------
+        StructureSet
+            The structure set on ``grid``, with ``ct`` (or the resampled CT) as its CT.
+
+        Raises
+        ------
+        ValueError
+            If ``ct`` is not on ``grid``.
+        """
+        if reuse is not None:
+            return reuse.structure_set(self, grid, apply_overlap=apply_overlap, ct=ct)
+        new_ct = self._ct_on_grid(grid, ct)
+        on_grid = self._vois_on_grid(new_ct, apply_overlap)
+        return self._with_vois(new_ct, [on_grid[i] for i in range(len(self.vois))])
+
+    def _ct_on_grid(self, grid: Grid, ct: Optional[CT] = None) -> CT:
+        """``ct`` if it is on ``grid``, else this structure set's CT resampled onto it."""
+        if ct is None:
+            return self.ct_image.resample_to_grid(grid)
+        if not same_grid(_phase_grid(ct), grid):
+            raise ValueError("The CT is not on the target grid")
+        return ct
+
+    def _vois_on_grid(
+        self,
+        new_ct: CT,
+        apply_overlap: bool,
+        only: Optional[Collection[int]] = None,
+        emptied: Optional[list[int]] = None,
+    ) -> dict[int, VOI]:
+        """
+        Return the structures on the grid of ``new_ct`` by their index, optionally just those in ``only``.
+
+        Resolving the overlap needs the masks of the structures that can cut the ones in
+        ``only``, but it and the resampling skip all others. ``emptied`` is passed on to
+        :meth:`_overlap_vois`.
+        """
+        vois = self._overlap_vois(only, emptied) if apply_overlap else self.vois
+        indices = range(len(vois)) if only is None else sorted(only)
+        return {i: self._voi_on_ct(vois[i], new_ct) for i in indices}
 
     @staticmethod
     def _voi_on_ct(voi: VOI, new_ct: CT) -> VOI:
@@ -648,6 +765,15 @@ class StructureSet(PyRadPlanBaseModel):
         """
         Apply overlaps to the StructureSet.
 
+        Only VOIs with objectives are resolved against each other: a voxel is removed
+        from a VOI with objectives if it also belongs to a VOI with objectives and a
+        lower overlap priority number. VOIs without objectives neither take voxels from
+        other VOIs nor lose any, so they keep their full masks.
+
+        A VOI's ``overlap_handling`` refines this: with ``"keep"`` the VOI keeps its
+        voxels but still takes voxels from VOIs with higher priority numbers, with
+        ``"ignore"`` it is left out of the overlap handling like a VOI without objectives.
+
         Returns
         -------
         StructureSet
@@ -657,37 +783,80 @@ class StructureSet(PyRadPlanBaseModel):
         if not self.vois:
             return self.model_copy(deep=True)
 
-        # gather overlaps
-        overlaps = [v.overlap_priority for v in self.vois]
+        return self.model_copy(deep=True, update={"vois": self._overlap_vois()})
 
-        # sort by overlap priority
-        ix_sorted = np.argsort(overlaps)
+    def _overlap_vois(
+        self, only: Optional[Collection[int]] = None, emptied: Optional[list[int]] = None
+    ) -> list[VOI]:
+        """
+        Return the VOIs after :meth:`apply_overlap_priorities`, without copying the structure set.
+
+        A VOI that is cut (:func:`_is_cut_by_overlap`) loses exactly the voxels of the VOIs
+        with a strictly lower priority number that take part in the overlap handling
+        (:func:`_takes_part_in_overlap`), and nothing else influences its mask.
+
+        Parameters
+        ----------
+        only : collection of int, optional
+            Indices of the VOIs to resolve. The other VOIs are returned as they are and only
+            take part in cutting those in ``only``, so VOIs with a higher priority number than
+            all of them are not even looked at.
+        emptied : list of int, optional
+            Receives the indices of the VOIs that lose all their voxels. Without it, the loss is
+            logged as a warning.
+        """
+        if not self.vois:
+            return []
+
+        selected = None if only is None else set(only)
+        if selected is not None and not selected:
+            return list(self.vois)
+        last_priority = (
+            None if selected is None else max(self.vois[i].overlap_priority for i in selected)
+        )
+
+        ix_sorted = np.argsort([v.overlap_priority for v in self.vois], kind="stable")
 
         # Work on numpy arrays, since sitk's mask filters do not support 4D images
-        # Will aggregate the overlap masks using OR
-        overlap_mask = sitk.GetArrayViewFromImage(self.vois[ix_sorted[0]].mask) > 0
-        last_priority_mask = np.zeros_like(overlap_mask)
+        shape = sitk.GetArrayViewFromImage(self.vois[ix_sorted[0]].mask).shape
+        # union of the VOIs with objectives and a strictly lower priority number
+        carving_mask = np.zeros(shape, dtype=bool)
+        # union of the VOIs with objectives in the current priority group
+        group_mask = np.zeros(shape, dtype=bool)
+        group_priority = self.vois[ix_sorted[0]].overlap_priority
 
-        new_vois = [None] * len(self.vois)
-        new_vois[ix_sorted[0]] = self.vois[ix_sorted[0]].model_copy()
+        new_vois = list(self.vois) if selected is not None else [None] * len(self.vois)
 
-        for i, ix_voi in enumerate(ix_sorted[1:], 1):
-            curr_voi = self.vois[ix_voi].model_copy()
-            curr_mask = sitk.GetArrayViewFromImage(curr_voi.mask) > 0
-
-            # if the overlap priority is higher than we need to apply overlap
-            if curr_voi.overlap_priority >= new_vois[ix_sorted[i - 1]].overlap_priority:
-                if curr_voi.overlap_priority > new_vois[ix_sorted[i - 1]].overlap_priority:
-                    last_priority_mask = overlap_mask
-                curr_mask = curr_mask & ~last_priority_mask
-
-            curr_voi.mask = curr_mask.astype(np.uint8)
-
-            overlap_mask = overlap_mask | curr_mask
+        for ix_voi in ix_sorted:
+            curr_voi = self.vois[ix_voi]
+            if last_priority is not None and curr_voi.overlap_priority > last_priority:
+                break
+            if selected is None or ix_voi in selected:
+                curr_voi = curr_voi.model_copy()
+            if curr_voi.overlap_priority != group_priority:
+                carving_mask = carving_mask | group_mask
+                group_mask = np.zeros(shape, dtype=bool)
+                group_priority = curr_voi.overlap_priority
 
             new_vois[ix_voi] = curr_voi
+            if not _takes_part_in_overlap(curr_voi):
+                continue
 
-        return self.model_copy(deep=True, update={"vois": new_vois})
+            orig_mask = sitk.GetArrayViewFromImage(curr_voi.mask) > 0
+            group_mask = group_mask | orig_mask
+
+            if _is_cut_by_overlap(curr_voi) and carving_mask.any():
+                if selected is not None and ix_voi not in selected:
+                    continue
+                curr_mask = orig_mask & ~carving_mask
+                curr_voi.mask = curr_mask.astype(np.uint8)
+                if orig_mask.any() and not curr_mask.any():
+                    if emptied is None:
+                        _warn_fully_overlapped(curr_voi.name)
+                    else:
+                        emptied.append(int(ix_voi))
+
+        return new_vois
 
     def create_body_seg(
         self, threshold: float = -200.0, name: str = "BODY", voi_type="OAR"
@@ -773,7 +942,8 @@ class StructureSet(PyRadPlanBaseModel):
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Prepare reference alpha, beta, tissue indices and classes together.
 
-        Resolve overlaps once and resample one VOI-label volume using nearest
+        A voxel that several VOIs share gets the values of the VOI with the lowest
+        overlap priority number. One VOI-label volume is resampled using nearest
         neighbors. Label zero denotes unassigned voxels: their alpha/beta are
         zero and their tissue index is zero, preserving the separate getters'
         conventions. The structure set is not modified.
@@ -792,46 +962,80 @@ class StructureSet(PyRadPlanBaseModel):
         classes : numpy.ndarray
             Distinct tissue properties in original first-occurrence order.
         """
-        cst = self.apply_overlap_priorities()
         classes = self.get_tissue_classes()
         class_list = list(classes)
         labels = np.zeros(
-            (int(np.prod(cst.ct_image.size)), cst.ct_image.num_of_ct_scen), dtype=np.int64
+            (int(np.prod(self.ct_image.size)), self.ct_image.num_of_ct_scen), dtype=np.int64
         )
-        alpha = np.zeros(len(cst.vois) + 1)
-        beta = np.zeros(len(cst.vois) + 1)
-        tissue = np.zeros(len(cst.vois) + 1, dtype=np.int64)
-        for label, voi in enumerate(cst.vois, 1):
+        alpha = np.zeros(len(self.vois) + 1)
+        beta = np.zeros(len(self.vois) + 1)
+        tissue = np.zeros(len(self.vois) + 1, dtype=np.int64)
+        for label, voi in self._labeled_vois_highest_priority_last():
             for phase, indices in enumerate(voi.scenario_indices(order="numpy")):
                 labels[indices, phase] = label
             alpha[label] = voi.tissue_properties.alpha_x
             beta[label] = voi.tissue_properties.beta_x
             tissue[label] = class_list.index(voi.tissue_properties)
         if resample_grid is not None:
-            labels = cst._resample_scenario_columns(labels, resample_grid)
+            labels = self._resample_scenario_columns(labels, resample_grid)
         return alpha[labels], beta[labels], tissue[labels], classes
 
     def get_reference_lq_params(
-        self, overlap_is_applied: bool = False, resample_grid: Optional[Grid] = None
+        self, overlap_is_applied: Optional[bool] = None, resample_grid: Optional[Grid] = None
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Get the reference LQ parameters (alpha_x and beta_x) for the given CT."""
+        """
+        Get the reference LQ parameters (alpha_x and beta_x) for the given CT.
 
-        cst = self if overlap_is_applied else self.apply_overlap_priorities()
-        num_voxels = np.prod(cst.ct_image.size)
+        A voxel that several VOIs share gets the parameters of the VOI with the lowest
+        overlap priority number.
+
+        Parameters
+        ----------
+        overlap_is_applied : bool, optional
+            Deprecated, has no effect: the result is the same with and without overlap
+            priorities applied.
+        resample_grid : Grid, optional
+            Grid to resample the parameters onto (nearest neighbor), e.g. the dose grid.
+
+        Returns
+        -------
+        alpha, beta : numpy.ndarray
+            Shaped (num_voxels, num_ct_scenarios), voxels in numpy order.
+        """
+        _warn_overlap_is_applied(overlap_is_applied)
+        num_voxels = np.prod(self.ct_image.size)
         # One column per CT scenario, filled from the VOI masks of that scenario
-        num_ct_scen = cst.ct_image.num_of_ct_scen
+        num_ct_scen = self.ct_image.num_of_ct_scen
         alpha = np.zeros((num_voxels, num_ct_scen))
         beta = np.zeros((num_voxels, num_ct_scen))
-        for voi in cst.vois:
+        for _, voi in self._labeled_vois_highest_priority_last():
             for scen, ix in enumerate(voi.scenario_indices(order="numpy")):
                 alpha[ix, scen] = voi.tissue_properties.alpha_x
                 beta[ix, scen] = voi.tissue_properties.beta_x
 
         if resample_grid is not None:
-            alpha = cst._resample_scenario_columns(alpha, resample_grid)
-            beta = cst._resample_scenario_columns(beta, resample_grid)
+            alpha = self._resample_scenario_columns(alpha, resample_grid)
+            beta = self._resample_scenario_columns(beta, resample_grid)
 
         return alpha, beta
+
+    def _labeled_vois_highest_priority_last(self) -> list[tuple[int, VOI]]:
+        """Return the VOIs with 1-based labels, highest overlap priority last.
+
+        Writing per-voxel values in this order lets the VOI with the lowest overlap
+        priority number win voxels that several VOIs share. That VOI keeps the voxel in
+        :meth:`apply_overlap_priorities`, since only a lower number takes voxels away, so
+        the result is the same with and without overlap priorities applied.
+
+        VOIs with ``overlap_handling="ignore"`` are left out of the overlap handling and of
+        this list, so they never take voxels' tissue data from the other VOIs.
+        """
+        labeled = [
+            (label, voi)
+            for label, voi in enumerate(self.vois, 1)
+            if voi.overlap_handling != "ignore"
+        ]
+        return sorted(labeled, key=lambda item: -item[1].overlap_priority)
 
     def _resample_scenario_columns(self, values: np.ndarray, target_grid: Grid) -> np.ndarray:
         """Nearest-neighbor resample each scenario column of a (num_voxels, num_scen) array."""
@@ -851,18 +1055,20 @@ class StructureSet(PyRadPlanBaseModel):
         )
 
     def get_tissue_class_indices(
-        self, overlap_is_applied: bool = False, resample_grid: Optional[Grid] = None
+        self, overlap_is_applied: Optional[bool] = None, resample_grid: Optional[Grid] = None
     ) -> np.ndarray:
         """
         Get the tissue class index of every voxel of the CT.
 
-        Indices refer to :meth:`get_tissue_classes`. Overlapping VOIs are resolved by
-        their overlap priority; voxels outside every VOI get index 0.
+        Indices refer to :meth:`get_tissue_classes`. A voxel that several VOIs share gets
+        the class of the VOI with the lowest overlap priority number; voxels outside every
+        VOI get index 0.
 
         Parameters
         ----------
         overlap_is_applied : bool, optional
-            Whether overlap priorities were already applied to this structure set.
+            Deprecated, has no effect: the result is the same with and without overlap
+            priorities applied.
         resample_grid : Grid, optional
             Grid to resample the indices onto (nearest neighbor), e.g. the dose grid.
 
@@ -872,19 +1078,19 @@ class StructureSet(PyRadPlanBaseModel):
             Indices of shape (num_voxels, num_ct_scenarios), voxels in numpy order.
         """
 
-        cst = self if overlap_is_applied else self.apply_overlap_priorities()
-        num_voxels = np.prod(cst.ct_image.size)
+        _warn_overlap_is_applied(overlap_is_applied)
+        num_voxels = np.prod(self.ct_image.size)
         # One column per CT scenario, filled from the VOI masks of that scenario
-        num_ct_scen = cst.ct_image.num_of_ct_scen
+        num_ct_scen = self.ct_image.num_of_ct_scen
         ix = np.zeros((num_voxels, num_ct_scen), dtype=np.int64)
         tissue_classes = list(self.get_tissue_classes())
-        for voi in cst.vois:
+        for _, voi in self._labeled_vois_highest_priority_last():
             tissue_ix = tissue_classes.index(voi.tissue_properties)
             for scen, voxels in enumerate(voi.scenario_indices(order="numpy")):
                 ix[voxels, scen] = tissue_ix
 
         if resample_grid is not None:
-            ix = cst._resample_scenario_columns(ix, resample_grid)
+            ix = self._resample_scenario_columns(ix, resample_grid)
 
         return ix
 
@@ -995,8 +1201,10 @@ def create_cst(
             return cst_data.resample_on_new_ct(ct)
         raise ValueError("CT image mismatch between StructureSet and provided CT")
     elif isinstance(cst_data, dict):
-        cst_data.update(kwargs)
-        cst_data["ct_image"] = ct
+        cst_data = {**decode_input(cst_data), **kwargs}
+        if ct is not None or not {"ct_image", "ctImage"} & cst_data.keys():
+            cst_data.pop("ctImage", None)
+            cst_data["ct_image"] = ct
     else:
         cst_data = {"vois": cst_data, "ct_image": ct, **kwargs}
     return StructureSet(**cst_data)

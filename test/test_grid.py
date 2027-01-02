@@ -106,7 +106,7 @@ def test_resample_grid_with_dict(sample_grid):
     resampled_grid = sample_grid.resample(target_resolution)
     assert resampled_grid.resolution == target_resolution
     assert resampled_grid.dimensions == (25, 50, 100)
-    assert np.allclose(resampled_grid.origin, [0.0, 0.0, 0.0])
+    assert np.allclose(resampled_grid.origin, [0.5, 0.5, 0.0])
 
 
 def test_resample_grid_with_ndarray(sample_grid):
@@ -114,7 +114,7 @@ def test_resample_grid_with_ndarray(sample_grid):
     resampled_grid = sample_grid.resample(target_resolution)
     assert resampled_grid.resolution == {"x": 2.0, "y": 2.0, "z": 2.0}
     assert resampled_grid.dimensions == (25, 50, 100)
-    assert np.allclose(resampled_grid.origin, [0.0, 0.0, 0.0])
+    assert np.allclose(resampled_grid.origin, [0.5, 0.5, 0.0])
 
 
 def test_resample_grid_irregular_resolution(sample_grid):
@@ -122,7 +122,7 @@ def test_resample_grid_irregular_resolution(sample_grid):
     resampled_grid = sample_grid.resample(target_resolution)
     assert resampled_grid.resolution == target_resolution
     assert resampled_grid.dimensions == (25, 20, 67)
-    assert np.allclose(resampled_grid.origin, [0.0, 0.0, -0.5])
+    assert np.allclose(resampled_grid.origin, [0.5, 2.0, 0.0])
 
 
 def test_resample_grid_with_shifted_rotated_grid(sample_grid):
@@ -137,7 +137,37 @@ def test_resample_grid_with_shifted_rotated_grid(sample_grid):
     resampled_grid = sample_grid.resample(target_resolution)
     assert resampled_grid.resolution == target_resolution
     assert resampled_grid.dimensions == (25, 50, 100)
-    assert np.allclose(resampled_grid.origin, np.array([10.0, 10.0, 10.0]))
+    assert np.allclose(resampled_grid.origin, np.array([10.0, 10.0 + 0.5 * np.sqrt(2.0), 10.0]))
+
+
+def _grid_center(grid):
+    extent = (np.array(grid.dimensions) - 1) * grid.resolution_vector
+    return grid.origin + grid.direction @ (extent / 2.0)
+
+
+@pytest.mark.parametrize(
+    "target_resolution",
+    [
+        {"x": 2.0, "y": 2.0, "z": 2.0},
+        {"x": 2.0, "y": 5.0, "z": 3.0},
+        {"x": 0.5, "y": 0.7, "z": 1.0},
+        {"x": 3.3, "y": 0.4, "z": 7.0},
+    ],
+)
+def test_resample_grid_preserves_center(target_resolution):
+    angle = np.pi / 5
+    direction = np.array(
+        [[np.cos(angle), -np.sin(angle), 0], [np.sin(angle), np.cos(angle), 0], [0, 0, 1]]
+    )
+    grid = Grid(
+        resolution={"x": 1.0, "y": 1.5, "z": 2.5},
+        dimensions=(31, 40, 17),
+        origin=np.array([-12.0, 5.0, 30.0]),
+        direction=direction,
+    )
+    resampled_grid = grid.resample(target_resolution)
+    assert np.allclose(_grid_center(resampled_grid), _grid_center(grid))
+    assert np.allclose(resampled_grid.direction, grid.direction)
 
 
 def test_resample_grid_invalid_resolution(sample_grid):
@@ -175,3 +205,46 @@ def test_grids_not_equal_types():
     assert 1 != grid
     assert "string" != grid
     assert [1, 2, 3] != grid
+
+
+def _image(size=(4, 5, 6), spacing=(2.0, 2.0, 3.0), origin=(1.0, 2.0, 3.0)):
+    image = sitk.Image(*size, sitk.sitkFloat32)
+    image.SetSpacing(spacing)
+    image.SetOrigin(origin)
+    return image
+
+
+def test_same_grid_compares_images_and_grids():
+    from pyRadPlan.core import grid_of_image, same_grid
+
+    image = _image()
+    grid = grid_of_image(image)
+
+    assert same_grid(image, _image())
+    assert same_grid(grid, image) and same_grid(image, grid) and same_grid(grid, grid)
+    assert not same_grid(image, _image(size=(4, 5, 7)))
+    assert not same_grid(image, _image(spacing=(2.0, 2.0, 2.5)))
+    assert not same_grid(image, _image(origin=(1.0, 2.0, 3.5)))
+    flipped = _image()
+    flipped.SetDirection((-1, 0, 0, 0, 1, 0, 0, 0, 1))
+    assert not same_grid(image, flipped)
+
+
+def test_same_grid_tolerates_rounding_only():
+    from pyRadPlan.core import same_grid
+
+    image = _image()
+    assert same_grid(image, _image(origin=(1.0 + 1e-6, 2.0, 3.0)))
+    assert not same_grid(image, _image(origin=(1.0 + 1e-3, 2.0, 3.0)))
+    assert same_grid(image, _image(origin=(1.0 + 1e-3, 2.0, 3.0)), tolerance=1e-2)
+
+
+def test_same_grid_ignores_the_volumes_of_a_4d_image():
+    from pyRadPlan.core import grid_of_image, same_grid
+
+    image = _image()
+    series = sitk.JoinSeries([image, image, image])
+    assert series.GetDimension() == 4
+    assert same_grid(series, image)
+    assert grid_of_image(series) == grid_of_image(image)
+    assert grid_of_image(series).dimensions == (4, 5, 6)

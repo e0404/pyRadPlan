@@ -213,5 +213,8 @@ class OptimizerSciPy(NonLinearOptimizer):
         # Normalize the iteration count under the name every solver reports it as. Not all
         # SciPy methods populate "nit", so the callback's own count serves as the fallback.
         result["num_iter"] = int(result.get("nit", self._iter_count))
+        # Same for the objective at the returned solution; absent if TNC was stopped (above).
+        if "fun" in result:
+            result["objective"] = float(result["fun"])
 
         return xp_utils.from_numpy(xp, result["x"], device=device), result

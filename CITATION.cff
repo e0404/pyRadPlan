@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 title: pyRadPlan
-version: 0.8.0
-date-released: '2026-11-05'
+version: 0.11.0
+date-released: '2026-12-26'
 message: >-
   If you use this software, please cite it using the
   metadata from this file.
@@ -71,6 +71,10 @@ authors:
   - given-names: Goran
     family-names: Stanic
     email: goran.stanic@dkfz-heidelberg.de
+    affiliation: German Cancer Research Center (DKFZ)
+  - given-names: Linus
+    family-names: Stöckmann
+    email: linus.stoeckmann@gmail.com
     affiliation: German Cancer Research Center (DKFZ)
   - given-names: Wilfrid
     family-names: Wangon Zekou

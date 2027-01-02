@@ -97,6 +97,9 @@ class Objective(PyRadPlanBaseModel):
         Whether the objective evaluates all scenarios at once: ``compute_objective`` /
         ``compute_gradient`` then receive the values stacked over the scenarios, shape
         ``(S, n)``, and the scenario ``weights``, and the gradient has the same shape.
+    selectable : ClassVar[bool]
+        False for objectives that need configuration an objective editor or a generated
+        schema cannot provide; they are created in code.
     priority : float
         Weight/Priority assigned to the objective function.
     quantity : str
@@ -111,6 +114,7 @@ class Objective(PyRadPlanBaseModel):
     name: str = Field(description="Name identifying the objective function type.")
     has_hessian: ClassVar[bool] = False
     scenario_aware: ClassVar[bool] = False
+    selectable: ClassVar[bool] = True
     priority: float = Field(
         default=1.0,
         ge=0.0,
@@ -273,6 +277,13 @@ class Objective(PyRadPlanBaseModel):
         """Compute the objective Hessian."""
         return
 
+    def setup(self, ct, cst) -> None:
+        """Receive the planning CT and structures before optimization. Override in subclasses."""
+
+    def report_info(self) -> dict:
+        """Return auxiliary info collected during optimization. Override in subclasses."""
+        return {}
+
     @computed_field
     @property
     def parameter_names(self) -> list[str]:
@@ -356,9 +367,13 @@ class Objective(PyRadPlanBaseModel):
             for name, value in zip(self.parameter_names, self.parameters)
         ]
 
+        # matRad indexes the parameters as a cell array, which savemat makes of object arrays only
+        cell = np.empty(len(parameters), dtype=object)
+        cell[:] = parameters
+
         return {
             "className": class_name,
-            "parameters": parameters,
+            "parameters": cell,
             "penalty": self.priority,
             "robustness": matrad_robustness,
         }
@@ -426,6 +441,8 @@ class Objective(PyRadPlanBaseModel):
             # original ``parameters`` list would mutate the caller's input and break
             # a second validation of the same objective definition.
             params = data.get("parameters", [])
+            if isinstance(params, np.ndarray) and params.dtype == object and params.ndim == 1:
+                params = params.tolist()  # a cell array as written by to_matrad
             if isinstance(params, list):
                 params = list(params)
             else:

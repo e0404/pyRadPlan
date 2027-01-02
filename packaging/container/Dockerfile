@@ -60,9 +60,11 @@ RUN chmod +x /usr/local/bin/entrypoint.sh \
 
 # Qt draws with software OpenGL and without shared memory (there is no GPU, and the X server
 # runs in the same container namespace but not necessarily with a large /dev/shm). The base
-# data of a course mounted at /shared comes before the phantoms of matRad.
+# data of a course mounted at /shared comes before the phantoms of matRad, which Load Phantom…
+# offers next to TG119.
 ENV PATH=/opt/venv/bin:$PATH \
     PYRADPLAN_BASE_DATA_PATH=/shared:/opt/pyradplan/data \
+    PYRADPLAN_PROVIDED_PHANTOMS_PATH=/opt/pyradplan/data/phantoms \
     QT_QPA_PLATFORM=xcb \
     QT_X11_NO_MITSHM=1 \
     LIBGL_ALWAYS_SOFTWARE=1 \

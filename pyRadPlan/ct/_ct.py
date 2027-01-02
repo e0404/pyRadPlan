@@ -5,7 +5,7 @@ Defines a CT pydantic model and factories.
 
 import os
 from abc import ABC
-from typing import Annotated, Any, Union
+from typing import Annotated, Any, Optional, Union
 from typing_extensions import Self
 from pydantic import (
     Field,
@@ -17,6 +17,8 @@ import numpy as np
 from pyRadPlan.core import resample_image
 
 from pyRadPlan.core import PyRadPlanBaseModel, Grid
+
+from ._dicom_info import DicomInfo
 
 
 class CT(PyRadPlanBaseModel, ABC):
@@ -39,6 +41,8 @@ class CT(PyRadPlanBaseModel, ABC):
         The origin coordinates of the CT image.
     direction : tuple
         The direction cosines of the CT image.
+    dicom_info : DicomInfo, optional
+        DICOM provenance metadata (patient, study, frame of reference, source series).
 
     Methods
     -------
@@ -47,6 +51,7 @@ class CT(PyRadPlanBaseModel, ABC):
     """
 
     cube_hu: Annotated[sitk.Image, Field(init=False, alias="cubeHU")]
+    dicom_info: Optional[DicomInfo] = None
 
     @model_validator(mode="before")
     @classmethod
@@ -85,6 +90,8 @@ class CT(PyRadPlanBaseModel, ABC):
         # Work on copies so the caller's dict and image are not modified
         data = dict(data)
 
+        cls._merge_matrad_dicom_info(data)
+
         # Extract cube_hu from data using field name or alias
         cube_hu = cls._extract_cube_hu(data)
         if isinstance(cube_hu, sitk.Image):
@@ -107,6 +114,18 @@ class CT(PyRadPlanBaseModel, ABC):
         cls._apply_image_properties(data, cube_hu)
 
         return data
+
+    @classmethod
+    def _merge_matrad_dicom_info(cls, data: dict) -> None:
+        """Merge matRad's ``dicomInfo``/``dicomMeta`` structs into ``dicom_info``."""
+        info = data.pop("dicomInfo", None)
+        meta = data.pop("dicomMeta", None)
+        if data.get("dicom_info") is not None:
+            return
+        if meta is not None:
+            data["dicom_info"] = DicomInfo.from_matrad(info, meta)
+        elif info is not None:
+            data["dicom_info"] = info
 
     @classmethod
     def _extract_cube_hu(cls, data: dict) -> Any:
@@ -179,7 +198,8 @@ class CT(PyRadPlanBaseModel, ABC):
 
         # Apply direction
         if "direction" in data:
-            direction = data["direction"]
+            # MATLAB stores integer-valued vectors as integers, which SimpleITK rejects
+            direction = np.asarray(data["direction"], dtype=float).ravel().tolist()
             # 4D metadata of a single scenario, whose cube is a 3D image
             if not is4d and len(direction) == 16:
                 direction = np.reshape(direction, (4, 4))[:3, :3].ravel().tolist()
@@ -201,10 +221,9 @@ class CT(PyRadPlanBaseModel, ABC):
         if not all(key in resolution for key in ("x", "y", "z")):
             return
 
+        spacing = [float(resolution[key]) for key in ("x", "y", "z")]
         if is4d:
-            spacing = [resolution["x"], resolution["y"], resolution["z"], 1.0]
-        else:
-            spacing = [resolution["x"], resolution["y"], resolution["z"]]
+            spacing.append(1.0)
 
         cube_hu.SetSpacing(spacing)
 
@@ -213,7 +232,7 @@ class CT(PyRadPlanBaseModel, ABC):
         """Apply origin to the SimpleITK image using three different strategies."""
         if "origin" in data:
             # Strategy 1: Use explicitly provided origin
-            origin = tuple(data["origin"])
+            origin = tuple(np.asarray(data["origin"], dtype=float).tolist())
             if is4d and len(origin) == 3:
                 origin += (0.0,)
             elif not is4d and len(origin) == 4:
@@ -452,6 +471,39 @@ class CT(PyRadPlanBaseModel, ABC):
 
         return wet_image
 
+    def fill_dicom_uids(self, study_uid: str, frame_of_reference_uid: str) -> bool:
+        """
+        Set the study and frame of reference UIDs of ``dicom_info`` that are missing.
+
+        Creates ``dicom_info`` if there is none and never overwrites a value. The model is
+        changed in place without revalidation (assigning ``dicom_info`` would copy the image),
+        and the new ``dicom_info`` is not shared with other CTs.
+
+        Parameters
+        ----------
+        study_uid, frame_of_reference_uid : str
+            The identifiers to use where there are none.
+
+        Returns
+        -------
+        bool
+            Whether anything was set.
+        """
+        info = self.dicom_info
+        update = {
+            name: value
+            for name, value in (
+                ("study_instance_uid", study_uid),
+                ("frame_of_reference_uid", frame_of_reference_uid),
+            )
+            if value and not (info and getattr(info, name))
+        }
+        if not update:
+            return False
+        self.__dict__["dicom_info"] = (info or DicomInfo()).model_copy(update=update)
+        self.model_fields_set.add("dicom_info")
+        return True
+
     def to_matrad(self, context: str = "mat-file") -> Any:
         """
         Convert the CT object to a dictionary compatible with matRad format.
@@ -472,6 +524,9 @@ class CT(PyRadPlanBaseModel, ABC):
         for i, cube in enumerate(cubes):
             ct_dict["cubeHU"][i] = np.transpose(cube, (1, 2, 0))
         ct_dict["cubeDim"] = np.array(ct_dict["cubeDim"], dtype=float)[[1, 0, 2]]
+        ct_dict.pop("dicomInfo", None)
+        if self.dicom_info is not None:
+            ct_dict["dicomInfo"] = self.dicom_info.to_dicom_dict()
         return ct_dict
 
     def resample_to_grid(self, grid: Grid) -> Self:
@@ -504,7 +559,7 @@ class CT(PyRadPlanBaseModel, ABC):
         else:
             new_ct = resampler.Execute(self.cube_hu)
 
-        return self.model_validate({"cube_hu": new_ct})
+        return self.model_validate({"cube_hu": new_ct, "dicom_info": self.dicom_info})
 
 
 def resample_ct(ct: CT, interpolator=sitk.sitkBSpline, **kwargs) -> CT:
@@ -521,7 +576,7 @@ def resample_ct(ct: CT, interpolator=sitk.sitkBSpline, **kwargs) -> CT:
 
     resampled_ct_cube = resample_image(input_image=ct_cube, interpolator=interpolator, **kwargs)
 
-    return validate_ct(cube_hu=resampled_ct_cube)
+    return validate_ct(cube_hu=resampled_ct_cube, dicom_info=ct.dicom_info)
 
 
 def ct_from_file(file_path: Union[str, os.PathLike]) -> CT:

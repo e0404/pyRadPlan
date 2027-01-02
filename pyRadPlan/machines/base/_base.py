@@ -59,9 +59,19 @@ class Machine(PyRadPlanBaseModel):
     # Abstract property handled by the individual machines:
     _possible_radiation_modes: list[str]
 
+    @field_validator("description", "created_by", "last_modified_by", "data_type", mode="before")
+    @classmethod
+    def validate_empty_matlab_string(cls, v):
+        # An empty MATLAB char ('') is read as an empty array
+        if getattr(v, "size", None) == 0:
+            return ""
+        return v
+
     @field_validator("created_on", "last_modified", mode="before")
     @classmethod
     def validate_datetime_variants(cls, v):
+        if getattr(v, "size", None) == 0 or (isinstance(v, str) and not v.strip()):
+            return None
         # If it is a string, we try some additional formats in addition to
         # pydantics accepted datetime values
         # For example, matRad macines use the format "%d-%b-%Y" for some dates

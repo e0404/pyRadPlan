@@ -20,7 +20,7 @@ from pydantic import (
     model_validator,
 )
 from pydantic.alias_generators import to_camel, to_snake
-from pyRadPlan.core import PyRadPlanBaseModel
+from pyRadPlan.core import PyRadPlanBaseModel, decode_input
 from pyRadPlan.scenarios import ScenarioModel, create_scenario_model, validate_scenario_model
 from pyRadPlan.biology.models import BiologicalModel, create_bio_model, bio_model_spec_from_matrad
 from pyRadPlan.machines import Machine, validate_machine
@@ -88,7 +88,7 @@ class Plan(PyRadPlanBaseModel, ABC):
         description="Uncertainty scenario model (name, {'model': name, **parameters}, model "
         "instance or ScenarioSet). ``mult_scen`` / ``multScen`` are accepted as aliases.",
     )
-    bio_model: Optional[Any] = Field(
+    bio_model: Optional[BiologicalModel] = Field(
         default=None,
         description="Biological model: name, {'model': name, **parameters} or instance. "
         "Defaults per radiation mode.",
@@ -113,6 +113,11 @@ class Plan(PyRadPlanBaseModel, ABC):
             This method should be overridden in derived classes.
         """
         raise NotImplementedError("This method should be overridden in derived classes")
+
+    @field_validator("bio_model", mode="before")
+    @classmethod
+    def _resolve_bio_model(cls, v: Any) -> Optional[BiologicalModel]:
+        return None if v is None else create_bio_model(v)
 
     @model_validator(mode="after")
     def validate_bio_model(self) -> "Plan":
@@ -396,7 +401,7 @@ def create_pln(data: Union[Dict[str, Any], Plan, None] = None, **kwargs) -> Plan
     ValueError
         If the radiation mode is unknown or empty.
     """
-    data = deepcopy(data)
+    data = deepcopy(decode_input(data))
     if data:
         # If data is already a Plan object, return it directly
         if isinstance(data, Plan):

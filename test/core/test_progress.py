@@ -11,6 +11,7 @@ from pyRadPlan.core import (
     ProgressReport,
     ProgressReporter,
     StatusReport,
+    checkpoint,
     observe_control,
     observe_reports,
 )
@@ -273,3 +274,13 @@ def test_progress_console_bar_follows_the_handle(monkeypatch):
     with algo.progress("Quiet", total=2) as handle:
         handle.advance()
     assert len(bars) == 1
+
+
+def test_module_checkpoint_follows_active_control():
+    assert checkpoint() is True
+    control = ComputeControl()
+    with observe_control(control):
+        assert checkpoint() is True
+        control.request_stop()
+        assert checkpoint() is False
+    assert checkpoint() is True

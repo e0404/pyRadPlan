@@ -2,6 +2,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from pyRadPlan.ct import validate_ct
@@ -13,11 +14,14 @@ from pyRadPlan.cst import validate_cst
 def qapp():
     app = QApplication.instance()
     if app is None:
+        QApplication.setAttribute(
+            Qt.ApplicationAttribute.AA_UseStyleSheetPropagationInWidgetStyles
+        )
         app = QApplication([])
     yield app
 
 
-# MainWindow shrinks the application font once per process; undo it so later tests do not
+# MainWindow sets the application font once per process; undo it so later tests do not
 # depend on whether a main window was built before them.
 @pytest.fixture(autouse=True)
 def _restore_app_font():
@@ -25,10 +29,10 @@ def _restore_app_font():
     font = app.font() if app is not None else None
     yield
     app = QApplication.instance()
-    if app is not None and app.property("compact_font_applied"):
+    if app is not None and app.property("app_font_applied"):
         if font is not None:
             app.setFont(font)
-        app.setProperty("compact_font_applied", None)
+        app.setProperty("app_font_applied", None)
 
 
 @pytest.fixture

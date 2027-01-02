@@ -1,6 +1,7 @@
 """Robust terms in the non-linear fluence planning problem."""
 
 import logging
+from typing import Literal
 
 import array_api_compat
 import numpy as np
@@ -15,6 +16,7 @@ from pyRadPlan.optimization.objectives import (
     SquaredOverdosing,
     SquaredUnderdosing,
 )
+from pyRadPlan.optimization.objectives.outcome import OutcomeObjective
 from pyRadPlan.optimization.problems import NonLinearFluencePlanningProblem
 from pyRadPlan.optimization.robustness import (
     RobustnessOperator,
@@ -285,8 +287,6 @@ def test_jacobian_has_one_row_per_term(mixed_problem):
 
     prob.bypass_objective_jacobian = False
     prob._grad_cache = prob._grad_cache_intermediate = None
-    for q in prob._quantities:
-        q._w_grad_cache = None
     jacobian = xp_utils.to_numpy(prob._objective_jacobian(x))
     values = xp_utils.to_numpy(prob._objective_functions(x))
 
@@ -417,7 +417,7 @@ def test_robust_fluence_optimization_end_to_end(proton_case):
         }
     )
     robust_dij = _dij_with(dij, SCALES, _scenario_set())
-    w = fluence_optimization(ct, cst, stf, robust_dij, pln)
+    w = fluence_optimization(ct, cst, stf, robust_dij, pln).fluence
     assert w.shape == (robust_dij.total_num_of_bixels,)
     assert np.all(np.isfinite(w)) and np.all(w >= 0)
     result = robust_dij.get_result_arrays_from_intensity(w, scenario_index=2)
@@ -464,3 +464,113 @@ def test_reinitializing_a_problem_with_other_scenarios_resets_the_gradient_cache
     prob._initialize()
     gradient = prob._objective_gradient(x)
     assert gradient.shape == (prob._dij.total_num_of_bixels,)
+
+
+def _distinct_masks(prob):
+    masks = {}
+    for term in prob._terms:
+        for item_masks in term.scenario_masks:
+            for mask in item_masks:
+                masks[id(mask)] = mask
+    return list(masks.values())
+
+
+def test_voxel_indices_are_converted_once_per_solve(proton_case, monkeypatch):
+    pln, ct, cst, stf, dij = proton_case
+    prob = _problem(proton_case, _dij_with(dij, (1.0,)))
+    x = _fluence(prob)
+    assert prob._voxel_indices == {}
+
+    calls = []
+    original = xp_utils.from_numpy
+    monkeypatch.setattr(
+        xp_utils,
+        "from_numpy",
+        lambda *args, **kwargs: calls.append(1) or original(*args, **kwargs),
+    )
+    for _ in range(3):
+        prob._objective_function(x)
+        prob._objective_gradient(x)
+
+    masks = _distinct_masks(prob)
+    assert len(masks) > 0
+    assert len(calls) == len(masks)
+    for mask in masks:
+        kept, indices = prob._voxel_indices[id(mask)]
+        assert kept is mask
+        np.testing.assert_array_equal(xp_utils.to_numpy(indices), np.flatnonzero(mask))
+
+    prob._initialize()
+    assert prob._voxel_indices == {}
+
+
+def test_term_values_keep_the_voxel_order_of_the_mask(proton_case):
+    pln, ct, cst, stf, dij = proton_case
+    prob = _problem(proton_case, _dij_with(dij, (1.0,)))
+    xp = prob._array_backend
+    term = prob._terms[0]
+    item = term.items[0]
+    num_voxels = prob._dij.dose_grid.num_voxels
+    ramp = xp_utils.from_numpy(xp, np.arange(num_voxels, dtype=np.float64))
+    container = np.empty((1,), dtype=object)
+    container[0] = ramp
+    q_vectors = {item.quantity: container}
+
+    indices, values = prob._term_values(xp, q_vectors, term)
+
+    expected = np.flatnonzero(term.scenario_masks[0][0])
+    np.testing.assert_array_equal(xp_utils.to_numpy(indices[0][0]), expected)
+    np.testing.assert_array_equal(xp_utils.to_numpy(values[0])[0], expected)
+
+
+class _MeanDoseOutcome(OutcomeObjective):
+    """Test outcome model: the mean of the full-grid dose."""
+
+    name: Literal["Test Mean Outcome"] = "Test Mean Outcome"
+
+    def _predict(self, dose):
+        return float(array_api_compat.array_namespace(dose).mean(dose))
+
+    def _predict_with_gradient(self, dose):
+        xp = array_api_compat.array_namespace(dose)
+        return float(xp.mean(dose)), xp.ones_like(dose) / dose.shape[0]
+
+
+def _outcome_of(prob):
+    """The problem's copy of the outcome objective."""
+    (outcome,) = [
+        o for _, objs in prob._objective_list for o in objs if isinstance(o, OutcomeObjective)
+    ]
+    return outcome
+
+
+@pytest.mark.parametrize("robustness", ["none", "objective_worst_case", "composite_worst_case"])
+def test_outcome_value_is_evaluated_at_the_solution(proton_case, robustness):
+    """The final value is a fresh evaluation at the solution, kept out of the history."""
+    pln, ct, cst, stf, dij = proton_case
+    cst.vois[0].objectives = [_MeanDoseOutcome(robustness=robustness)]
+    prob = _problem(proton_case, _dij_with(dij, SCALES, _scenario_set()), cst=cst)
+    outcome = _outcome_of(prob)
+    x = _fluence(prob)
+    prob._objective_function(x)
+    history = list(outcome.history)
+
+    prob._evaluate_outcomes(x)
+
+    assert outcome.history == history
+    assert outcome.final_value == pytest.approx(history[0])
+    (report,) = [r for r in prob.collect_objective_info() if "value" in r]
+    assert report["value"] == outcome.final_value
+
+
+def test_solve_reports_the_outcome_value_at_the_returned_solution(proton_case):
+    pln, ct, cst, stf, dij = proton_case
+    cst.vois[0].objectives = [SquaredDeviation(d_ref=1.0), _MeanDoseOutcome(monitor_only=True)]
+    prob = _problem(proton_case, _dij_with(dij, (1.0,)), cst=cst)
+    outcome = _outcome_of(prob)
+
+    x, _ = prob._solve()
+    final = outcome.final_value
+
+    prob._objective_function(x)
+    assert final == pytest.approx(outcome.history[-1])

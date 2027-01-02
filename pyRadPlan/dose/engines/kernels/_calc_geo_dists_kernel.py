@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from typing import Optional
 
-from ....core.xp_utils import cupy_available, pytorch_gpu_available
+from ....core.xp_utils import cupy_available, pytorch_gpu_available, torch_script
 
 
 class _NotAvailableKernel:
@@ -136,7 +136,7 @@ def _build_torch_kernel():
         return None
     import torch  # noqa: PLC0415
 
-    @torch.jit.script
+    @torch_script
     def _calc_geo_dists_torch_kernel(
         coords: torch.Tensor,
         rot_mat: torch.Tensor,

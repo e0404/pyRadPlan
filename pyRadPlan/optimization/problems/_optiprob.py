@@ -114,11 +114,14 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
     # Private properties
     _ct: CT
     _cst: StructureSet
+    _planning_ct: CT
+    _planning_cst: StructureSet
     _stf: SteeringInformation
     _dij: Dij
     _scenarios: ScenarioModel
 
     _objective_list: list[tuple]
+    _objective_voi_names: list[str]
     _constraint_list: list
     _terms: list[RobustTerm]
     _scenario_set: ScenarioSet
@@ -133,6 +136,7 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
 
     _num_of_fractions: int = 1
     _dose_convention: str = "per_fraction"
+    _x0: Optional[np.ndarray] = None
 
     def __init__(self, pln: Union[Plan, dict] = None):
         super().__init__()
@@ -315,6 +319,7 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
             cube_ix = voi.scenario_indices(0, order="numpy")
             linear_mask = voi_linear_mask(voi)
             for obj in objs:
+                obj.setup(ct=self._planning_ct, cst=self._planning_cst)
                 obj.preprocess_image_reference_parameters(
                     target_grid=self._dij.dose_grid, index_list=cube_ix
                 )
@@ -415,40 +420,74 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
         self.report_warning(message)
 
     def _dij_tissue_columns(self, values: np.ndarray) -> np.ndarray:
-        """Columns of a per-CT-phase voxel parameter array that the Dij's scenarios compute."""
+        """Arrange per-CT-phase voxel parameters in the Dij's columns, like the dose engines."""
+        num_phases = self._ct.num_of_ct_scen
+        # a structure set without per-phase structures serves every CT phase
+        if num_phases > 1 and values.shape[1] == 1:
+            values = np.repeat(values, num_phases, axis=1)
         scenarios = self._dij.scenarios
-        if scenarios is None or values.shape[1] == self._dij.alphax.shape[1]:
+        if scenarios is None:
             return values
-        computed = scenarios.computed_indices()
-        phases = sorted(set(scenarios.ct_phases()[computed].tolist()))
-        if phases and phases[-1] < values.shape[1]:
+        phases = scenarios.voxel_param_ct_phases()
+        if phases and max(phases) < values.shape[1]:
             return values[:, phases]
         return values
+
+    def _check_tissue_data_matches_dij(self) -> None:
+        """Raise if the Dij's reference alpha_x / beta_x differ from the structure set's.
+
+        The values are built with :meth:`StructureSet.get_tissue_data`, like the dose
+        engines do, so a Dij calculated with this structure set always matches.
+        """
+        if getattr(self._dij, "alphax", None) is None:
+            return
+        ax, bx, _, _ = self._cst.get_tissue_data(resample_grid=self._dij.dose_grid)
+        expected = {
+            "alphax": self._dij_tissue_columns(ax),
+            "betax": self._dij_tissue_columns(bx),
+        }
+        mismatched = []
+        for name, reference in expected.items():
+            stored = getattr(self._dij, name, None)
+            if stored is None:
+                continue
+            stored = xp_utils.to_numpy(stored)
+            # a Dij stored at lower precision holds the rounded structure set values
+            values = (
+                reference.astype(stored.dtype)
+                if np.issubdtype(stored.dtype, np.floating)
+                else reference
+            )
+            if stored.shape != values.shape:
+                mismatched.append(f"{name} (shape {stored.shape} vs {values.shape})")
+            elif not np.array_equal(stored, values):
+                num_voxels = int(np.any(stored != values, axis=1).sum())
+                mismatched.append(f"{name} ({num_voxels} voxels)")
+        if mismatched:
+            raise ValueError(
+                "Inconsistency between the biological tissue parameters of the structure set "
+                f"and the Dij: {', '.join(mismatched)} differ. Recalculate the Dij with this "
+                "structure set."
+            )
 
     def _initialize(self):
         """Initialize the data for the planning problem."""
 
-        # resampling to dose-grid
-        self._ct = self._ct.resample_to_grid(self._dij.dose_grid)
+        self._check_tissue_data_matches_dij()
 
-        # apply overlap priorities
-        if self.apply_overlap:
-            self._cst = self._cst.apply_overlap_priorities()
+        # Objectives' setup() gets the CT and structures as passed in, not the dose-grid ones.
+        self._planning_ct = self._ct
+        self._planning_cst = self._cst
 
-        self._cst = self._cst.resample_on_new_ct(self._ct)
-
-        # check consistency of bio models and dij
-        if getattr(self._dij, "alphax", None) is not None:
-            ax, bx = self._cst.get_reference_lq_params(True, self._dij.dose_grid)
-            ax, bx = self._dij_tissue_columns(ax), self._dij_tissue_columns(bx)
-            if (
-                ax.shape != self._dij.alphax.shape
-                or not np.array_equal(ax, self._dij.alphax)
-                or not np.array_equal(bx, self._dij.betax)
-            ):
-                logger.error(
-                    "Inconsistency found in bio parameters between biologocal reference alpha and beta parameters in CST and Dij."
-                )
+        # structures on the dose grid, from the dose calculation where still valid
+        dose_grid = self._dij.dose_grid
+        self._ct = self._ct.resample_to_grid(dose_grid)
+        self._cst = self._cst.on_grid(
+            dose_grid,
+            apply_overlap=self.apply_overlap,
+            ct=self._ct,
+            reuse=self._dij.dose_grid_structures,
+        )
         if self._dose_convention == "total":
             logger.info(
                 "Objective references are interpreted for the total course "
@@ -464,6 +503,7 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
         # sanitize objectives and constraints and manage required quantities
         voi_objectives, objectives, _ = self._collect_objectives()
         self._objective_list = objectives
+        self._objective_voi_names = [voi.name for voi, _ in voi_objectives]
         self._scenario_set = self._problem_scenarios(voi_objectives)
         self._terms = build_robust_terms(
             voi_objectives,
@@ -525,6 +565,12 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
 
         # initial point
 
+    def _initial_point(self, xp: ArrayNamespace = np, device: Any = None) -> Array:
+        """Return the solver's starting point: the ``x0`` given to :meth:`solve`, else zeros."""
+        if self._x0 is None:
+            return xp.zeros((self._dij.total_num_of_bixels,), dtype=xp.float64, device=device)
+        return xp_utils.from_numpy(xp, self._x0.copy(), device=device)
+
     def _propagate_solver_properties(self):
         """Forward the top-level solver knobs that were explicitly set on this problem.
 
@@ -567,6 +613,7 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
         cst: Union[StructureSet, dict],
         stf: Union[SteeringInformation, dict],
         dij: Union[Dij, dict],
+        x0: Optional[Array] = None,
     ) -> tuple[np.ndarray, dict]:
         """
         Solves the planning problem.
@@ -583,6 +630,10 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
             The SteeringInformation object or compatible dictionary.
         dij : Union[Dij, dict]
             The Dij object or compatible dictionary.
+        x0 : Optional[Array], optional
+            Starting point, one value per bixel of the dij (e.g. the fluence of an earlier
+            solve). Negative values are clipped to 0, NaN or infinite values raise a
+            ValueError. Default: all zeros.
 
         Returns
         -------
@@ -594,6 +645,17 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
         self._cst = validate_cst(cst)
         self._stf = validate_stf(stf)
         self._dij = validate_dij(dij)
+        self._x0 = None
+        if x0 is not None:
+            x0 = np.asarray(xp_utils.to_numpy(x0), dtype=np.float64).ravel()
+            if x0.size != self._dij.total_num_of_bixels:
+                raise ValueError(
+                    f"x0 has {x0.size} values, but the dij has "
+                    f"{self._dij.total_num_of_bixels} bixels."
+                )
+            if not np.isfinite(x0).all():
+                raise ValueError("x0 must be finite, but contains NaN or infinite values.")
+            self._x0 = np.clip(x0, 0.0, None)
 
         if self.obj_history is not None:
             # Cleared in place rather than replaced, so a caller holding the list still sees
@@ -604,6 +666,20 @@ class PlanningProblem(ConfigurableAlgorithm, ProgressReporter, ABC):
         x, info = self._solve()
         x = xp_utils.to_numpy(x)
         return x, info
+
+    def collect_objective_info(self) -> list[dict]:
+        """Collect auxiliary info reported by objectives after optimization.
+
+        Each entry names the objective and the VOI it is attached to, followed by what
+        :meth:`Objective.report_info` returned.
+        """
+        collected = []
+        for voi_name, (_mask, obj_list) in zip(self._objective_voi_names, self._objective_list):
+            for obj in obj_list:
+                report = obj.report_info()
+                if report:
+                    collected.append({"objective": obj.name, "voi": voi_name, **report})
+        return collected
 
 
 class NonLinearPlanningProblem(PlanningProblem):

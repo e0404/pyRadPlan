@@ -13,6 +13,7 @@ Api documentation
    pln
    dij
    dose
+   result
    biology
    optimization
    machines
@@ -24,4 +25,5 @@ Api documentation
    core
    util
    io
+   datasets
    ai

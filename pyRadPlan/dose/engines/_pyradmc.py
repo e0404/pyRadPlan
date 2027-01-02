@@ -49,7 +49,7 @@ from ...cst import StructureSet
 from ...geometry import lps
 from ...machines.base import Jaw as JawSetting, MLC as MLCSetting  # noqa: N811
 from ...machines.photons import PhotonLINACBeamModelMC
-from ...stf import Beam, FieldShapeAsBLD, FieldShapeComposite, SteeringInformation
+from ...stf import Beam, FieldShape, FieldShapeAsBLD, FieldShapeComposite, SteeringInformation
 
 from ._base_montecarlo import MonteCarloEngineAbstract
 
@@ -267,8 +267,8 @@ class BeamAperture:
 
     All values are mm at the isocenter. Intervals are ``(lo, hi)`` along the
     machine axis' BEV direction: machine axis 'x' maps to BEV x, machine axis
-    'y' to BEV z (mind that DICOM/IEC device coordinates have X flipped
-    against BEV LPS; :func:`field_aperture_for_beam` handles that).
+    'y' to BEV z. Device positions use the same frame (see
+    :class:`~pyRadPlan.machines.BeamLimitingDevice`).
 
     Attributes
     ----------
@@ -292,34 +292,32 @@ class BeamAperture:
     mlc_strips: Optional[list] = None
 
 
-def _iec_interval_to_bev(axis: str, lo: float, hi: float) -> tuple[float, float]:
-    """Map an IEC device interval to the machine axis' BEV coordinate.
-
-    IEC X points to the patient's right while BEV LPS x points left, so
-    X-oriented settings flip sign (and swap interval ends); IEC Y maps to
-    BEV z unchanged.
-    """
-    if axis == "x":
-        return (-hi, -lo)
-    return (lo, hi)
-
-
 def collect_field_blds(beam: Beam) -> list:
     """Collect beam-limiting device settings from a beam's field-shape beamlets.
 
     Field-based stf beamlets (``FieldShapeAsBLD``, or ``FieldShapeComposite``
     of such) carry the configured devices - jaw positions and MLC leaf
-    positions at the isocenter plane in IEC coordinates.
+    positions at the isocenter plane in BEV coordinates.
+
+    Raises
+    ------
+    NotImplementedError
+        If a field is given as a fluence mask, as the stf generator does for
+        beams with several segments or moving leaves. Its devices are unknown.
     """
     blds = []
     for ray in beam.rays:
         for beamlet in ray.beamlets:
-            if isinstance(beamlet, FieldShapeAsBLD):
-                blds.append(beamlet.bld)
-            elif isinstance(beamlet, FieldShapeComposite):
-                blds.extend(
-                    shape.bld for shape in beamlet.shapes if isinstance(shape, FieldShapeAsBLD)
+            if not isinstance(beamlet, FieldShape):
+                continue
+            shapes = beamlet.shapes if isinstance(beamlet, FieldShapeComposite) else [beamlet]
+            if not all(isinstance(shape, FieldShapeAsBLD) for shape in shapes):
+                raise NotImplementedError(
+                    "The head pre-solve needs the jaw and MLC positions of a single static "
+                    "field per beam, but the stf holds a fluence mask (several segments or "
+                    "moving leaves). Calculate the segments one by one and add the doses."
                 )
+            blds.extend(shape.bld for shape in shapes)
     return blds
 
 
@@ -328,7 +326,7 @@ def field_aperture_for_beam(beam: Beam, blds: Sequence = ()) -> BeamAperture:
 
     Without device settings the aperture is the conformal bounding box of the
     ray positions plus half a bixel width. Configured jaws and MLC leaf
-    positions (all stated at the isocenter plane, IEC coordinates) override
+    positions (all stated at the isocenter plane, BEV coordinates) override
     and tighten it.
     """
     half = beam.bixel_width / 2.0
@@ -342,22 +340,18 @@ def field_aperture_for_beam(beam: Beam, blds: Sequence = ()) -> BeamAperture:
     for bld in blds:
         axis = "x" if bld.device_orientation == "X" else "y"
         if isinstance(bld, JawSetting):
-            aperture.jaws[axis] = _iec_interval_to_bev(
-                axis, float(min(bld.positions)), float(max(bld.positions))
-            )
+            aperture.jaws[axis] = (float(min(bld.positions)), float(max(bld.positions)))
         elif isinstance(bld, MLCSetting):
             if aperture.mlc_strips is not None:
                 logger.warning("Multiple MLC settings found for one beam; using the last one.")
-            orth = "y" if axis == "x" else "x"
             edges = np.append(
                 bld.leaf_position_boundaries,
                 bld.leaf_position_boundaries[-1] + bld.leaf_width,
             )
             strips = []
             for i, (o_lo, o_hi) in enumerate(np.asarray(bld.leaf_positions, dtype=np.float64)):
-                strip = _iec_interval_to_bev(orth, float(edges[i]), float(edges[i + 1]))
-                opening = None if o_hi <= o_lo else _iec_interval_to_bev(axis, o_lo, o_hi)
-                strips.append((strip[0], strip[1], opening))
+                opening = None if o_hi <= o_lo else (float(o_lo), float(o_hi))
+                strips.append((float(edges[i]), float(edges[i + 1]), opening))
             strips.sort(key=lambda s: s[0])
             aperture.mlc_travel_axis = axis
             aperture.mlc_strips = strips

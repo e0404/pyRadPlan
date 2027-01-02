@@ -12,9 +12,12 @@ Loading and saving
    load_patient
    load_data
    save_data
+   ExportBundle
    load_tg119
    list_phantoms
    available_phantoms
+   provided_phantoms
+   ProvidedPhantom
    phantom_path
    load_binary_patient
    list_image_files
@@ -31,9 +34,19 @@ Format handlers
    DicomHandler
    NpzHandler
    PickleHandler
+   Hdf5Handler
    NiftiHandler
    NrrdHandler
    MetaImageHandler
+
+
+Legacy formats (import only)
+----------------------------
+
+.. autosummary::
+   :toctree: generated/io/
+
+   VoxelplanImporter
 
 
 Extending

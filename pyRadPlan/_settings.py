@@ -26,6 +26,7 @@ change behavior of a running session::
     pyRadPlan.settings.xp.preferred_cpu_array_backend = "numpy"
 """
 
+import os
 from pathlib import Path
 from typing import Any, Literal, Optional
 
@@ -35,6 +36,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 #: Name of the ``.env`` file in the working directory consulted by all pyRadPlan
 #: settings classes (and of the per-user one in the data directory).
 ENV_FILE = ".env"
+
+#: The ``PYRADPLAN_*`` variables set from outside the process. Taken at import, because
+#: the settings editors and the ``.env`` loader of the AI agents write to ``os.environ``.
+EXTERNAL_ENV = frozenset(k.upper() for k in os.environ if k.upper().startswith("PYRADPLAN_"))
 
 
 def user_env_file() -> Path:
@@ -126,7 +131,7 @@ class AiSettings(_PyRadPlanBaseSettings):
     ----------
     agents_model : str
         pydantic-ai model string the planning agents query (an LLM identifier
-        such as ``"claude-sonnet-4-5"`` or ``"openai:gpt-4o-mini"``, not a
+        such as ``"anthropic:claude-sonnet-5-6"`` or ``"openai:gpt-6-luna"``, not a
         modelhub model). Overridable per call via the agents' ``model=``
         keyword.
     agents_display_usage : bool
@@ -147,14 +152,17 @@ class AiSettings(_PyRadPlanBaseSettings):
         HuggingFace cache location (or ``HF_HOME``).
     modelhub_offline : bool
         Force offline mode (``local_files_only``). When ``True``, no network
-        access is attempted and only cached / local files are used.
+        access is attempted and only cached / local files are used. Also applies to
+        the example datasets (:mod:`pyRadPlan.datasets`).
     modelhub_trust_remote_code : bool
-        Whether loading a model resolved from the HuggingFace Hub is allowed to
-        execute the ``model.py`` and ``preprocessor.py`` shipped with it. This
-        runs arbitrary Python from the model repository, so it defaults to
-        ``False`` and must be opted into per source you trust. Loading from a
-        directory passed explicitly as ``local_dir`` is exempt: that code is
-        already under the caller's control.
+        Trust the code of every model pyRadPlan downloads: loading one executes the
+        ``model.py`` and ``preprocessor.py`` shipped with it, arbitrary Python from
+        the model repository, so it defaults to ``False``. Without it, downloaded
+        code runs only once trusted with
+        :func:`pyRadPlan.ai.modelhub.trust_model`, which records a hash of it (as
+        does every load with this setting on); changed code is refused until it
+        is trusted again. A model folder the user placed (no download marker, not
+        in the HuggingFace cache) always runs.
     modelhub_device : str
         Default device a loaded model is moved to (e.g. ``"cpu"``, ``"cuda"``).
 
@@ -162,7 +170,7 @@ class AiSettings(_PyRadPlanBaseSettings):
     --------
     Configure via environment variables::
 
-        export PYRADPLAN_AI_AGENTS_MODEL=gpt-4o-mini
+        export PYRADPLAN_AI_AGENTS_MODEL=openai:gpt-6-luna
         export PYRADPLAN_AI_MODELHUB_OFFLINE=1
         export PYRADPLAN_AI_MODELHUB_TRUST_REMOTE_CODE=1
 
@@ -182,23 +190,50 @@ class AiSettings(_PyRadPlanBaseSettings):
     # The canonical, prefix-conforming names come first; the second entries are
     # the names these settings shipped under up to 0.4.1.
     agents_model: str = Field(
-        default="claude-sonnet-4-5",
+        default="anthropic:claude-sonnet-5-6",
+        description="Language model the planning agents query, as '<provider>:<model>', e.g. "
+        "'openai:gpt-6-luna'. Needs the API key of the provider in the environment.",
         validation_alias=AliasChoices("PYRADPLAN_AI_AGENTS_MODEL", "PYRADPLAN_AI_MODEL"),
     )
     agents_display_usage: bool = Field(
         default=True,
+        description="Write the tokens an agent used and their estimated cost to the log.",
         validation_alias=AliasChoices(
             "PYRADPLAN_AI_AGENTS_DISPLAY_USAGE",
             "PYRADPLAN_AI_DISPLAY_USAGE",
         ),
     )
 
-    modelhub_hf_org: str = "DKFZ-RadOpt"
-    modelhub_local_models_dir: Optional[Path] = Field(default_factory=_default_ai_models_dir)
-    modelhub_cache_dir: Optional[Path] = None
-    modelhub_offline: bool = False
-    modelhub_trust_remote_code: bool = False
-    modelhub_device: str = "cpu"
+    modelhub_hf_org: str = Field(
+        default="DKFZ-RadOpt",
+        description="HuggingFace organization whose AI models are offered, and in which a model "
+        "given by its name only is looked up.",
+    )
+    modelhub_local_models_dir: Optional[Path] = Field(
+        default_factory=_default_ai_models_dir,
+        description="Folder AI models are downloaded to and loaded from, as "
+        "<organization>/<model>. Empty: only the HuggingFace cache is used.",
+    )
+    modelhub_cache_dir: Optional[Path] = Field(
+        default=None,
+        description="Folder of the HuggingFace cache. Empty: the default of HuggingFace.",
+    )
+    modelhub_offline: bool = Field(
+        default=False,
+        title="Offline mode",
+        description="Download nothing from HuggingFace or other sources: neither AI models nor "
+        "the cases of the example datasets. What was downloaded before can still be used.",
+    )
+    modelhub_trust_remote_code: bool = Field(
+        default=False,
+        description="Trust the Python code of every AI model that is downloaded. Such code can "
+        "do anything on this computer. If disabled, a downloaded model is refused until it is "
+        "trusted with pyRadPlan.ai.modelhub.trust_model.",
+    )
+    modelhub_device: str = Field(
+        default="cpu",
+        description="Device AI models run on, e.g. 'cpu' or 'cuda'.",
+    )
 
     @field_validator("modelhub_local_models_dir", "modelhub_cache_dir", mode="before")
     @classmethod
@@ -271,7 +306,10 @@ class XpSettings(_PyRadPlanBaseSettings):
 
 
 #: Presentation modes of the GUI, see :attr:`GuiSettings.ui_mode`.
-GuiUiMode = Literal["default", "educational"]
+GuiUiMode = Literal["default", "educational", "agentic"]
+
+#: Grids a plan result stores its quantities on, see :attr:`PyRadPlanSettings.result_grid`.
+ResultGridMode = Literal["dose_grid", "both", "ct_grid"]
 
 
 class GuiSettings(_PyRadPlanBaseSettings):
@@ -285,11 +323,17 @@ class GuiSettings(_PyRadPlanBaseSettings):
 
     Attributes
     ----------
-    ui_mode : {"default", "educational"}
+    ui_mode : {"default", "educational", "agentic"}
         Presentation mode of the widgets. ``"default"`` shows every control;
         ``"educational"`` reduces the widgets to the basic operations (e.g.
-        radiation mode and beam angles in the plan editor) for teaching.
-        Presentation only: hidden fields keep their values.
+        radiation mode and beam angles in the plan editor) for teaching;
+        ``"agentic"`` lets the planning agent create the plans, each shown in
+        its own tab. Presentation only: hidden fields keep their values.
+    check_for_updates : bool
+        Whether the GUI asks GitHub for a newer pyRadPlan release when it starts (at most
+        once a day) and shows a notice if there is one. Off by default. Changing it in the
+        GUI's Preferences saves it to the per-user ``.env`` file. **Help > Check for
+        Updates** works regardless.
 
     Examples
     --------
@@ -313,7 +357,13 @@ class GuiSettings(_PyRadPlanBaseSettings):
     ui_mode: GuiUiMode = Field(
         default="default",
         description="Presentation mode of the GUI widgets: 'default' shows every control, "
-        "'educational' reduces the widgets to the basic operations for teaching.",
+        "'educational' reduces the widgets to the basic operations for teaching, "
+        "'agentic' lets the planning agent create the plans.",
+    )
+    check_for_updates: bool = Field(
+        default=False,
+        description="Ask GitHub for a newer pyRadPlan release when the GUI starts "
+        "(at most once a day).",
     )
 
 
@@ -337,6 +387,20 @@ class PyRadPlanSettings(_PyRadPlanBaseSettings):
         laid out like the user's data folder (``<folder>/phantoms``,
         ``<folder>/machines``, ...) and searched after it, e.g. to provide the cases
         of a course; see :mod:`pyRadPlan.core._base_data`.
+    provided_phantoms_path : str
+        Folders of curated phantoms (``PYRADPLAN_PROVIDED_PHANTOMS_PATH``), separated like
+        :attr:`base_data_path`. Their ``.mat`` and ``.npz`` files are offered by the GUI's
+        Load Example Case… after the phantoms shipped with pyRadPlan, e.g. the datasets of a
+        standalone installation for teaching; see :func:`pyRadPlan.io.provided_phantoms`.
+    result_grid : {"dose_grid", "both", "ct_grid"}
+        The grid a plan result stores its quantities on (``PYRADPLAN_RESULT_GRID``).
+        ``"dose_grid"`` (default) keeps them on the grid of the dose calculation, which is far
+        smaller than the CT grid (27 scenarios of 7 quantities on a 512x512x116 CT need 23 GB on
+        the CT grid and 1.6 GB on a 3 mm dose grid); the CT-grid values are computed on demand
+        (:meth:`~pyRadPlan.result.PlanResult.ct_quantity`). ``"ct_grid"`` resamples everything onto
+        the CT grid when the result is created, as pyRadPlan did before; ``"both"`` keeps both.
+        Read when a result is created from a dose influence matrix (forward dose calculation,
+        optimization, sequencing), see :meth:`~pyRadPlan.dij.Dij.compute_result`.
     """
 
     model_config = SettingsConfigDict(
@@ -363,6 +427,17 @@ class PyRadPlanSettings(_PyRadPlanBaseSettings):
         default="",
         description="Shared base data folders searched after your own, separated like PATH "
         "(';' on Windows, ':' elsewhere); each holds e.g. phantoms/ and machines/ folders.",
+    )
+    provided_phantoms_path: str = Field(
+        default="",
+        description="Folders of curated phantoms (.mat, .npz) offered by Load Example Case… after "
+        "pyRadPlan's own, separated like PATH (';' on Windows, ':' elsewhere).",
+    )
+    result_grid: ResultGridMode = Field(
+        default="dose_grid",
+        description="Grid the quantities of a plan result are stored on: 'dose_grid' (the grid "
+        "of the dose calculation, small; CT-grid values are computed on demand), 'ct_grid' "
+        "(resampled onto the CT grid when the result is created) or 'both'.",
     )
 
 

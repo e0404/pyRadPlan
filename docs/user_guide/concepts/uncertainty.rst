@@ -77,7 +77,7 @@ calculation also takes a set directly: ``calc_dose_influence(ct, cst, stf, pln, 
 A forward calculation (``calc_dose_forward``) over a set with several computed scenarios
 returns the nominal scenario's doses under the usual keys and adds a ``"<quantity>_scenario"``
 list with one image per scenario slot, in the same form as the per-scenario optimization
-results. Results of a Dij (``compute_result_ct_grid`` and friends) refer to the nominal scenario
+results. Results of a Dij (``compute_result`` and friends) refer to the nominal scenario
 by default; a set without a nominal scenario (random samples without the nominal point, an even
 grid) uses the first computed scenario of each CT phase instead, as do objectives with
 ``robustness="none"``.

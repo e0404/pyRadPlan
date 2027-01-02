@@ -37,3 +37,6 @@ When you think a something is ready to integrate, prepare a pull request. Here's
 Pull requests should (almost) always point to the `develop` branch. Exceptions are hotfixes of a crucial problem.
 
 To finalize the PR, please modify the CHANGELOG.md in the [UNRELEASED] section at the top with your changes. The CHANGELOG.md follows the [Keep A Changelog](https://keepachangelog.com/) conventions.
+
+## Contributing Example Datasets
+Open datasets can be offered under *Load Example Case…* in the GUI. Adding one takes a short description of the dataset in `pyRadPlan/datasets` and no other code; pyRadPlan downloads the files from HuggingFace or a web server. See [Contributing example datasets](docs/development/example_datasets.md) for the requirements on licenses, anonymization and files, and for the steps.

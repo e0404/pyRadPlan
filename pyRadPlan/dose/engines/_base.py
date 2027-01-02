@@ -15,10 +15,11 @@ from pyRadPlan.core import ConfigurableAlgorithm, Grid, ProgressReporter
 from pyRadPlan.core.np2sitk import linear_indices_to_grid_coordinates
 from pyRadPlan.core.resample import resample_array
 from pyRadPlan.ct import CT
-from pyRadPlan.cst import StructureSet
+from pyRadPlan.cst import StructureSet, StructuresOnGrid
 from pyRadPlan.stf import SteeringInformation, validate_stf
 from pyRadPlan.plan import Plan, validate_pln
 from pyRadPlan.dij import Dij, validate_dij
+from pyRadPlan.result import PlanResult
 from pyRadPlan.scenarios import validate_scenario_model, ScenarioModel, ScenarioSet
 from pyRadPlan.machines import load_from_name, validate_machine, Machine
 from pyRadPlan.biology.models import (
@@ -405,7 +406,7 @@ class DoseEngineBase(ConfigurableAlgorithm, ProgressReporter, ABC):
         stf: SteeringInformation,
         w: np.ndarray,
         scenarios: Union[str, dict, ScenarioModel, ScenarioSet, None] = None,
-    ) -> dict:
+    ) -> PlanResult:
         """
         Perform a forward dose calculation.
 
@@ -427,13 +428,14 @@ class DoseEngineBase(ConfigurableAlgorithm, ProgressReporter, ABC):
 
         Returns
         -------
-        dict
-            Result quantities on the CT grid, keyed by quantity name, with the
-            weights already applied. The unsuffixed results are those of the nominal
-            scenario (:meth:`Dij.nominal_scenario_index`); when the set
-            has several computed scenarios, every quantity also gets a
-            ``"<quantity>_scenario"`` list with one image per scenario slot
-            (see :meth:`Dij.compute_result_ct_grid`).
+        PlanResult
+            Result quantities with the weights already applied, on the grid(s) of the
+            ``result_grid`` setting: by default the dose grid, with the CT-grid values
+            available from :meth:`~pyRadPlan.result.PlanResult.ct_quantity` (see
+            :meth:`Dij.compute_result`). The quantities are those of the nominal scenario
+            (:meth:`Dij.nominal_scenario_index`); when the set has several computed
+            scenarios, ``result.scenario_quantities`` also holds every quantity with one
+            image per scenario slot.
 
         Notes
         -----
@@ -449,6 +451,9 @@ class DoseEngineBase(ConfigurableAlgorithm, ProgressReporter, ABC):
 
         if w is None:
             logger.info("No weights given. Using weights stored in stf.")
+            w = np.array(
+                [bixel.weight for beam in stf.beams for ray in beam.rays for bixel in ray.beamlets]
+            )
         else:
             logger.info("Using provided weights for forward dose calculation.")
 
@@ -470,11 +475,12 @@ class DoseEngineBase(ConfigurableAlgorithm, ProgressReporter, ABC):
 
         # Now do the forward weighting with w
         # This is done because the engine might store the individual fields
-        result = dij.compute_result_ct_grid(
+        result = dij.compute_result(
             np.ones(dij.total_num_of_bixels, dtype=np.float32),
             num_of_fractions=self._result_dose_factor,
             scenarios=dij.scenarios is not None and dij.scenarios.num_computed > 1,
         )
+        result.fluence = w
 
         time_elapsed = time.time() - time_start
         logger.info("Forward dose calculation done in %.2f seconds.", time_elapsed)
@@ -612,7 +618,7 @@ class DoseEngineBase(ConfigurableAlgorithm, ProgressReporter, ABC):
 
         return new_cst
 
-    def select_voxels_from_cst(self, cst, dose_grid, selection_mode):
+    def select_voxels_from_cst(self, cst, dose_grid, selection_mode):  # noqa: PLR0912
         """
         Get mask of the voxels (on dose grid).
 
@@ -707,20 +713,6 @@ class DoseEngineBase(ConfigurableAlgorithm, ProgressReporter, ABC):
                         )
 
         return include_mask
-
-    def resize_cst_to_grid(self, cst: StructureSet, ct_with_new_grid: CT) -> StructureSet:
-        """Resize the CST to the dose cube resolution."""
-
-        logger.info("Resampling structure set... ")
-
-        t_start = time.time()
-
-        cst.resample_on_new_ct(ct_with_new_grid)
-
-        t_end = time.time()
-
-        logger.info("Done in  %.2f seconds.", t_end - t_start)
-        return cst
 
     # private methods
     def _init_dose_calc(self, ct: CT, cst: StructureSet, stf: SteeringInformation) -> dict:
@@ -855,20 +847,36 @@ class DoseEngineBase(ConfigurableAlgorithm, ProgressReporter, ABC):
                 if dij[key].shape[1] == 1:
                     dij[key] = np.repeat(dij[key], ct.num_of_ct_scen, axis=1)
         # One column per voxel parameter set of the scenario set (today: per used CT phase)
-        phase_columns = [
-            int(round(float(values["ct_phase"][0]))) if "ct_phase" in values else 0
-            for values, _ in self._scenarios.voxel_param_sets()
-        ]
+        phase_columns = self._scenarios.voxel_param_ct_phases()
         for key in ("alphax", "betax", "tissue_class_ix"):
             if dij[key] is not None:
                 dij[key] = np.ascontiguousarray(dij[key][:, phase_columns])
         self._voxel_param_phases = phase_columns
+        if not self._calc_dose_direct:
+            dij["dose_grid_structures"] = self._structures_on_dose_grid(cst)
         # TODO: this function has not yet been implemented
         # structures that are selected here will be included in dose calculation over
         # the robust scenarios
         # self._robust_voxels_on_grid = select_voxels_from_cst(cst, dij["ct_grid"])
 
         return dij
+
+    def _structures_on_dose_grid(self, cst: StructureSet) -> Optional[StructuresOnGrid]:
+        """
+        Return the structures on the dose grid with overlap priorities applied, for the Dij to keep.
+
+        Optimization needs them on every run; this resolves overlaps and resamples once. A
+        structure set that cannot be handled leaves the Dij without them, as the optimization
+        then reports the problem itself.
+        """
+        t_start = time.time()
+        try:
+            structures = StructuresOnGrid.from_structure_set(cst, self.dose_grid)
+        except Exception as exc:  # noqa: BLE001 - an optional by-product of the calculation
+            logger.warning("The structures on the dose grid are not stored in the Dij: %s", exc)
+            return None
+        logger.info("Structures on the dose grid stored in %.2f seconds.", time.time() - t_start)
+        return structures
 
     def _init_voxel_selection(self, ct: CT, cst: StructureSet) -> None:
         """Prepare sorted CT/dose indices, scenario membership, coordinates and masks."""

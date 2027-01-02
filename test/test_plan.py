@@ -243,7 +243,7 @@ def test_plan_round_trip_keeps_bio_model_parameters():
     pln = IonPlan(radiation_mode="carbon", bio_model={"model": "LSM", "upper_let_threshold": 20.0})
     pln2 = create_pln(pln.model_dump())
     assert pln2.bio_model == pln.bio_model
-    assert pln2.bio_model.p_upperLETThreshold == 20.0
+    assert pln2.bio_model.upper_let_threshold == 20.0
 
     matrad = pln.to_matrad()
     assert matrad["bioModel"] == "LSM"

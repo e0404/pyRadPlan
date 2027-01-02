@@ -1,6 +1,6 @@
 """Contains the dij class as a (collection of) influence matrices."""
 
-from typing import Any, Union, Annotated, Optional, Sequence, cast, ClassVar
+from typing import Any, Union, Annotated, Literal, Optional, Sequence, cast, ClassVar
 from typing_extensions import Self
 import importlib
 import logging
@@ -17,7 +17,7 @@ from pydantic import (
     model_validator,
 )
 
-from numpydantic import NDArray, Shape
+from numpydantic import NDArray
 from ..core.xp_utils.typing import Array, ArrayNamespace
 
 import array_api_compat
@@ -27,8 +27,10 @@ import SimpleITK as sitk
 import scipy.sparse as sp
 
 from pyRadPlan.core import Grid
-from pyRadPlan.core import PyRadPlanBaseModel
+from pyRadPlan.core import PyRadPlanBaseModel, decode_input
+from pyRadPlan.cst import StructuresOnGrid
 from pyRadPlan.biology.models import BiologicalModel, ConstantRBEModel, create_bio_model
+from pyRadPlan.result import create_result, PlanResult
 from pyRadPlan.scenarios import ScenarioModel, ScenarioSet
 from pyRadPlan.util import swap_orientation_sparse_matrix
 
@@ -36,7 +38,9 @@ from ..core.xp_utils import to_namespace
 from ..core.xp_utils.helpers import _rebuild_scipy_csc_in_namespace
 
 InfluenceMatrixArray = Union[Array, sp.spmatrix, sp.sparray]
-InfluenceMatrixContainer = NDArray[Shape["*, ..."], object]
+# Any shape instead of Shape["*, ..."], which numpydantic 2.0 cannot validate on Python 3.12.3
+# (Ubuntu 24.04's system Python); the validator requires at least one dimension.
+InfluenceMatrixContainer = NDArray[Any, object]
 
 _QUANTITY_FIELDS: tuple[str, ...] = (
     "physical_dose",
@@ -289,6 +293,16 @@ class Dij(PyRadPlanBaseModel):
         (``alphax``, ``betax``, ``tissue_class_ix``) carry one column per voxel parameter set
         of the set. ``None`` keeps the implicit layout: one slot per container entry and one
         column per slot (or a single shared column).
+    primary_fluence : {"uniform", "weighted", "convolved"}, optional
+        How a photon engine applied the machine's primary fluence to the columns (see
+        ``bixel_primary_fluence`` of the SVD pencil beam engine). With ``"uniform"`` the
+        weights are not machine weights. ``None`` if unknown or not applicable.
+    dose_grid_structures : StructuresOnGrid, optional
+        The structures of the calculation on the dose grid with overlap priorities applied, as
+        the optimization needs them. A planning problem takes over the structures of it that are
+        still valid for the structure set it gets (see :meth:`StructuresOnGrid.valid_vois`) and
+        computes the others. Stored by the dose engines; ``None`` for a Dij imported from a
+        file or another program, and not exported to matRad.
     """
 
     dose_grid: Annotated[Grid, Field(default=None)]
@@ -321,10 +335,21 @@ class Dij(PyRadPlanBaseModel):
 
     rad_depth_cubes: Optional[list[Array]] = Field(default=None)
 
-    bio_model: Optional[Any] = Field(
+    primary_fluence: Optional[Literal["uniform", "weighted", "convolved"]] = Field(
+        default=None,
+        description="How the photon primary fluence entered the columns (None: unknown).",
+    )
+
+    bio_model: Optional[BiologicalModel] = Field(
         default=None,
         description="Biological model the alpha/beta influence matrices or the constant RBE "
         "stem from: None, a {'model': name, **parameters} dict or a BiologicalModel.",
+    )
+
+    dose_grid_structures: Optional[StructuresOnGrid] = Field(
+        default=None,
+        description="Structures of the calculation on the dose grid, to reuse them (None: "
+        "not stored).",
     )
 
     @model_validator(mode="before")
@@ -349,7 +374,7 @@ class Dij(PyRadPlanBaseModel):
         """Drop the scalar placeholders matRad export writes for absent optional fields."""
         if not isinstance(data, dict) or not (info.context or {}).get("from_matRad"):
             return data
-        optional = (*_QUANTITY_FIELDS[1:], *_VOXEL_FIELDS, "rad_depth_cubes")
+        optional = (*_QUANTITY_FIELDS[1:], *_VOXEL_FIELDS, "rad_depth_cubes", "primary_fluence")
         keys = {name for f in optional for name in (f, cls.model_fields[f].alias) if name}
         return {k: v for k, v in data.items() if not (k in keys and _is_matrad_placeholder(v))}
 
@@ -533,6 +558,7 @@ class Dij(PyRadPlanBaseModel):
             "ray_num": np.array(self.ray_num, copy=True),
             "beam_num": np.array(self.beam_num, copy=True),
             "bio_model": self.bio_model,
+            "dose_grid_structures": self.dose_grid_structures,
         }
         for q in self.quantities:
             container = np.empty((len(merged),), dtype=object)
@@ -577,6 +603,17 @@ class Dij(PyRadPlanBaseModel):
         if (info.context or {}).get("matRad"):
             return None  # matRad dijs only carry the constant RBE, see to_matrad
         return value.to_dict()
+
+    @field_serializer("dose_grid_structures", mode="wrap")
+    def _serialize_dose_grid_structures(
+        self,
+        value: Optional[StructuresOnGrid],
+        handler: SerializerFunctionWrapHandler,
+        info: SerializationInfo,
+    ) -> Any:
+        if value is None or (info.context or {}).get("matRad"):
+            return None
+        return handler(value)
 
     @property
     def rbe(self) -> Optional[float]:
@@ -665,6 +702,8 @@ class Dij(PyRadPlanBaseModel):
 
         # Starting here, it should be a NDArray of objects
         v: InfluenceMatrixContainer = handler(v)  # run any other validators
+        if v.ndim == 0:
+            raise ValueError("An influence matrix container needs at least one dimension")
 
         [_check_influence_matrix(v.flat[i], info) for i in range(v.size) if v.flat[i] is not None]
 
@@ -883,6 +922,7 @@ class Dij(PyRadPlanBaseModel):
         dij_dict = super().to_matrad(context=context)
         dij_dict.pop("bioModel", None)
         dij_dict.pop("scenarios", None)
+        dij_dict.pop("doseGridStructures", None)
         if self.rbe is not None:
             dij_dict["RBE"] = float(self.rbe)
 
@@ -1187,7 +1227,7 @@ class Dij(PyRadPlanBaseModel):
         num_of_fractions: int = 1,
         scenarios: Union[bool, Sequence[int]] = False,
         scenario_quantities: Optional[Sequence[str]] = None,
-    ) -> dict[str, Any]:
+    ) -> PlanResult:
         """
         Compute results on the dose grid from intensity vector.
 
@@ -1202,16 +1242,18 @@ class Dij(PyRadPlanBaseModel):
             Report doses for this many identical fractions (1 = per-fraction dose of the
             influence matrix). See ``Plan.dose_convention`` / ``Plan.result_dose_factor``.
         scenarios : bool or sequence of int
-            Additionally compute ``"<key>_scenario"`` lists, see
+            Additionally compute per-scenario results (``result.scenario_quantities``), see
             :meth:`get_result_arrays_from_intensity`.
         scenario_quantities : sequence of str, optional
             See :meth:`get_result_arrays_from_intensity`.
 
         Returns
         -------
-        dict[str, Any]
-            Result images by name; ``"<key>_beam"`` and ``"<key>_scenario"`` entries are lists
-            of images (``None`` for scenarios not computed).
+        PlanResult
+            A PlanResult object containing the quantity distributions on the dose grid, with
+            :attr:`~pyRadPlan.result.PlanResult.ct_grid` set to the CT grid of the Dij.
+            Per-scenario results hold ``None`` for scenarios not computed and come with
+            ``scenario_labels``.
         """
         out = self.get_result_arrays_from_intensity(
             intensities,
@@ -1235,7 +1277,10 @@ class Dij(PyRadPlanBaseModel):
                 out[key] = [to_image(v) for v in value]
             else:
                 out[key] = to_image(value)
-        return out
+
+        if any(key.endswith("_scenario") for key in out):
+            out["scenario_labels"] = tuple(self.scenario_labels())
+        return create_result(out, fluence=intensities, ct_grid=self.ct_grid)
 
     def compute_result_ct_grid(
         self,
@@ -1244,7 +1289,7 @@ class Dij(PyRadPlanBaseModel):
         num_of_fractions: int = 1,
         scenarios: Union[bool, Sequence[int]] = False,
         scenario_quantities: Optional[Sequence[str]] = None,
-    ) -> dict[str, Any]:
+    ) -> PlanResult:
         """
         Compute results on the CT grid from intensity vector.
 
@@ -1259,40 +1304,115 @@ class Dij(PyRadPlanBaseModel):
             Report doses for this many identical fractions (1 = per-fraction dose of the
             influence matrix). See ``Plan.dose_convention`` / ``Plan.result_dose_factor``.
         scenarios : bool or sequence of int
-            Additionally compute ``"<key>_scenario"`` lists, see
+            Additionally compute per-scenario results (``result.scenario_quantities``), see
             :meth:`get_result_arrays_from_intensity`.
         scenario_quantities : sequence of str, optional
             See :meth:`get_result_arrays_from_intensity`.
 
         Returns
         -------
-        dict[str, Any]
-            Result images by name; ``"<key>_beam"`` and ``"<key>_scenario"`` entries are lists
-            of images (``None`` for scenarios not computed).
+        PlanResult
+            A PlanResult object containing the quantity distributions on the CT grid.
+            Per-scenario results hold ``None`` for scenarios not computed and come with
+            ``scenario_labels``.
         """
-        out = self.compute_result_dose_grid(
+        result = self.compute_result_dose_grid(
             intensities,
             scenario_index=scenario_index,
             num_of_fractions=num_of_fractions,
             scenarios=scenarios,
             scenario_quantities=scenario_quantities,
         )
-        resampler = sitk.ResampleImageFilter()
-        resampler.SetInterpolator(sitk.sitkLinear)
-        resampler.SetOutputDirection(self.ct_grid.direction.ravel())
-        resampler.SetOutputOrigin(self.ct_grid.origin)
-        resampler.SetOutputSpacing(self.ct_grid.resolution_vector)
-        resampler.SetSize(self.ct_grid.dimensions)
+        grid = self.ct_grid
 
-        def resample(image: Optional[sitk.Image]) -> Optional[sitk.Image]:
-            return None if image is None else resampler.Execute(image)
+        def resample(quantity):
+            return None if quantity is None else quantity.resample_to_grid(grid)
 
-        for key, value in out.items():
-            if isinstance(value, list):
-                out[key] = [resample(v) for v in value]
-            else:
-                out[key] = resample(value)
-        return out
+        return create_result(
+            quantities={k: resample(q) for k, q in result.quantities.items()},
+            beam_quantities={
+                k: [resample(q) for q in qs] for k, qs in result.beam_quantities.items()
+            },
+            scenario_quantities={
+                k: [resample(q) for q in qs] for k, qs in result.scenario_quantities.items()
+            },
+            scenario_labels=result.scenario_labels,
+            fluence=intensities,
+            ct_grid=grid,
+        )
+
+    def compute_result(
+        self,
+        intensities: np.ndarray,
+        scenario_index: Optional[int] = None,
+        num_of_fractions: int = 1,
+        scenarios: Union[bool, Sequence[int]] = False,
+        scenario_quantities: Optional[Sequence[str]] = None,
+        grid: Optional[Literal["dose_grid", "both", "ct_grid"]] = None,
+    ) -> PlanResult:
+        """
+        Compute results from intensity vector on the grid(s) of the ``result_grid`` setting.
+
+        The entry point for plan results: the forward dose calculation, the optimization and
+        the sequencing create their results with it. The quantities are computed on the dose
+        grid; what is stored depends on *grid*.
+
+        Parameters
+        ----------
+        intensities : np.ndarray
+            The intensity to apply to the dose influence matrix.
+        scenario_index : int, optional
+            The scenario the unsuffixed results are computed for. Defaults to the nominal
+            scenario (:meth:`nominal_scenario_index`).
+        num_of_fractions : int
+            Report doses for this many identical fractions (1 = per-fraction dose of the
+            influence matrix). See ``Plan.dose_convention`` / ``Plan.result_dose_factor``.
+        scenarios : bool or sequence of int
+            Additionally compute per-scenario results (``result.scenario_quantities``), see
+            :meth:`get_result_arrays_from_intensity`.
+        scenario_quantities : sequence of str, optional
+            See :meth:`get_result_arrays_from_intensity`.
+        grid : {"dose_grid", "both", "ct_grid"}, optional
+            ``"dose_grid"`` stores the quantities on the dose grid (the result computes
+            CT-grid values on demand, :meth:`~pyRadPlan.result.PlanResult.ct_quantity`);
+            ``"ct_grid"`` resamples every quantity onto the CT grid
+            (:meth:`compute_result_ct_grid`); ``"both"`` stores both. Defaults to the
+            ``result_grid`` setting (:attr:`pyRadPlan.PyRadPlanSettings.result_grid`), which
+            is read now. A Dij whose dose grid is its CT grid has nothing to resample, and the
+            results of all three are alike.
+
+        Returns
+        -------
+        PlanResult
+            The result, with :attr:`~pyRadPlan.result.PlanResult.ct_grid` set to the CT grid
+            of the Dij. Per-scenario results hold ``None`` for scenarios not computed and come
+            with ``scenario_labels``.
+        """
+        if grid is None:
+            from pyRadPlan._settings import get_settings  # noqa: PLC0415
+
+            grid = get_settings().result_grid
+        if grid not in ("dose_grid", "both", "ct_grid"):
+            raise ValueError(f"grid must be 'dose_grid', 'both' or 'ct_grid', not {grid!r}.")
+        options = {
+            "scenario_index": scenario_index,
+            "num_of_fractions": num_of_fractions,
+            "scenarios": scenarios,
+            "scenario_quantities": scenario_quantities,
+        }
+        if grid == "ct_grid" and self.dose_grid != self.ct_grid:
+            return self.compute_result_ct_grid(intensities, **options)
+        result = self.compute_result_dose_grid(intensities, **options)
+        if grid == "both" and not result.is_on_ct_grid:
+            on_ct_grid = result.to_grid()
+            result = result.model_copy(
+                update={
+                    "ct_quantities": on_ct_grid.quantities,
+                    "ct_beam_quantities": on_ct_grid.beam_quantities,
+                    "ct_scenario_quantities": on_ct_grid.scenario_quantities,
+                }
+            )
+        return result
 
     def share_scenario_structure(self) -> Self:
         """
@@ -1549,6 +1669,7 @@ def create_dij(
                 data.attach_scenarios(scenario_model)
             return data
 
+        data = decode_input(data)
         if "beamNum" in data and np.min(data["beamNum"]) != 0:
             # add context when from matRad
             context = {"from_matRad": True}

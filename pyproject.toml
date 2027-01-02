@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64","setuptools-scm>=8"]
+requires = ["setuptools>=77","setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
@@ -9,11 +9,13 @@ include = ["pyRadPlan*"]
 exclude = ["matRad","build"]
 
 [tool.setuptools.package-data]
-pyRadPlan = ["data/**/*", "gui/assets/**/*"]
+pyRadPlan = ["data/**/*", "gui/assets/**/*", "app/about.json"]
 
 [project]
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 name = "pyRadPlan"
-version = "0.8.0"
+version = "0.11.0"
 # dynamic = ["version"] # Will be used in the future
 authors = [
   { name="Niklas Wahl", email = "n.wahl@dkfz-heidelberg.de"},
@@ -32,6 +34,7 @@ authors = [
   { name="Victoria Santiago Aguilar", email = "victoria.santiagoaguilar@dkfz-heidelberg.de" },
   { name="Goran Stanic", email = "goran.stanic@dkfz-heidelberg.de" },
   { name="Samir Schulz", email = "samirshivaji.schulz@dkfz-heidelberg.de" },
+  { name="Linus Stöckmann", email = "linus.stoeckmann@gmail.com" },
   { name="Wilfrid Wangon Zekou", email = "wangonwil@gmail.com" }
 ]
 
@@ -47,7 +50,6 @@ readme = "README.md"
 requires-python = ">=3.10,<3.15"
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: BSD License",
     "Operating System :: OS Independent",
 ]
 # Upper bounds: next major release; next minor for 0.x packages, PySide6, numpy and pydantic.
@@ -59,15 +61,15 @@ dependencies = [
     "array_api_strict<3",
     "array_api_extra<0.12",
     "types-array-api<2",
-    "ipax>=0.13.0,<0.14",
+    "ipax>=0.13.0,<0.15",
     "pymatreader>=1.0.0,<2",
     "h5py>=3.11.0,<4",
     "regex>=2024.5.15",
-    "pydicom>=2.4.4,<4",
+    "pydicom>=3.0.0,<4",
     "matplotlib>=3.9.2,<4",
     "pydantic>=2.10,<2.20",
     "pydantic-settings>=2.0,<3.0",
-    "pydantic_ai>=1.60,<3.0",
+    "pydantic_ai>=2.54,<3.0",
     "numpydantic>=1.6.9,<3",
     "SimpleITK>=2.4.0,<3",
     "tqdm>=4.0.0,<5",
@@ -80,17 +82,21 @@ dependencies = [
 ]
 
 # huggingface_hub>=0.23: snapshot_download's local_dir no longer uses symlinks, which the
-# local-model layout in pyRadPlan.ai.modelhub relies on. torch is deliberately
+# local-model layout in pyRadPlan.ai.modelhub relies on. pydantic_ai>=2.54: older releases cannot
+# turn off forced tool calls, which newer Claude models reject; 2.54 is the last one for Python 3.10. torch is deliberately
 # not pulled in: pick the build matching your platform/CUDA yourself.
 
 [project.optional-dependencies]
 matlab = ["matlabengine"]
 octave = ["oct2py<7"]
+# PySide6 6.12.1 crashes the full test suite on Windows (access violation in the result viewer).
 # Only the core Qt modules are used, so the ~450 MB PySide6 add-ons are not pulled in.
 gui    = ["pyside6-essentials>=6.4,<6.12", "pyqtgraph>=0.12.0,<0.15", "contourpy>=1.0.1,<2"]
 numba  = ["numba>=0.61.0,<0.69"]
 # Python-installable Monte Carlo dose engines (FRED and TOPAS are external executables).
 mc     = ["pyRadMC[warp]>=0.2.1,<0.3"]
+# Decoder for compressed DICOM pixel data (JPEG, JPEG-LS, JPEG 2000), used by pydicom.
+dicom-codecs = ["python-gdcm>=3.0.10,<4"]
 
 # Optional compute backends. The core is array-API based (array_api_compat), so
 # these only need installing for the backend you actually intend to run on.
@@ -101,7 +107,7 @@ jax    = ["jax>=0.4.35,<0.13"]
 # Line-profiling harnesses in benchmark/ (see benchmark/profile_*.py)
 profiling = ["line_profiler>=4.0,<6"]
 
-dev = ["pytest","coverage","pytest-cov","pytest-benchmark","pre-commit","ruff<0.18","sphinx","numpydoc","pydata-sphinx-theme","sphinx-design","autodoc_pydantic","sphinx-autodoc-typehints","myst-nb","jupytext"]
+dev = ["pytest","coverage","pytest-cov","pytest-benchmark","pre-commit","ruff<0.18","sphinx","numpydoc","pydata-sphinx-theme","sphinx-design","autodoc_pydantic","sphinx-autodoc-typehints","myst-nb","jupytext","dicom-validator"]
 
 [project.scripts]
 pyRadPlanGUI = "pyRadPlan.gui:main"
@@ -227,8 +233,8 @@ zero = true
 format = "simple"
 
 [tool.codespell]
-skip = "./matRad,*/matRad/*,*.ipynb"
-ignore-words-list = "coo,HEL"
+skip = "./matRad,*/matRad/*,*.ipynb,*/package-lock.json,*/colormapData.ts"
+ignore-words-list = "coo,HEL,onText,numberIn,feld,sav"
 
 [tool.pydocstringformatter]
 write = true

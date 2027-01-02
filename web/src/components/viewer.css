@@ -1,0 +1,340 @@
+/* Package B: VOI list, analysis window. */
+
+.swatch-button {
+  padding: 0;
+  cursor: pointer;
+  position: relative;
+  border-radius: 0;
+}
+
+.swatch-button:disabled {
+  cursor: default;
+}
+
+.voi-row input[type="checkbox"] {
+  margin: 0;
+}
+
+.voi-name {
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.voi-name:hover {
+  text-decoration: underline;
+}
+
+.analysis-window {
+  position: fixed;
+  z-index: 80;
+  width: min(1000px, calc(100vw - 32px));
+  height: min(750px, calc(100vh - 60px));
+  display: flex;
+  flex-direction: column;
+  background: var(--window, #f0f0f0);
+  color: var(--text);
+  border: 1px solid var(--border-strong, #9a9a9a);
+  border-radius: 8px;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.3);
+  overflow: hidden;
+}
+
+.analysis-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--border, #d5d5d5);
+  cursor: move;
+  user-select: none;
+  background: var(--header, #e9e9e9);
+}
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  padding: 4px 6px 0;
+  border-bottom: 1px solid var(--border, #c9c9c9);
+}
+
+.tab {
+  border: 1px solid var(--border, #c9c9c9);
+  border-bottom: none;
+  background: var(--button-active, #e6e6e6);
+  color: var(--text);
+  padding: 3px 12px;
+  border-radius: 4px 4px 0 0;
+  cursor: default;
+}
+
+.tab.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-top-color: var(--accent);
+  font-weight: 600;
+}
+
+.analysis-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  overflow: hidden;
+}
+
+.analysis-controls {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.analysis-controls > .ac-quantities {
+  flex: 1.5;
+  min-width: 300px;
+}
+
+.analysis-controls > .ac-structures {
+  flex: 2;
+  min-width: 320px;
+}
+
+.analysis-controls > .ac-qi {
+  flex: 1;
+}
+
+.qt-group {
+  border: 1px solid var(--border, #c9c9c9);
+  border-radius: 4px;
+  padding: 4px 6px 6px;
+  margin: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.qt-group > legend {
+  font-weight: 600;
+  padding: 0 4px;
+}
+
+.analysis-plot {
+  flex: 2 1 0;
+  min-height: 160px;
+  position: relative;
+  border: 1px solid var(--border, #c9c9c9);
+  background: var(--window, #f0f0f0);
+}
+
+.dvh-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.analysis-table {
+  flex: 1 1 0;
+  min-height: 90px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Gamma tab (Qt GammaWidget): viewer left, histogram and table right; stacked on narrow screens. */
+.gamma-controls {
+  flex-wrap: wrap;
+}
+
+.gamma-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 6px;
+}
+
+/* Qualified by .gamma-main: the general `.viewer { flex: 1 }` in styles.css loads later. */
+.gamma-main > .gamma-viewer {
+  flex: 3 1 0;
+  min-width: 0;
+}
+
+.gamma-main > .gamma-side {
+  flex: 2 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gamma-side > .analysis-plot,
+.gamma-side > .analysis-table {
+  flex: 1 1 0;
+}
+
+.gamma-pass-rate {
+  font-size: 1.6em;
+  font-weight: 700;
+  text-align: center;
+}
+
+.gamma-status {
+  font-size: 0.9em;
+  white-space: pre-line;
+}
+
+.gamma-modified,
+span.gamma-modified > * {
+  outline: 2px solid var(--stale);
+  outline-offset: -1px;
+}
+
+@media (max-width: 700px) {
+  .gamma-main {
+    flex-direction: column;
+  }
+
+  .gamma-main > .gamma-viewer {
+    flex: none;
+    min-height: 260px;
+  }
+}
+
+/* Compact window: the body scrolls, so the viewer row gets about a screen of height of its own; stacked
+   on narrow screens, the viewer, histogram and table each get theirs. */
+.analysis-window.compact .gamma-main {
+  height: clamp(280px, calc(100vh - 80px), 640px);
+}
+
+@media (max-width: 700px) {
+  .analysis-window.compact .gamma-main {
+    height: auto;
+  }
+
+  .analysis-window.compact .gamma-main > .gamma-viewer {
+    height: clamp(300px, 80vh, 600px);
+  }
+
+  .analysis-window.compact .gamma-side > .analysis-plot,
+  .analysis-window.compact .gamma-side > .analysis-table {
+    flex: none;
+  }
+}
+
+/* Phones and short viewports: the window fills the screen and its body scrolls instead of
+   squeezing the plot and the QI table into the remaining height. */
+.analysis-window.compact {
+  inset: 4px;
+  width: auto;
+  height: auto;
+}
+
+.analysis-window.compact .analysis-title {
+  cursor: default;
+}
+
+.analysis-window.compact .analysis-body {
+  overflow-y: auto;
+}
+
+.analysis-window.compact .analysis-body > * {
+  flex: none;
+}
+
+.analysis-window.compact .analysis-controls {
+  flex-wrap: wrap;
+}
+
+.analysis-window.compact .analysis-controls > .qt-group {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.analysis-window.compact .analysis-plot {
+  height: clamp(240px, 70vh, 480px);
+}
+
+.analysis-window.compact .analysis-table .table-wrap {
+  flex: none;
+}
+
+.qi-table td.num {
+  text-align: right;
+}
+
+.qi-table td {
+  cursor: default;
+}
+
+.qi-table td.selected {
+  background: var(--accent-soft, #cce4f7);
+  outline: 1px solid var(--accent, #6aa7dc);
+}
+
+/* Qt QuantitySelector: the quantity combo stretches, the component combo fits its text but never
+   squeezes the quantity combo away (long scenario labels are elided). */
+.quantity-selector > select:first-child {
+  flex: 1 1 0;
+  min-width: 5em;
+}
+
+.quantity-selector > select:last-child {
+  flex: 0 1 auto;
+  min-width: 4.5em;
+  max-width: 60%;
+  text-overflow: ellipsis;
+}
+
+/* Sequence window: the analysis window's frame around one aperture / fluence plot per beam. */
+.sequence-window {
+  width: min(900px, calc(100vw - 32px));
+  height: min(700px, calc(100vh - 60px));
+  z-index: 81;
+}
+
+.sequence-overlays {
+  gap: 8px;
+}
+
+.sequence-tabs {
+  padding: 0;
+  flex-wrap: wrap;
+}
+
+.sequence-beam {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sequence-beam > .row {
+  gap: 8px;
+}
+
+.sequence-plot {
+  flex: 1;
+  min-height: 160px;
+  position: relative;
+  border: 1px solid var(--border, #c9c9c9);
+}
+
+.analysis-window.compact .sequence-overlays {
+  flex-wrap: wrap;
+}
+
+.analysis-window.compact .sequence-plot {
+  flex: none;
+  height: clamp(240px, 70vh, 480px);
+}
+
+.sequence-speed {
+  width: 56px;
+  margin-right: 2px;
+}

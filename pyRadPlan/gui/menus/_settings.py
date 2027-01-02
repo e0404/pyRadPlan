@@ -10,16 +10,16 @@ settings instances (e.g. by the AI agents) observe them.
 
 from __future__ import annotations
 
-import os
-from typing import Any, Mapping, Optional
+from typing import Optional
 
-from pydantic import AliasChoices, BaseModel
+from pydantic import BaseModel
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QLabel,
     QMenu,
+    QMessageBox,
     QScrollArea,
     QTabWidget,
     QVBoxLayout,
@@ -27,6 +27,14 @@ from PySide6.QtWidgets import (
 )
 
 from pyRadPlan._settings import PyRadPlanSettings, get_settings
+from pyRadPlan.app._settings import (
+    GENERAL_HELP as _GENERAL_HELP,
+    PERSISTED,
+    SECTION_TITLES,
+    apply_settings_values,
+    locked_reason,
+    persist_settings_values,
+)
 
 
 def _nested_model_fields(model_cls: type[BaseModel]) -> dict[str, type[BaseModel]]:
@@ -39,56 +47,12 @@ def _nested_model_fields(model_cls: type[BaseModel]) -> dict[str, type[BaseModel
     return nested
 
 
-#: Display names for sub-configuration sections (fallback: `_tab_title`).
-_SECTION_TITLES = {"xp": "XP (Backend)", "ai": "AI"}
-
-
 def _tab_title(field_name: str) -> str:
-    if field_name in _SECTION_TITLES:
-        return _SECTION_TITLES[field_name]
+    if field_name in SECTION_TITLES:
+        return SECTION_TITLES[field_name]
     if len(field_name) <= 3:
         return field_name.upper()
     return field_name.replace("_", " ").title()
-
-
-def _env_names(model_cls: type[BaseModel], field_name: str) -> list[str]:
-    """Environment variable names a settings field is read from.
-
-    The prefixed name comes first and is the one written back; any additional
-    names declared through a ``validation_alias`` (e.g. a legacy variable) are
-    returned after it so they can be cleared, which keeps a stale alias from
-    overriding what the user just chose.
-    """
-    prefix = model_cls.model_config.get("env_prefix", "")
-    names = [f"{prefix}{field_name}".upper()]
-
-    info = model_cls.model_fields[field_name]
-    alias = info.validation_alias
-    aliases = alias.choices if isinstance(alias, AliasChoices) else [alias]
-    for candidate in aliases:
-        if isinstance(candidate, str) and candidate.upper() not in names:
-            names.append(candidate.upper())
-    return names
-
-
-def apply_settings_values(
-    model_cls: type[BaseModel], target: BaseModel, values: Mapping[str, Any]
-) -> None:
-    """Assign *values* to the settings object *target* and mirror them into the environment.
-
-    The environment is written under the variable names *model_cls* reads the
-    fields from (stale legacy aliases are cleared), so freshly constructed
-    settings instances observe the change as well.
-    """
-    for name, value in values.items():
-        setattr(target, name, value)
-        env_name, *stale = _env_names(model_cls, name)
-        for other in stale:
-            os.environ.pop(other, None)
-        if value is None:
-            os.environ.pop(env_name, None)
-        else:
-            os.environ[env_name] = str(value)
 
 
 class SettingsDialog(QDialog):
@@ -136,12 +100,19 @@ class SettingsDialog(QDialog):
         self._tabs: Optional[QTabWidget] = None
         self._general_form: Optional[ConfigFormWidget] = None
         self._sub_forms: dict[str, ConfigFormWidget] = {}
+        #: Fields shown read-only and left alone by apply(), per section.
+        self._locked: dict[str, set[str]] = {}
 
         def _sub_form(name: str) -> ConfigFormWidget:
             form = ConfigFormWidget(
                 nested[name], initial=getattr(self._settings, name).model_dump()
             )
             self._sub_forms[name] = form
+            for field in PERSISTED.get(name, ()):
+                reason = locked_reason(name, field)
+                if reason is not None:
+                    form.lock_field(field, reason)
+                    self._locked.setdefault(name, set()).add(field)
             return form
 
         if section is not None:
@@ -161,7 +132,14 @@ class SettingsDialog(QDialog):
                 self._general_form = ConfigFormWidget(
                     model_cls, initial=general_initial, exclude=set(nested)
                 )
-                self._tabs.addTab(self._wrap(self._general_form), "General")
+                for field in PERSISTED.get("general", ()):
+                    reason = locked_reason("general", field)
+                    if reason is not None:
+                        self._general_form.lock_field(field, reason)
+                        self._locked.setdefault("general", set()).add(field)
+                self._tabs.addTab(
+                    self._general_tab(self._general_form, list(general_initial)), "General"
+                )
 
             for name in nested:
                 self._tabs.addTab(self._wrap(_sub_form(name)), _tab_title(name))
@@ -186,6 +164,22 @@ class SettingsDialog(QDialog):
         self.resize(460, 250 if section is not None else 340)
 
     @staticmethod
+    def _general_tab(form: QWidget, fields: list[str]) -> QScrollArea:
+        """Build the General form with the explanations of its settings below."""
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(form)
+        for name, text in _GENERAL_HELP.items():
+            if name in fields:
+                label = QLabel(text)
+                label.setWordWrap(True)
+                label.setStyleSheet("color: gray;")
+                layout.addWidget(label)
+        layout.addStretch(1)
+        return SettingsDialog._wrap(content)
+
+    @staticmethod
     def _wrap(form: QWidget) -> QScrollArea:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -200,11 +194,36 @@ class SettingsDialog(QDialog):
     def apply(self) -> None:
         """Write the form state to the settings singleton and the process environment."""
         if self._general_form is not None:
-            apply_settings_values(
-                type(self._settings), self._settings, self._general_form.values()
-            )
+            locked = self._locked.get("general", ())
+            values = {
+                field: value
+                for field, value in self._general_form.values().items()
+                if field not in locked
+            }
+            changed = {f: v for f, v in values.items() if getattr(self._settings, f) != v}
+            apply_settings_values(type(self._settings), self._settings, values)
+            self._persist("general", changed)
         for name, form in self._sub_forms.items():
-            apply_settings_values(form.model_cls, getattr(self._settings, name), form.values())
+            target = getattr(self._settings, name)
+            values = {
+                field: value
+                for field, value in form.values().items()
+                if field not in self._locked.get(name, ())
+            }
+            changed = {f: v for f, v in values.items() if getattr(target, f) != v}
+            apply_settings_values(form.model_cls, target, values)
+            self._persist(name, changed)
+
+    def _persist(self, section: str, changed: dict) -> None:
+        """Save the changed values that are kept in the per-user ``.env`` file."""
+        try:
+            persist_settings_values(section, changed)
+        except OSError as exc:
+            QMessageBox.warning(
+                self,
+                "Settings not saved",
+                f"The change applies to this session only, it could not be saved:\n{exc}",
+            )
 
 
 class SettingsMenu(QMenu):
