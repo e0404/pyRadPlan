@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.abspath("../pyRadPlan"))  # Adjust to your source fol
 # -- Project information -----------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
 project = "pyRadPlan"
-copyright = "2026, e0404"
+copyright = "2027, e0404"
 author = "e0404"
 
 version = __version__
